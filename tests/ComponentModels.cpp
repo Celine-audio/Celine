@@ -183,6 +183,7 @@ namespace
     {
         Pentode p {};
         p.model = model;
+        CircuitComponents::deriveConstants(p);
 
         DeviceLinearisation out {};
         double v[3] = { vg1, vg2, va };
@@ -879,6 +880,7 @@ TEST_CASE("The plate-slope term's derivative is the derivative of its current", 
         {
             Pentode p {};
             p.model = model;
+            CircuitComponents::deriveConstants(p);
             DeviceLinearisation out {};
             double v[3] = { -10.0, 250.0, vp };
             linearise(p, v, out);

@@ -15,6 +15,10 @@
 //     the prefab circuits and these amps: ./Tests "[.diagnostics]" -s
 //     "phase breakdown" needs the engine built with CELINE_ENGINE_PROFILE defined (see
 //     CelineEngine/Profiling.h). Timings are TSC ticks on x86, nanoseconds elsewhere.
+//   - The hidden [.renderhash] case prints a fingerprint of every one's output, to hold
+//     two engines to the same audio: compare Debug builds line for line (Release is
+//     fast-math, where the last bits move with any reshaping of the code), and Release
+//     builds by how far apart the outputs RENDERHASH_DUMP=<folder> writes out are.
 //
 // The sheets are kept here rather than as files: each .celsch, gzipped and in base64.
 // To open or change one, "Heavy amp sheets: write them out" puts them in a folder as
@@ -36,7 +40,9 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <numbers>
@@ -590,6 +596,28 @@ namespace
         return { built, built->circuits.front().get() };
     }
 
+    /** The benchmarks' 2N7000 drain-feedback stage. A MOSFET's evaluation warm-starts from
+        its last one, so a circuit with one never reuses a sample's linearisation (see
+        Engine.h), and this is how the diagnostics see what the solver costs without it. */
+    Circuit makeMosfetStage (bool withSourceResistance)
+    {
+        auto model = Circuit::MosfetModel::n2N7000();
+
+        if (! withSourceResistance)
+            model.sourceResistance = 0.0;
+
+        Circuit stage;
+        stage.addVoltageSource ("rail", "gnd", 9.0);
+        stage.addResistor ("rail", "d", 10000.0);
+        stage.addResistor ("d", "g", 1.0e6);
+        stage.addResistor ("g", "gnd", 1.0e6);
+        stage.addCapacitor ("in", "g", 1.0e-6);
+        stage.addMosfet ("d", "g", "gnd", model);
+        stage.setInputNode ("in");
+        stage.setOutputNode ("d");
+        return stage;
+    }
+
     /** Every circuit the diagnostics measure, at the level each is driven at: the prefab
         circuits (twice where clean and driven hard behave differently), then the amps. */
     struct Subject
@@ -614,6 +642,8 @@ namespace
             { "Three-stage valve preamp", 0.3f, [] (double r) { return prefab (Circuits::makeThreeStagePreamp, r); } },
             { "Mid-hump overdrive (clean)", 0.05f, [] (double r) { return prefab ([] { return Circuits::makeMidHumpOverdrive(); }, r); } },
             { "Mid-hump overdrive (hard)", 0.5f, [] (double r) { return prefab ([] { return Circuits::makeMidHumpOverdrive(); }, r); } },
+            { "2N7000 stage (with Rs)", 1.5f, [] (double r) { return prefab ([] { return makeMosfetStage (true); }, r); } },
+            { "2N7000 stage (Rs = 0)", 1.5f, [] (double r) { return prefab ([] { return makeMosfetStage (false); }, r); } },
         };
 
         for (const auto& sheet : heavySheets)
@@ -832,5 +862,102 @@ TEST_CASE ("Engine diagnostics: non-convergence rate", "[.diagnostics]")
         const int onSquare = held (*made.circuit, square (1.0f, samples));
         const int onAbuse = held (*made.circuit, square (10.0f, samples));
         std::printf ("%-44s %8d %8d %8d\n", subject.name.c_str(), onSine, onSquare, onAbuse);
+    }
+}
+
+TEST_CASE ("Engine diagnostics: render hash", "[.renderhash]")
+{
+    // A fingerprint of every subject's output, bit for bit, with the iterations it took
+    // and the samples it held, at two rates. Two engines that print the same lines
+    // rendered the same audio. Checks nothing.
+    //
+    // Bit for bit holds only within one way of compiling: Release is built with /fp:fast
+    // or -Ofast, where reshaping code moves the last bits, so compare engines in Debug.
+    // With RENDERHASH_DUMP naming a folder, each output is also written there as raw
+    // 32-bit floats, to measure how far apart two Release builds are rather than whether.
+    const auto dumpFolder = juce::SystemStats::getEnvironmentVariable ("RENDERHASH_DUMP", {});
+
+    for (const double rate : { 48000.0, 192000.0 })
+        for (const auto& subject : subjects())
+        {
+            auto made = subject.make (rate);
+
+            if (made.circuit == nullptr)
+            {
+                std::printf ("RENDERHASH %-40s %6.0f Hz  did not build\n", subject.name.c_str(), rate);
+                continue;
+            }
+
+            auto& circuit = *made.circuit;
+            std::uint64_t hash = 14695981039346656037ull;
+            long long iterations = 0;
+            std::vector<float> rendered;
+
+            const auto feed = [&] (float x)
+            {
+                const float y = circuit.process (x);
+                rendered.push_back (y);
+                std::uint32_t bits = 0;
+                std::memcpy (&bits, &y, sizeof (bits));
+
+                for (int b = 0; b < 4; ++b)
+                {
+                    hash ^= (bits >> (8 * b)) & 0xffu;
+                    hash *= 1099511628211ull;
+                }
+
+                iterations += circuit.getLastIterationCount();
+            };
+
+            const auto samples = static_cast<int> (rate / 4.0);
+
+            for (const float x : sine (subject.level, samples, rate))
+                feed (x);
+
+            for (const float x : square (subject.level, samples / 4))
+                feed (x);
+
+            std::printf ("RENDERHASH %-40s %6.0f Hz  %016llx  iterations %lld  held %lld\n",
+                         subject.name.c_str(), rate, static_cast<unsigned long long> (hash),
+                         iterations, static_cast<long long> (circuit.getNonConvergenceCount()));
+
+            if (dumpFolder.isNotEmpty())
+                juce::File (dumpFolder)
+                    .getChildFile (juce::File::createLegalFileName (juce::String (juce::roundToInt (rate)) + " " + subject.name + ".f32"))
+                    .replaceWithData (rendered.data(), rendered.size() * sizeof (float));
+        }
+}
+
+TEST_CASE ("Reusing the last sample's linearisation changes nothing, to the bit", "[circuit][heavysheets]")
+{
+    // Every prefab circuit and every heavy amp, run twice side by side: once as the plugin
+    // runs it, once evaluating every device on every Newton iteration. Reusing only skips
+    // an evaluation whose answer is already known, so the two must agree on every sample
+    // to the bit, and on every sample's iteration count.
+    for (const auto& subject : subjects())
+    {
+        INFO (subject.name);
+        auto cached = subject.make (diagnosticsRate);
+        auto fresh = subject.make (diagnosticsRate);
+        REQUIRE (cached.circuit != nullptr);
+        REQUIRE (fresh.circuit != nullptr);
+        fresh.circuit->setLinearisationCache (false);
+
+        auto input = sine (subject.level, 4800);
+        const auto burst = square (subject.level, 1200);
+        input.insert (input.end(), burst.begin(), burst.end());
+
+        int differentSamples = 0, differentIterations = 0;
+
+        for (const float x : input)
+        {
+            const float a = cached.circuit->process (x);
+            const float b = fresh.circuit->process (x);
+            differentSamples += std::memcmp (&a, &b, sizeof (float)) != 0 ? 1 : 0;
+            differentIterations += cached.circuit->getLastIterationCount() != fresh.circuit->getLastIterationCount() ? 1 : 0;
+        }
+
+        CHECK (differentSamples == 0);
+        CHECK (differentIterations == 0);
     }
 }

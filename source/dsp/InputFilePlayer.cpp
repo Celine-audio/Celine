@@ -83,13 +83,26 @@ juce::AudioBuffer<float> InputFilePlayer::resample (const juce::AudioBuffer<floa
     const auto channels = source.getNumChannels();
     juce::AudioBuffer<float> result (channels, outLength);
 
+    // Hoisted once: the channel pointers don't change during the call, and going through
+    // the buffer's own pointer arrays skips a lookup per output sample per channel.
+    const auto* const src = source.getArrayOfReadPointers();
+    auto* const dst = result.getArrayOfWritePointers();
+
     // Weights depend only on the output sample's fractional position, so they are shared
-    // by all channels.
-    std::vector<double> weights (static_cast<size_t> (2.0 * reach + 3.0));
+    // by all channels: each tap's weight is computed once and applied to every channel in
+    // the same loop, instead of being stored and reloaded per channel.
+    std::vector<double> sums (static_cast<size_t> (juce::jmax (1, channels)), 0.0);
+
+    // Polled only when a cancel flag was given.
+    const bool checkCancel = cancel != nullptr;
+
+    // Hoisted once: the kernel table doesn't change during the call.
+    const auto* const tab = table.data();
+    const auto tabSize = table.size();
 
     for (int n = 0; n < outLength; ++n)
     {
-        if ((n & 4095) == 0 && cancel != nullptr && cancel->load (std::memory_order_relaxed))
+        if ((n & 4095) == 0 && checkCancel && cancel->load (std::memory_order_relaxed))
             return {};
 
         const double t = n * step;
@@ -97,33 +110,86 @@ juce::AudioBuffer<float> InputFilePlayer::resample (const juce::AudioBuffer<floa
         const int last = juce::jmin (inLength - 1, (int) std::floor (t + reach));
         const int taps = juce::jmax (0, last - first + 1);
 
-        jassert ((size_t) taps <= weights.size());
-
-        for (int j = 0; j < taps; ++j)
+        // The tap weight, identical for every channel.
+        const auto weightAt = [&] (int j) -> double
         {
-            const double position = std::abs (t - (first + j)) * tableScale;
-            const auto index = (size_t) position;
+            const double tablePosition = std::abs (t - (first + j)) * tableScale;
+            const auto index = (size_t) tablePosition;
 
             // Rounding can step just past the table at the edge; the kernel is zero there.
-            if (index + 1 >= table.size())
+            if (index + 1 >= tabSize)
+                return 0.0;
+
+            const double fraction = tablePosition - (double) index;
+            return (tab[index] + (tab[index + 1] - tab[index]) * fraction) * scale;
+        };
+
+        // One accumulator per channel, each fed in ascending j order exactly as before;
+        // mono and stereo keep them in registers. The tap loop is unrolled two at a time,
+        // which changes nothing about the order each accumulator sees.
+        if (channels == 2)
+        {
+            const auto* in0 = src[0] + first;
+            const auto* in1 = src[1] + first;
+            double sum0 = 0.0, sum1 = 0.0;
+
+            int j = 0;
+
+            for (; j + 2 <= taps; j += 2)
             {
-                weights[(size_t) j] = 0.0;
-                continue;
+                const auto w0 = weightAt (j);
+                const auto w1 = weightAt (j + 1);
+                sum0 += in0[j] * w0;
+                sum0 += in0[j + 1] * w1;
+                sum1 += in1[j] * w0;
+                sum1 += in1[j + 1] * w1;
             }
 
-            const double fraction = position - (double) index;
-            weights[(size_t) j] = (table[index] + (table[index + 1] - table[index]) * fraction) * scale;
-        }
+            for (; j < taps; ++j)
+            {
+                const auto weight = weightAt (j);
+                sum0 += in0[j] * weight;
+                sum1 += in1[j] * weight;
+            }
 
-        for (int channel = 0; channel < channels; ++channel)
+            dst[0][n] = (float) sum0;
+            dst[1][n] = (float) sum1;
+        }
+        else if (channels == 1)
         {
-            const auto* in = source.getReadPointer (channel) + first;
-            double sum = 0.0;
+            const auto* in0 = src[0] + first;
+            double sum0 = 0.0;
+
+            int j = 0;
+
+            for (; j + 2 <= taps; j += 2)
+            {
+                const auto w0 = weightAt (j);
+                const auto w1 = weightAt (j + 1);
+                sum0 += in0[j] * w0;
+                sum0 += in0[j + 1] * w1;
+            }
+
+            for (; j < taps; ++j)
+                sum0 += in0[j] * weightAt (j);
+
+            dst[0][n] = (float) sum0;
+        }
+        else
+        {
+            for (int channel = 0; channel < channels; ++channel)
+                sums[(size_t) channel] = 0.0;
 
             for (int j = 0; j < taps; ++j)
-                sum += in[j] * weights[(size_t) j];
+            {
+                const auto weight = weightAt (j);
 
-            result.setSample (channel, n, (float) sum);
+                for (int channel = 0; channel < channels; ++channel)
+                    sums[(size_t) channel] += src[channel][first + j] * weight;
+            }
+
+            for (int channel = 0; channel < channels; ++channel)
+                dst[channel][n] = (float) sums[(size_t) channel];
         }
     }
 

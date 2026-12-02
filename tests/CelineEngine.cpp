@@ -10,6 +10,8 @@
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
+#include <memory>
 #include <numbers>
 
 namespace
@@ -2290,6 +2292,7 @@ TEST_CASE("A valve plate never sources current", "[valve][model]")
                                   CircuitComponents::PentodeModel::kt88()})
         {
             pentode.model = model;
+            CircuitComponents::deriveConstants(pentode);
 
             for (double grid : {-30.0, -10.0, 0.0, 5.0})
                 for (double plate : {-300.0, -100.0, -20.0, 0.0, 20.0, 250.0})
@@ -2395,6 +2398,7 @@ TEST_CASE("A pentode conducts smoothly as its screen comes up", "[valve][model]"
                               CircuitComponents::PentodeModel::kt88()})
     {
         pentode.model = model;
+        CircuitComponents::deriveConstants(pentode);
 
         double previous = 0.0;
 
@@ -2481,6 +2485,7 @@ TEST_CASE("The plate-current floor leaves working valves alone", "[valve][model]
 
     CircuitComponents::Pentode pentode{};
     pentode.model = CircuitComponents::PentodeModel::el34();
+    CircuitComponents::deriveConstants(pentode);
     double p[3] = {-13.5, 265.0, 250.0};
     linearise(pentode, p, out);
     INFO("EL34 at Ua 250, Ug2 265, Ug1 -13.5: Ia = " << out.current[2] * 1e3
@@ -3203,4 +3208,102 @@ TEST_CASE("The precomputed right-hand side matches the one full Newton builds", 
     INFO("worst difference " << worst << " V on a peak of " << peak << " V");
     CHECK(peak > 1.0f);
     CHECK(worst < 1.0e-6f);
+}
+
+TEST_CASE("A model swapped mid-run is not met with a linearisation of the old one", "[circuit]")
+{
+    // setDiodeModel() changes what a diode's linearise() returns without touching the
+    // linear system, so it must forget the linearisation the last sample ended on itself.
+    // Held to a circuit that never reuses one, to the bit, across the swap.
+    const auto germanium = Circuit::DiodeModel::germanium();
+    auto leakier = germanium;
+    leakier.saturationCurrent *= 10.0;
+
+    struct Clipper
+    {
+        std::unique_ptr<Circuit> circuit;
+        Circuit::ComponentId diode = -1;
+    };
+
+    const auto make = [&germanium](bool reuse)
+    {
+        Clipper c{std::make_unique<Circuit>()};
+        c.circuit->addResistor("in", "out", 1300.0);
+        c.circuit->addCapacitor("out", "gnd", 10.0e-9);
+        c.diode = c.circuit->addDiode("out", "gnd", germanium, 1);
+        c.circuit->addDiode("gnd", "out", germanium, 1);
+        c.circuit->setInputNode("in");
+        c.circuit->setOutputNode("out");
+        c.circuit->setSolverStrategy(Circuit::SolverStrategy::DiscreteK);
+        c.circuit->prepare(48000.0);
+        c.circuit->setLinearisationCache(reuse);
+        return c;
+    };
+
+    auto cached = make(true);
+    auto fresh = make(false);
+    int different = 0;
+
+    for (int i = 0; i < 4800; ++i)
+    {
+        if (i == 2400)
+        {
+            cached.circuit->setDiodeModel(cached.diode, leakier, 1);
+            fresh.circuit->setDiodeModel(fresh.diode, leakier, 1);
+        }
+
+        const auto x = static_cast<float>(std::sin(juce::MathConstants<double>::twoPi * 440.0 * i / 48000.0));
+        const float a = cached.circuit->process(x);
+        const float b = fresh.circuit->process(x);
+        different += std::memcmp(&a, &b, sizeof a) != 0 ? 1 : 0;
+    }
+
+    CHECK(different == 0);
+}
+
+TEST_CASE("The Newton elimination is the same whichever way it keeps its pivots", "[circuit][solver]")
+{
+    // factoriseAndSolve() keeps 1/U(k,k) on the matrix's own diagonal, which is what lets
+    // the small sizes take the unrolled eliminate<N>(); stored apart they take the general
+    // one. The arithmetic is the same either way, so where the build keeps floating-point
+    // operations as written (Debug) the answers are the same to the bit. Release is built
+    // with /fp:fast or -Ofast, which may fold x * (1/p) into x / p in one instantiation and
+    // not the other, so there they need only agree to rounding.
+#if defined(_M_FP_FAST) || defined(__FAST_MATH__)
+    constexpr bool strictFloatingPoint = false;
+#else
+    constexpr bool strictFloatingPoint = true;
+#endif
+
+    juce::Random random(41);
+
+    for (int n = 1; n <= 12; ++n)
+        for (int trial = 0; trial < 50; ++trial)
+        {
+            std::vector<double> a(static_cast<size_t>(n * n)), rhs(static_cast<size_t>(n));
+
+            for (auto& x : a)
+                x = random.nextDouble() * 2.0 - 1.0;
+
+            for (auto& x : rhs)
+                x = random.nextDouble() * 2.0 - 1.0;
+
+            auto aApart = a, rhsApart = rhs, aOnDiagonal = a, rhsOnDiagonal = rhs;
+            std::vector<double> inverses(static_cast<size_t>(n));
+
+            INFO("n = " << n << ", trial " << trial);
+            REQUIRE(CelineEngine::DenseSolver::eliminateAndSolve(aApart.data(), rhsApart.data(), n, inverses.data()));
+            REQUIRE(CelineEngine::DenseSolver::eliminateAndSolve(aOnDiagonal.data(), rhsOnDiagonal.data(), n));
+
+            for (size_t i = 0; i < rhs.size(); ++i)
+            {
+                const double apart = rhsApart[i];
+                const double onDiagonal = rhsOnDiagonal[i];
+
+                if constexpr (strictFloatingPoint)
+                    CHECK(std::memcmp(&apart, &onDiagonal, sizeof apart) == 0);
+                else
+                    CHECK(std::abs(apart - onDiagonal) <= 1.0e-9 * std::max(1.0, std::abs(apart)));
+            }
+        }
 }

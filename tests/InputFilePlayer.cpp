@@ -5,7 +5,12 @@
 #include <catch2/catch_test_macros.hpp>
 #include <juce_audio_formats/juce_audio_formats.h>
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <vector>
 
 namespace
 {
@@ -518,4 +523,173 @@ TEST_CASE ("Nothing about the file player is saved, in the sheet or the session"
     juce::MemoryBlock after;
     plugin.getStateInformation (after);
     CHECK (after == state);
+}
+
+namespace
+{
+    // InputFilePlayer::resample() as it was before its tap weights were shared across channels.
+    // The kernel below is the shipped one, copied verbatim under reference names.
+    constexpr int referenceZeroCrossings = 64;
+    constexpr int referenceTableSteps = 1024;
+    constexpr double referenceKaiserBeta = 9.0;
+    constexpr double referenceRolloff = 0.95;
+
+    double referenceBesselI0 (double x)
+    {
+        // Power series for I0; about 25 terms at beta = 9.
+        double sum = 1.0, term = 1.0;
+        const double quarterSquare = 0.25 * x * x;
+
+        for (int k = 1; k < 200; ++k)
+        {
+            term *= quarterSquare / (double (k) * double (k));
+            sum += term;
+
+            if (term < sum * 1.0e-17)
+                break;
+        }
+
+        return sum;
+    }
+
+    const std::vector<double>& referenceKernelTable()
+    {
+        static const std::vector<double> table = []
+        {
+            std::vector<double> t (static_cast<size_t> (referenceZeroCrossings * referenceTableSteps + 2), 0.0);
+            const double norm = 1.0 / referenceBesselI0 (referenceKaiserBeta);
+
+            for (int i = 0; i <= referenceZeroCrossings * referenceTableSteps; ++i)
+            {
+                const double x = double (i) / referenceTableSteps;
+                const double r = x / referenceZeroCrossings;
+                const double sinc = i == 0 ? 1.0 : std::sin (juce::MathConstants<double>::pi * x)
+                                                     / (juce::MathConstants<double>::pi * x);
+                const double window = referenceBesselI0 (referenceKaiserBeta * std::sqrt (juce::jmax (0.0, 1.0 - r * r))) * norm;
+
+                t[static_cast<size_t> (i)] = sinc * window;
+            }
+
+            return t;
+        }();
+
+        return table;
+    }
+
+    /** InputFilePlayer::resample() as it was before the weights were shared in-loop. */
+    juce::AudioBuffer<float> referenceResample (const juce::AudioBuffer<float>& source, double sourceRate, double destinationRate)
+    {
+        const auto& table = referenceKernelTable();
+        const auto inLength = source.getNumSamples();
+        const auto outLength = juce::jmax (1, (int) std::llround ((double) inLength * destinationRate / sourceRate));
+        const double step = sourceRate / destinationRate;
+        const double scale = juce::jmin (1.0, destinationRate / sourceRate) * referenceRolloff;
+        const double reach = referenceZeroCrossings / scale;
+        const double tableScale = scale * referenceTableSteps;
+        const auto channels = source.getNumChannels();
+        juce::AudioBuffer<float> result (channels, outLength);
+        std::vector<double> weights (static_cast<size_t> (2.0 * reach + 3.0));
+
+        for (int n = 0; n < outLength; ++n)
+        {
+            const double t = n * step;
+            const int first = juce::jmax (0, (int) std::ceil (t - reach));
+            const int last = juce::jmin (inLength - 1, (int) std::floor (t + reach));
+            const int taps = juce::jmax (0, last - first + 1);
+
+            for (int j = 0; j < taps; ++j)
+            {
+                const double position = std::abs (t - (first + j)) * tableScale;
+                const auto index = (size_t) position;
+
+                if (index + 1 >= table.size())
+                {
+                    weights[(size_t) j] = 0.0;
+                    continue;
+                }
+
+                const double fraction = position - (double) index;
+                weights[(size_t) j] = (table[index] + (table[index + 1] - table[index]) * fraction) * scale;
+            }
+
+            for (int channel = 0; channel < channels; ++channel)
+            {
+                const auto* in = source.getReadPointer (channel) + first;
+                double sum = 0.0;
+
+                for (int j = 0; j < taps; ++j)
+                    sum += in[j] * weights[(size_t) j];
+
+                result.setSample (channel, n, (float) sum);
+            }
+        }
+
+        return result;
+    }
+}
+
+TEST_CASE ("Resampling gives the samples it always did", "[file input]")
+{
+    // The weights are now worked out once per tap and shared across channels in the loop,
+    // with mono and stereo kept apart; the sums are the same sums in the same order, so
+    // the samples must be the same to the bit, for any channel count and either direction.
+    struct Ratio { double from, to; };
+
+    for (const int channels : { 1, 2, 3 })
+        for (const auto ratio : { Ratio { 44100.0, 48000.0 }, Ratio { 48000.0, 44100.0 },
+                                  Ratio { 22050.0, 96000.0 }, Ratio { 96000.0, 32000.0 } })
+        {
+            INFO (channels << " channels, " << ratio.from << " to " << ratio.to);
+
+            juce::AudioBuffer<float> take (channels, 3000);
+            juce::Random random (7);
+
+            for (int ch = 0; ch < channels; ++ch)
+                for (int i = 0; i < take.getNumSamples(); ++i)
+                    take.setSample (ch, i, random.nextFloat() - 0.5f);
+
+            const auto now = InputFilePlayer::resample (take, ratio.from, ratio.to);
+            const auto before = referenceResample (take, ratio.from, ratio.to);
+
+            REQUIRE (now.getNumChannels() == before.getNumChannels());
+            REQUIRE (now.getNumSamples() == before.getNumSamples());
+
+            for (int ch = 0; ch < channels; ++ch)
+                CHECK (std::memcmp (now.getReadPointer (ch), before.getReadPointer (ch),
+                                    (size_t) now.getNumSamples() * sizeof (float)) == 0);
+        }
+}
+
+TEST_CASE ("Resampler: against the one it replaced", "[.dspperf]")
+{
+    // Timing only, checks nothing. Ten seconds at 44.1 kHz up to 48 kHz, best of three.
+    constexpr double sourceRate = 44100.0, destinationRate = 48000.0;
+    constexpr int seconds = 10;
+
+    for (const int channels : { 1, 2 })
+    {
+        juce::AudioBuffer<float> take (channels, (int) (seconds * sourceRate));
+        juce::Random random (9);
+
+        for (int ch = 0; ch < channels; ++ch)
+            for (int i = 0; i < take.getNumSamples(); ++i)
+                take.setSample (ch, i, random.nextFloat() - 0.5f);
+
+        double bestNow = 1.0e30, bestBefore = 1.0e30;
+
+        for (int run = 0; run < 3; ++run)
+        {
+            auto start = std::chrono::steady_clock::now();
+            const auto now = InputFilePlayer::resample (take, sourceRate, destinationRate);
+            bestNow = std::min (bestNow, std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - start).count());
+
+            start = std::chrono::steady_clock::now();
+            const auto before = referenceResample (take, sourceRate, destinationRate);
+            bestBefore = std::min (bestBefore, std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - start).count());
+
+            CHECK (now.getNumSamples() == before.getNumSamples());
+        }
+
+        std::printf ("DSPPERF resample %dch  now %.1f ms  before %.1f ms\n", channels, bestNow, bestBefore);
+    }
 }

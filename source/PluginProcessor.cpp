@@ -1048,10 +1048,11 @@ void PluginProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         state.outputGain = juce::Decibels::decibelsToGain (outputGainValue->load());
 
         // Applied once per block; the circuit only re-factorises when a value changes.
-        for (int i = 0; i < maxLiveControls; ++i)
-            state.controls[i] = controlValues[(size_t) i]->load();
-
+        // Only the controls the running circuit actually has are read.
         state.controlCount = juce::jmin (static_cast<int> (controls.size()), maxLiveControls);
+
+        for (int i = 0; i < state.controlCount; ++i)
+            state.controls[i] = controlValues[(size_t) i]->load();
 
         // Back to stereo: reset the idle right circuit, whose capacitors still hold old
         // charge.
