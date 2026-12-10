@@ -1,5 +1,7 @@
 #include "Schematic.h"
 
+#include <algorithm>
+#include <cmath>
 #include <limits>
 #include <map>
 #include <numeric>
@@ -15,19 +17,60 @@ namespace SchematicModel
         template <typename Item>
         int healIds(std::vector<Item>& items)
         {
+            constexpr int maxId = std::numeric_limits<int>::max();
             int next = 1;
 
             for (const auto& item : items)
-                if (item.id > 0 && item.id < std::numeric_limits<int>::max())
+                if (item.id > 0 && item.id < maxId)
                     next = std::max(next, item.id + 1);
 
             std::unordered_set<int> seen;
+            seen.reserve(items.size());
 
-            for (auto& item : items)
-                if (item.id <= 0 || ! seen.insert(item.id).second)
-                    item.id = next++;
+            // Pre-populate unique valid ids so a fallback search after overflow never collides.
+            std::vector<size_t> toFix;
 
-            return next;
+            for (size_t i = 0; i < items.size(); ++i)
+            {
+                const int id = items[i].id;
+                if (id <= 0 || ! seen.insert(id).second)
+                    toFix.push_back(i);
+            }
+
+            auto allocateId = [&]
+            {
+                if (next < maxId && ! seen.count(next))
+                {
+                    const int id = next++;
+                    seen.insert(id);
+                    return id;
+                }
+
+                // Overflow or collision near INT_MAX: find the lowest unused positive id.
+                int candidate = 1;
+                while (candidate < maxId && seen.count(candidate))
+                    ++candidate;
+
+                seen.insert(candidate);
+                return candidate;
+            };
+
+            for (const size_t idx : toFix)
+                items[idx].id = allocateId();
+
+            if (next < maxId && ! seen.count(next))
+                return next;
+
+            int freeId = 1;
+            while (freeId < maxId && seen.count(freeId))
+                ++freeId;
+
+            return freeId;
+        }
+
+        double finiteOr(double v, double fallback) noexcept
+        {
+            return std::isfinite(v) ? v : fallback;
         }
 
         /** Union-find over connection points, rebuilt on every extraction. */
@@ -72,39 +115,44 @@ namespace SchematicModel
             }
         };
         /** Joins each registered point lying along a wire to that wire: pins on a wire, and
-            wire ends partway along another. Wires are indexed by row and column so this stays
-            near-linear. */
+            wire ends partway along another. Points are indexed and sorted by coordinate so
+            each wire binary-searches only the points inside its span. */
         void joinPointsLyingOnWires(DisjointSet& sets,
                                     const std::map<juce::Point<int>, int, PointLess>& pointIds,
                                     const std::vector<Wire>& wires)
         {
-            std::map<int, std::vector<std::pair<juce::Point<int>, int>>> byColumn, byRow;
+            std::map<int, std::vector<std::pair<int, int>>> byColumn, byRow;
 
+            // pointIds is sorted by (y, x): byColumn arrives sorted by y, byRow by x.
             for (const auto& [point, id] : pointIds)
             {
-                byColumn[point.x].emplace_back(point, id);
-                byRow[point.y].emplace_back(point, id);
+                byColumn[point.x].emplace_back(point.y, id);
+                byRow[point.y].emplace_back(point.x, id);
             }
+
+            const auto joinRange = [&](int wireSet, const std::vector<std::pair<int, int>>& entries, int lo, int hi)
+            {
+                auto it = std::lower_bound(entries.begin(), entries.end(), lo,
+                                           [](const std::pair<int, int>& e, int v) { return e.first < v; });
+
+                for (; it != entries.end() && it->first <= hi; ++it)
+                    sets.unite(wireSet, it->second);
+            };
 
             for (const auto& wire : wires)
             {
                 const int wireSet = pointIds.at(wire.a);
 
-                const auto joinAll = [&](const std::vector<std::pair<juce::Point<int>, int>>& candidates)
-                {
-                    for (const auto& [point, id] : candidates)
-                        if (wire.contains(point))
-                            sets.unite(wireSet, id);
-                };
-
                 // A zero-length wire is both vertical and horizontal, hence two ifs.
                 if (wire.isVertical())
                     if (const auto column = byColumn.find(wire.a.x); column != byColumn.end())
-                        joinAll(column->second);
+                        joinRange(wireSet, column->second,
+                                  juce::jmin(wire.a.y, wire.b.y), juce::jmax(wire.a.y, wire.b.y));
 
                 if (wire.isHorizontal())
                     if (const auto row = byRow.find(wire.a.y); row != byRow.end())
-                        joinAll(row->second);
+                        joinRange(wireSet, row->second,
+                                  juce::jmin(wire.a.x, wire.b.x), juce::jmax(wire.a.x, wire.b.x));
             }
         }
 
@@ -283,6 +331,9 @@ namespace SchematicModel
             wires.push_back(copy);
         }
 
+        if (! other.wires.empty())
+            ++wireRevision;
+
         return arrived;
     }
 
@@ -298,6 +349,7 @@ namespace SchematicModel
         if (from.x == to.x || from.y == to.y)
         {
             wires.push_back({nextWireId++, from, to});
+            ++wireRevision;
             return;
         }
 
@@ -305,6 +357,7 @@ namespace SchematicModel
         const juce::Point<int> corner{to.x, from.y};
         wires.push_back({nextWireId++, from, corner});
         wires.push_back({nextWireId++, corner, to});
+        ++wireRevision;
     }
 
     const Wire* Schematic::findWire(int id) const noexcept
@@ -324,11 +377,15 @@ namespace SchematicModel
             return false;
 
         wires.erase(it);
+        ++wireRevision;
         return true;
     }
 
     void Schematic::moveWire(int id, juce::Point<int> delta)
     {
+        if (delta.isOrigin())
+            return;
+
         for (auto& wire : wires)
         {
             if (wire.id != id)
@@ -336,6 +393,7 @@ namespace SchematicModel
 
             wire.a += delta;
             wire.b += delta;
+            ++wireRevision;
             return;
         }
     }
@@ -360,6 +418,7 @@ namespace SchematicModel
                 return false;
 
             moving = wanted;
+            ++wireRevision;
             return true;
         }
 
@@ -369,6 +428,38 @@ namespace SchematicModel
     int Schematic::mergeCollinearWires(int preferredId)
     {
         const auto before = wires.size();
+
+        if (before < 2)
+            return 0;
+
+        // Pre-index element pins once (elements never change during wire merging).
+        std::vector<juce::Point<int>> pinPoints;
+        pinPoints.reserve(elements.size() * 2);
+
+        for (const auto& element : elements)
+            for (int pin = 0; pin < element.getPinCount(); ++pin)
+                pinPoints.push_back(element.getPinPosition(pin));
+
+        std::sort(pinPoints.begin(), pinPoints.end(), PointLess{});
+        pinPoints.erase(std::unique(pinPoints.begin(), pinPoints.end()), pinPoints.end());
+
+        // Track live wires, endpoint multiplicities, and collinear line buckets so
+        // seam-survival and overlap tests avoid scanning the whole sheet.
+        std::vector<bool> alive(wires.size(), true);
+        std::map<juce::Point<int>, int, PointLess> endCounts;
+        std::map<int, std::vector<size_t>> verticalsByX, horizontalsByY;
+
+        for (size_t i = 0; i < wires.size(); ++i)
+        {
+            ++endCounts[wires[i].a];
+            ++endCounts[wires[i].b];
+
+            if (wires[i].isVertical())
+                verticalsByX[wires[i].a.x].push_back(i);
+
+            if (wires[i].isHorizontal())
+                horizontalsByY[wires[i].a.y].push_back(i);
+        }
 
         // Collinear wires whose spans touch or overlap.
         const auto joinable = [](const Wire& x, const Wire& y)
@@ -391,60 +482,58 @@ namespace SchematicModel
         };
 
         // Whether a point keeps a connection that exists only because a wire ends there.
-        // Nets are formed through registered points (pins and wire ends), so merging two
-        // wires removes the ends where they met; if nothing else registers that point, wires
-        // crossing it would disconnect. A wire merely passing through doesn't register it.
-        const auto seamSurvives = [this](juce::Point<int> point, const Wire& x, const Wire& y)
+        const auto seamSurvives = [&](juce::Point<int> point, const Wire& x, const Wire& y)
         {
-            for (const auto& element : elements)
-                for (int pin = 0; pin < element.getPinCount(); ++pin)
-                    if (element.getPinPosition(pin) == point)
+            if (std::binary_search(pinPoints.begin(), pinPoints.end(), point, PointLess{}))
+                return true;
+
+            int selfEnds = 0;
+            if (x.a == point) ++selfEnds;
+            if (x.b == point) ++selfEnds;
+            if (y.a == point) ++selfEnds;
+            if (y.b == point) ++selfEnds;
+
+            const auto it = endCounts.find(point);
+            return it != endCounts.end() && it->second > selfEnds;
+        };
+
+        // Whether some other live wire relies on the seam to reach these two.
+        const auto somethingRunsThrough = [&](juce::Point<int> point, size_t idxX, size_t idxY)
+        {
+            if (const auto col = verticalsByX.find(point.x); col != verticalsByX.end())
+                for (const size_t k : col->second)
+                    if (k != idxX && k != idxY && alive[k] && wires[k].contains(point))
                         return true;
 
-            for (const auto& other : wires)
-                if (&other != &x && &other != &y && (other.a == point || other.b == point))
-                    return true;
+            if (const auto row = horizontalsByY.find(point.y); row != horizontalsByY.end())
+                for (const size_t k : row->second)
+                    if (k != idxX && k != idxY && alive[k] && wires[k].contains(point))
+                        return true;
 
             return false;
         };
 
-        // Whether some other wire relies on the seam to reach these two.
-        const auto somethingRunsThrough = [this](juce::Point<int> point, const Wire& x, const Wire& y)
+        const auto tryMergeBucket = [&](std::vector<size_t>& bucket) -> bool
         {
-            for (const auto& other : wires)
-                if (&other != &x && &other != &y && other.contains(point))
-                    return true;
+            bool anyMerged = false;
 
-            return false;
-        };
-
-        // The ends that disappear in a merge: those strictly inside the merged span.
-        const auto endsLostByMerging = [](const Wire& x, const Wire& y,
-                                          juce::Point<int> low, juce::Point<int> high)
-        {
-            std::vector<juce::Point<int>> lost;
-
-            for (const auto point : { x.a, x.b, y.a, y.b })
-                if (point != low && point != high)
-                    lost.push_back(point);
-
-            return lost;
-        };
-
-        // Repeat until nothing joins: one merge can create another.
-        for (bool merged = true; merged;)
-        {
-            merged = false;
-
-            for (size_t i = 0; i < wires.size() && ! merged; ++i)
+            for (size_t a = 0; a < bucket.size(); ++a)
             {
-                for (size_t j = i + 1; j < wires.size(); ++j)
+                const size_t i = bucket[a];
+                if (! alive[i])
+                    continue;
+
+                for (size_t b = a + 1; b < bucket.size(); ++b)
                 {
-                    if (! joinable(wires[i], wires[j]))
+                    const size_t j = bucket[b];
+                    if (! alive[j])
                         continue;
 
                     const auto& first = wires[i];
                     const auto& second = wires[j];
+
+                    if (! joinable(first, second))
+                        continue;
 
                     // The merged span: the outermost pair of ends.
                     const juce::Point<int> low{
@@ -455,17 +544,26 @@ namespace SchematicModel
                         juce::jmax(juce::jmax(first.a.y, first.b.y), juce::jmax(second.a.y, second.b.y))};
 
                     // Skip if merging would disconnect something at the seam.
-                    {
-                        bool stranding = false;
+                    bool stranding = false;
 
-                        for (const auto point : endsLostByMerging(first, second, low, high))
-                            if (! seamSurvives(point, first, second)
-                                && somethingRunsThrough(point, first, second))
-                                stranding = true;
+                    for (const auto point : { first.a, first.b, second.a, second.b })
+                        if (point != low && point != high
+                            && ! seamSurvives(point, first, second)
+                            && somethingRunsThrough(point, i, j))
+                        {
+                            stranding = true;
+                            break;
+                        }
 
-                        if (stranding)
-                            continue;
-                    }
+                    if (stranding)
+                        continue;
+
+                    --endCounts[first.a];
+                    --endCounts[first.b];
+                    --endCounts[second.a];
+                    --endCounts[second.b];
+                    ++endCounts[low];
+                    ++endCounts[high];
 
                     // Keep the preferred id if it is in the pair, else the older id.
                     const int keep = (wires[j].id == preferredId) ? wires[j].id : wires[i].id;
@@ -473,26 +571,58 @@ namespace SchematicModel
                     wires[i].id = keep;
                     wires[i].a = low;
                     wires[i].b = high;
-                    wires.erase(wires.begin() + static_cast<long>(j));
+                    alive[j] = false;
 
-                    merged = true;
-                    break;
+                    anyMerged = true;
                 }
             }
+
+            return anyMerged;
+        };
+
+        // Repeat per collinear line until nothing joins: one merge can bridge two others.
+        for (bool merged = true; merged;)
+        {
+            merged = false;
+
+            for (auto& [x, bucket] : verticalsByX)
+                if (bucket.size() > 1)
+                    merged |= tryMergeBucket(bucket);
+
+            for (auto& [y, bucket] : horizontalsByY)
+                if (bucket.size() > 1)
+                    merged |= tryMergeBucket(bucket);
         }
 
-        return static_cast<int>(before - wires.size());
+        // Compact surviving wires in order.
+        size_t writePos = 0;
+
+        for (size_t i = 0; i < wires.size(); ++i)
+            if (alive[i])
+                wires[writePos++] = wires[i];
+
+        wires.resize(writePos);
+
+        const auto removed = static_cast<int>(before - wires.size());
+
+        if (removed > 0)
+            ++wireRevision;
+
+        return removed;
     }
 
     int Schematic::removeWiresAt(juce::Point<int> gridPoint)
     {
         const auto before = wires.size();
 
-        for (size_t i = wires.size(); i > 0; --i)
-            if (wires[i - 1].contains(gridPoint))
-                wires.erase(wires.begin() + static_cast<long>(i - 1));
+        std::erase_if(wires, [gridPoint](const Wire& w) { return w.contains(gridPoint); });
 
-        return static_cast<int>(before - wires.size());
+        const auto removed = static_cast<int>(before - wires.size());
+
+        if (removed > 0)
+            ++wireRevision;
+
+        return removed;
     }
 
     std::vector<juce::Point<int>> Schematic::findJunctions() const
@@ -702,8 +832,10 @@ namespace SchematicModel
     {
         elements.clear();
         wires.clear();
+        loadWarnings.clear();
         nextElementId = 1;
         nextWireId = 1;
+        ++wireRevision;
     }
 
     //==========================================================================
@@ -803,8 +935,10 @@ namespace SchematicModel
 
         clear();
 
-        loadWarnings.clear();
+        constexpr int maxCoord = 100000;
+        constexpr int maxBoxSize = 10000;
         int elementsWithoutModelId = 0;
+        int skippedUnknownTypes = 0;
 
         for (int i = 0; i < tree.getNumChildren(); ++i)
         {
@@ -816,23 +950,29 @@ namespace SchematicModel
                 element.id = node.getProperty("id", 0);
                 const int type = node.getProperty("type", 0);
 
-                // A type from a later version: skip it.
+                // A type from a later version: skip it and warn.
                 if (type < 0 || type >= numElementTypes)
+                {
+                    ++skippedUnknownTypes;
                     continue;
+                }
 
                 element.type = static_cast<ElementType>(type);
-                element.x = node.getProperty("x", 0);
-                element.y = node.getProperty("y", 0);
+                element.x = juce::jlimit(-maxCoord, maxCoord, static_cast<int>(node.getProperty("x", 0)));
+                element.y = juce::jlimit(-maxCoord, maxCoord, static_cast<int>(node.getProperty("y", 0)));
                 element.orientation = static_cast<int>(node.getProperty("orientation", 0)) & 3;
                 element.mirrored = node.getProperty("mirrored", false);
-                element.value = node.getProperty("value", 0.0);
+                element.value = finiteOr(static_cast<double>(node.getProperty("value", 0.0)), 0.0);
 
                 // Defaults: 1 for older transformer sheets (ratio in `value`), 0 for a rail.
-                element.valueB = node.getProperty("valueB", element.isSecondValueRail() ? 0.0 : 1.0);
+                const double defaultB = element.isSecondValueRail() ? 0.0 : 1.0;
+                element.valueB = finiteOr(static_cast<double>(node.getProperty("valueB", defaultB)), defaultB);
 
-                // Default to a new box's size.
-                element.width = node.getProperty("width", element.width);
-                element.height = node.getProperty("height", element.height);
+                // Default to a new box's size, clamped to sane grid bounds.
+                element.width = juce::jlimit(minRectangleSize, maxBoxSize,
+                                             static_cast<int>(node.getProperty("width", element.width)));
+                element.height = juce::jlimit(minRectangleSize, maxBoxSize,
+                                              static_cast<int>(node.getProperty("height", element.height)));
                 element.controlOrder = node.getProperty("controlOrder", 0);
                 // Models are stored by id:
                 //   known id -> use it;
@@ -869,8 +1009,12 @@ namespace SchematicModel
                     0, element.getSwitchPositions() - 1,
                     static_cast<int>(node.getProperty("switchPosition", element.closed ? element.getSwitchPositions() - 1 : 0)));
 
-                // Centred when missing.
-                element.controlPosition = node.getProperty("controlPosition", 0.5);
+                if (element.type == ElementType::Spdt)
+                    element.closed = element.switchPosition == element.getSwitchPositions() - 1;
+
+                // Centred when missing, clamped to [0, 1].
+                element.controlPosition = juce::jlimit(
+                    0.0, 1.0, finiteOr(static_cast<double>(node.getProperty("controlPosition", 0.5)), 0.5));
 
                 // Missing means no cabinet.
                 element.cabEnabled = node.getProperty("cab", false);
@@ -882,12 +1026,13 @@ namespace SchematicModel
 
                 // Missing means auto-scale.
                 element.scopeAutoScale = node.getProperty("scopeAuto", true);
-                element.scopeMin = node.getProperty("scopeMin", -5.0);
-                element.scopeMax = node.getProperty("scopeMax", 5.0);
+                element.scopeMin = finiteOr(static_cast<double>(node.getProperty("scopeMin", -5.0)), -5.0);
+                element.scopeMax = finiteOr(static_cast<double>(node.getProperty("scopeMax", 5.0)), 5.0);
 
                 // Clamped: the time base divides into the column count.
-                element.scopeSeconds = juce::jlimit(Element::minScopeSeconds, Element::maxScopeSeconds,
-                                                    static_cast<double>(node.getProperty("scopeSeconds", 0.04)));
+                element.scopeSeconds = juce::jlimit(
+                    Element::minScopeSeconds, Element::maxScopeSeconds,
+                    finiteOr(static_cast<double>(node.getProperty("scopeSeconds", 0.04)), 0.04));
 
                 elements.push_back(element);
             }
@@ -896,10 +1041,25 @@ namespace SchematicModel
                 Wire wire;
 
                 wire.id = node.getProperty("id", 0);
-                wire.a = {static_cast<int>(node.getProperty("x1", 0)), static_cast<int>(node.getProperty("y1", 0))};
-                wire.b = {static_cast<int>(node.getProperty("x2", 0)), static_cast<int>(node.getProperty("y2", 0))};
+                wire.a = {juce::jlimit(-maxCoord, maxCoord, static_cast<int>(node.getProperty("x1", 0))),
+                          juce::jlimit(-maxCoord, maxCoord, static_cast<int>(node.getProperty("y1", 0)))};
+                wire.b = {juce::jlimit(-maxCoord, maxCoord, static_cast<int>(node.getProperty("x2", 0))),
+                          juce::jlimit(-maxCoord, maxCoord, static_cast<int>(node.getProperty("y2", 0)))};
 
-                wires.push_back(wire);
+                if (wire.a == wire.b)
+                    continue;
+
+                if (wire.a.x == wire.b.x || wire.a.y == wire.b.y)
+                {
+                    wires.push_back(wire);
+                }
+                else
+                {
+                    // Diagonal wires from damaged/hand-edited files become an L, matching addWire().
+                    const juce::Point<int> corner{wire.b.x, wire.a.y};
+                    wires.push_back({wire.id, wire.a, corner});
+                    wires.push_back({0, corner, wire.b});
+                }
             }
         }
 
@@ -907,6 +1067,12 @@ namespace SchematicModel
         // all items are known.
         nextElementId = healIds(elements);
         nextWireId = healIds(wires);
+        ++wireRevision;
+
+        if (skippedUnknownTypes > 0)
+            loadWarnings.add("Skipped " + juce::String(skippedUnknownTypes)
+                             + (skippedUnknownTypes == 1 ? " part" : " parts")
+                             + " of an unknown type (saved by a newer version?).");
 
         // One message for a sheet without model ids, not one per part.
         if (elementsWithoutModelId > 0)

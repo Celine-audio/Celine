@@ -137,14 +137,14 @@ PluginEditor::PluginEditor (PluginProcessor& p)
 
     // A preset load or session restore replaces the drawing. Bounced to the message
     // thread, since some hosts restore state from another one.
-    processorRef.onSchematicReplaced = [safe = juce::Component::SafePointer<PluginEditor> (this)]
+    processorRef.setOnSchematicReplaced ([safe = juce::Component::SafePointer<PluginEditor> (this)]
     {
         juce::MessageManager::callAsync ([safe]
         {
             if (safe != nullptr)
                 safe->schematicChangedExternally();
         });
-    };
+    });
 
     // Parameters may have moved (automation) with no editor open; sync the drawing before
     // building the strip.
@@ -436,15 +436,13 @@ void PluginEditor::buildPanels()
         updateActionButtons();
     };
 
+    inspector.setSchematic (&processorRef.getSchematic());
+
     inspector.currentReader = [this] (float& current, float& power, float& peak)
     { return processorRef.readInspectedCurrent (current, power, peak); };
 
     inspector.onInspectedElementChanged = [this] (int elementId)
     { processorRef.setInspectedElement (elementId); };
-
-    // No rebuild needed, but the audio thread's samples-per-column changes.
-    inspector.onScopeTimebaseChanged = [this] { processorRef.refreshScopeTiming(); };
-    inspector.scopeReader = canvas.scopeReader;
 
     inspector.onEdited = [this] { recordUndoState(); markPending(); canvas.repaint(); };
 
@@ -525,8 +523,11 @@ void PluginEditor::buildBottomBand()
 
 PluginEditor::~PluginEditor()
 {
-    processorRef.onSchematicReplaced = nullptr;
+    processorRef.setOnSchematicReplaced (nullptr);
     removeMouseListener (&actionDismisser);
+
+    // Dismiss any open popup menu before our lookAndFeel and callbacks go away.
+    juce::PopupMenu::dismissAllActiveMenus();
 
     Celine::Theme::palette().removeChangeListener (this);
 
@@ -558,7 +559,8 @@ void PluginEditor::schematicChangedExternally()
 
     // The file set by loadPresetFile(), or none (e.g. a host restoring its session).
     // Consumed either way.
-    setLoadedPreset (presetBeingLoaded);
+    const auto loadedFile = presetBeingLoaded;
+    setLoadedPreset (loadedFile);
     presetBeingLoaded = juce::File{};
 
     // A new document: reset the history.
@@ -567,7 +569,7 @@ void PluginEditor::schematicChangedExternally()
 
     pendingRebuild = false;
     refreshRebuildButtonColour();
-    setStatus ("Loaded.", false);
+    setStatus (loadedFile != juce::File{} ? "Loaded " + loadedFile.getFileName() : "Loaded.", false);
 
     // Every load route passes through here, so this fires once per document.
     if (processorRef.wasDocumentFromNewerBuild())
@@ -662,6 +664,7 @@ void PluginEditor::undo()
     if (! state.isValid())
         return;
 
+    hideActions();
     processorRef.getSchematic().restoreFromValueTree (state);
 
     // Undo restores the drawing, not the knobs: re-seed the positions from the parameters.
@@ -682,6 +685,7 @@ void PluginEditor::redo()
     if (! state.isValid())
         return;
 
+    hideActions();
     processorRef.getSchematic().restoreFromValueTree (state);
 
     // As in undo: the knobs stay put.
@@ -773,10 +777,11 @@ void PluginEditor::writeControlPositionToSchematic (const std::vector<int>& elem
     // Switches draw their state, so redraw the sheet.
     canvas.repaint();
 
-    // Update the inspector if it is showing one of these parts.
+    // Update the inspector in place if it is showing one of these parts, without
+    // rebuilding its layout on every drag tick.
     if (auto* selected = canvas.getSelectedElement(); selected != nullptr
         && std::find (elementIds.begin(), elementIds.end(), selected->id) != elementIds.end())
-        inspector.setElement (selected);
+        inspector.refreshControlPosition();
 }
 
 void PluginEditor::reportHeldSamples()
@@ -902,12 +907,15 @@ void PluginEditor::browseForImport()
 
     fileChooser->launchAsync (juce::FileBrowserComponent::openMode
                                   | juce::FileBrowserComponent::canSelectFiles,
-                              [this] (const juce::FileChooser& chooser)
+                              [safe = juce::Component::SafePointer<PluginEditor> (this)] (const juce::FileChooser& chooser)
     {
+        if (safe == nullptr)
+            return;
+
         const auto file = chooser.getResult();
 
         if (file != juce::File{})
-            importSchematicFile (file);
+            safe->importSchematicFile (file);
     });
 }
 
@@ -1009,8 +1017,11 @@ void PluginEditor::browseForCabinetFile()
 
     fileChooser->launchAsync (juce::FileBrowserComponent::openMode
                                   | juce::FileBrowserComponent::canSelectFiles,
-                              [this] (const juce::FileChooser& chooser)
+                              [safe = juce::Component::SafePointer<PluginEditor> (this)] (const juce::FileChooser& chooser)
     {
+        if (safe == nullptr)
+            return;
+
         const auto file = chooser.getResult();
 
         if (file == juce::File{})
@@ -1018,19 +1029,19 @@ void PluginEditor::browseForCabinetFile()
 
         // Looked up again: the dialog is asynchronous and the selection or sheet may have
         // changed.
-        auto* selected = canvas.getSelectedElement();
+        auto* selected = safe->canvas.getSelectedElement();
 
         if (selected == nullptr || selected->type != SchematicModel::ElementType::Output)
             return;
 
-        lastCabinetFile = file;
+        safe->lastCabinetFile = file;
         selected->cabFile = file.getFullPathName();
 
         // Choosing a file enables the cabinet.
         selected->cabEnabled = true;
 
-        inspector.setElement (selected);
-        applyCabinetChange();
+        safe->inspector.setElement (selected);
+        safe->applyCabinetChange();
     });
 }
 
@@ -1050,17 +1061,20 @@ void PluginEditor::browseForInputFile()
 
     inputFileChooser->launchAsync (juce::FileBrowserComponent::openMode
                                   | juce::FileBrowserComponent::canSelectFiles,
-                              [this] (const juce::FileChooser& chooser)
+                              [safe = juce::Component::SafePointer<PluginEditor> (this)] (const juce::FileChooser& chooser)
     {
+        if (safe == nullptr)
+            return;
+
         const auto file = chooser.getResult();
 
         if (file == juce::File{})
             return; // cancelled
 
         // Choosing a file arms file input once it has loaded; it plays when Play is pressed.
-        processorRef.getInputFilePlayer().load (file, true);
+        safe->processorRef.getInputFilePlayer().load (file, true);
 
-        setStatus ("Loading " + file.getFileName() + "...", false);
+        safe->setStatus ("Loading " + file.getFileName() + "...", false);
     });
 }
 
@@ -1102,7 +1116,8 @@ void PluginEditor::applyCabinetChange()
     const auto problem = processorRef.refreshCabinet();
 
     // Not an error: the setting is kept and the signal passes without it.
-    setStatus (problem, false);
+    if (problem.isNotEmpty())
+        setStatus (problem, false);
 }
 
 void PluginEditor::browseForCircuit (bool saving)
@@ -1119,8 +1134,11 @@ void PluginEditor::browseForCircuit (bool saving)
                                      | juce::FileBrowserComponent::warnAboutOverwriting
                                : juce::FileBrowserComponent::openMode);
 
-    fileChooser->launchAsync (chooserFlags, [this, saving] (const juce::FileChooser& chooser)
+    fileChooser->launchAsync (chooserFlags, [safe = juce::Component::SafePointer<PluginEditor> (this), saving] (const juce::FileChooser& chooser)
     {
+        if (safe == nullptr)
+            return;
+
         auto file = chooser.getResult();
 
         if (file == juce::File{})
@@ -1128,24 +1146,24 @@ void PluginEditor::browseForCircuit (bool saving)
 
         if (! saving)
         {
-            loadPresetFile (file);
+            safe->loadPresetFile (file);
             return;
         }
 
         if (file.getFileExtension().isEmpty())
             file = file.withFileExtension (PluginProcessor::circuitFileExtension);
 
-        const auto xml = processorRef.createDocument().createXml();
+        const auto xml = safe->processorRef.createDocument().createXml();
 
         if (xml != nullptr && xml->writeTo (file))
         {
             // Saving makes an edited sheet a preset again.
-            setLoadedPreset (file);
-            setStatus ("Saved to " + file.getFileName(), false);
+            safe->setLoadedPreset (file);
+            safe->setStatus ("Saved to " + file.getFileName(), false);
         }
         else
         {
-            setStatus ("Couldn't write " + file.getFullPathName(), true);
+            safe->setStatus ("Couldn't write " + file.getFullPathName(), true);
         }
     });
 }
@@ -1248,11 +1266,15 @@ void PluginEditor::refreshPresetLibrary()
 
 void PluginEditor::startNewSheet()
 {
+    hideActions();
     processorRef.getSchematic().clear();
     setLoadedPreset ({});
+    refreshTraces();
     canvas.refresh();
     canvas.zoomToFit();
     inspector.setElement (nullptr);
+    history.reset (processorRef.getSchematic().toValueTree());
+    updateActionButtons();
     rebuildCircuit();
 }
 
@@ -1263,11 +1285,14 @@ void PluginEditor::loadFactoryPreset (int index)
     if (! juce::isPositiveAndBelow (index, names.size()))
         return;
 
+    hideActions();
     SchematicModel::Examples::load (processorRef.getSchematic(), index);
-
+    refreshTraces();
     canvas.refresh();
     canvas.zoomToFit();
     inspector.setElement (nullptr);
+    history.reset (processorRef.getSchematic().toValueTree());
+    updateActionButtons();
     rebuildCircuit();
 
     // After rebuildCircuit and the canvas refresh; neither goes through restoreDocument,
@@ -1284,26 +1309,29 @@ void PluginEditor::choosePresetFolder()
 
     fileChooser->launchAsync (juce::FileBrowserComponent::openMode
                                   | juce::FileBrowserComponent::canSelectDirectories,
-        [this] (const juce::FileChooser& chooser)
+        [safe = juce::Component::SafePointer<PluginEditor> (this)] (const juce::FileChooser& chooser)
         {
+            if (safe == nullptr)
+                return;
+
             const auto folder = chooser.getResult();
 
             if (folder == juce::File{} || ! folder.isDirectory())
                 return; // cancelled, or the folder went away
 
-            presets.setDirectory (folder);
+            safe->presets.setDirectory (folder);
 
             // If the library is up, list the new folder now.
-            if (isPresetLibraryShowing())
+            if (safe->isPresetLibraryShowing())
             {
-                refreshPresetLibrary();
-                placePresetLibrary();
+                safe->refreshPresetLibrary();
+                safe->placePresetLibrary();
             }
 
-            const auto count = presets.getPresets().size();
-            setStatus ("Preset folder: " + folder.getFullPathName() + "  --  "
-                           + juce::String (count) + (count == 1 ? " preset" : " presets"),
-                       false);
+            const auto count = safe->presets.getPresets().size();
+            safe->setStatus ("Preset folder: " + folder.getFullPathName() + "  --  "
+                                 + juce::String (count) + (count == 1 ? " preset" : " presets"),
+                             false);
         });
 }
 
@@ -1693,31 +1721,45 @@ void PluginEditor::showSaveMenu()
 {
     // Save, or the sheet as a KiCad project for a pedal board (source/interchange).
     juce::PopupMenu menu;
+    const juce::Component::SafePointer<PluginEditor> safe (this);
 
-    menu.addItem ("Save" + ellipsis, [this] { browseForCircuit (true); });
-    menu.addItem ("Export to KiCad" + ellipsis, [this]
+    menu.addItem ("Save" + ellipsis, [safe]
     {
-        const auto name = juce::File::createLegalFileName (processorRef.presetName.isNotEmpty() ? processorRef.presetName : juce::String ("Circuit"));
-        const auto folder = lastCircuitFile != juce::File{} ? lastCircuitFile.getParentDirectory()
-                                                           : juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
+        if (safe != nullptr)
+            safe->browseForCircuit (true);
+    });
+    menu.addItem ("Export to KiCad" + ellipsis, [safe]
+    {
+        if (safe == nullptr)
+            return;
 
-        fileChooser = std::make_unique<juce::FileChooser> ("Export to KiCad", folder.getChildFile (name + ".kicad_pro"), "*.kicad_pro");
-        fileChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
-                                      | juce::FileBrowserComponent::warnAboutOverwriting,
-                                  [this] (const juce::FileChooser& chooser)
+        const auto name = juce::File::createLegalFileName (safe->processorRef.presetName.isNotEmpty()
+                                                               ? safe->processorRef.presetName
+                                                               : juce::String ("Circuit"));
+        const auto folder = safe->lastCircuitFile != juce::File{}
+                                ? safe->lastCircuitFile.getParentDirectory()
+                                : juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
+
+        safe->fileChooser = std::make_unique<juce::FileChooser> ("Export to KiCad", folder.getChildFile (name + ".kicad_pro"), "*.kicad_pro");
+        safe->fileChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
+                                            | juce::FileBrowserComponent::warnAboutOverwriting,
+                                        [safe] (const juce::FileChooser& chooser)
         {
+            if (safe == nullptr)
+                return;
+
             const auto file = chooser.getResult();
 
             if (file == juce::File{})
                 return;
 
             juce::StringArray warnings;
-            const auto result = Interchange::writeKiCadProject (processorRef.getSchematic(), file.getParentDirectory(),
+            const auto result = Interchange::writeKiCadProject (safe->processorRef.getSchematic(), file.getParentDirectory(),
                                                                 file.getFileNameWithoutExtension(), warnings);
 
-            setStatus (result.failed() ? result.getErrorMessage()
-                                       : "Exported " + file.getFileName() + ". " + warnings.joinIntoString (" "),
-                       result.failed());
+            safe->setStatus (result.failed() ? result.getErrorMessage()
+                                             : "Exported " + file.getFileName() + ". " + warnings.joinIntoString (" "),
+                             result.failed());
         });
     });
 
@@ -1730,6 +1772,7 @@ void PluginEditor::showSettingsMenu()
 {
     // Settings: simulation, display, audio device, then the plugin itself.
     juce::PopupMenu menu;
+    const juce::Component::SafePointer<PluginEditor> safe (this);
 
     // --------------------------------------------------------------------------
     // Oversampling
@@ -1739,22 +1782,25 @@ void PluginEditor::showSettingsMenu()
     {
         juce::PopupMenu::Item item (factor == 1 ? "Off" : juce::String (factor) + juce::String ("x"));
         item.isTicked = processorRef.oversamplingFactor == factor;
-        item.setAction ([this, factor]
+        item.setAction ([safe, factor]
         {
-            const auto result = processorRef.setOversamplingFactor (factor);
-            controlStrip.refresh();
+            if (safe == nullptr)
+                return;
+
+            const auto result = safe->processorRef.setOversamplingFactor (factor);
+            safe->controlStrip.refresh();
 
             if (! result.isValid())
             {
-                setStatus (result.error, true);
+                safe->setStatus (result.error, true);
                 return;
             }
 
-            setStatus (factor == 1  ? juce::String ("Oversampling off.")
-                     : factor <= 4  ? juce::String (factor) + "x oversampling. Reduces aliasing but increases CPU usage."
-                     : factor == 8  ? juce::String ("8x oversampling. About 7x usage.")
-                                    : juce::String ("16x oversampling. About 13x usage, best kept for rendering."),
-                       false);
+            safe->setStatus (factor == 1  ? juce::String ("Oversampling off.")
+                           : factor <= 4  ? juce::String (factor) + "x oversampling. Reduces aliasing but increases CPU usage."
+                           : factor == 8  ? juce::String ("8x oversampling. About 7x usage.")
+                                          : juce::String ("16x oversampling. About 13x usage, best kept for rendering."),
+                             false);
         });
 
         menu.addItem (item);
@@ -1767,14 +1813,17 @@ void PluginEditor::showSettingsMenu()
 
     juce::PopupMenu::Item fastMath ("Fast exp / log / pow");
     fastMath.isTicked = processorRef.buildOptions.fastMath;
-    fastMath.setAction ([this]
+    fastMath.setAction ([safe]
     {
-        auto& option = processorRef.buildOptions.fastMath;
+        if (safe == nullptr)
+            return;
+
+        auto& option = safe->processorRef.buildOptions.fastMath;
         option = ! option;
 
         // Set at build time in the engine, so it needs a rebuild.
-        rebuildCircuit();
-        setStatus (option ? juce::String ("Fast exp / log / pow on.") : juce::String ("Fast exp / log / pow off."), false);
+        safe->rebuildCircuit();
+        safe->setStatus (option ? juce::String ("Fast exp / log / pow on.") : juce::String ("Fast exp / log / pow off."), false);
     });
     menu.addItem (fastMath);
 
@@ -1785,15 +1834,18 @@ void PluginEditor::showSettingsMenu()
 
     juce::PopupMenu::Item dbu ("Show input and output in dBu");
     dbu.isTicked = levelsShownInDbu();
-    dbu.setAction ([this, wasOn = dbu.isTicked]
+    dbu.setAction ([safe, wasOn = dbu.isTicked]
     {
-        setLevelsShownInDbu (! wasOn);
-        applyLevelReadouts();
+        if (safe == nullptr)
+            return;
 
-        setStatus (wasOn ? juce::String ("Input and output shown as gain in dB.")
-                         : juce::String ("Input and output shown in dBu: the level of a full-scale sine at the circuit. "
-                                         "These are the calibration levels for a capture rendered here."),
-                   false);
+        setLevelsShownInDbu (! wasOn);
+        safe->applyLevelReadouts();
+
+        safe->setStatus (wasOn ? juce::String ("Input and output shown as gain in dB.")
+                               : juce::String ("Input and output shown in dBu: the level of a full-scale sine at the circuit. "
+                                               "These are the calibration levels for a capture rendered here."),
+                         false);
     });
     menu.addItem (dbu);
 
@@ -1804,14 +1856,17 @@ void PluginEditor::showSettingsMenu()
 
     juce::PopupMenu::Item shortcuts ("Show inspector when nothing is selected");
     shortcuts.isTicked = inspectorShortcutsShown();
-    shortcuts.setAction ([this, wasOn = shortcuts.isTicked]
+    shortcuts.setAction ([safe, wasOn = shortcuts.isTicked]
     {
-        setInspectorShortcutsShown (! wasOn);
-        inspector.setShortcutsShown (! wasOn);
+        if (safe == nullptr)
+            return;
 
-        setStatus (wasOn ? juce::String ("The inspector now appears only while a part is selected.")
-                         : juce::String ("The inspector shows the shortcuts when nothing is selected."),
-                   false);
+        setInspectorShortcutsShown (! wasOn);
+        safe->inspector.setShortcutsShown (! wasOn);
+
+        safe->setStatus (wasOn ? juce::String ("The inspector now appears only while a part is selected.")
+                               : juce::String ("The inspector shows the shortcuts when nothing is selected."),
+                         false);
     });
     menu.addItem (shortcuts);
 
@@ -1836,30 +1891,41 @@ void PluginEditor::showSettingsMenu()
     // Whether to check for updates at launch.
     juce::PopupMenu::Item updates ("Check for updates at launch");
     updates.isTicked = UpdateCheck::Preferences().isEnabled();
-    updates.setAction ([this, wasOn = updates.isTicked]
+    updates.setAction ([safe, wasOn = updates.isTicked]
     {
+        if (safe == nullptr)
+            return;
+
         UpdateCheck::Preferences().setEnabled (! wasOn);
 
         if (wasOn)
         {
-            setStatus ("Update checks off.", false);
+            safe->setStatus ("Update checks off.", false);
             return;
         }
 
         // Check this launch, if not done already.
-        setStatus ("Update checks on. " + PresetLibrary::getProductName()
-                       + " will look for a newer version once each time it starts.",
-                   false);
-        startUpdateCheckIfEnabled();
+        safe->setStatus ("Update checks on. " + PresetLibrary::getProductName()
+                             + " will look for a newer version once each time it starts.",
+                         false);
+        safe->startUpdateCheckIfEnabled();
     });
     menu.addItem (updates);
 
     juce::PopupMenu::Item theme ("Theme" + ellipsis);
-    theme.setAction ([this] { Celine::showThemeWindow (this); });
+    theme.setAction ([safe]
+    {
+        if (safe != nullptr)
+            Celine::showThemeWindow (safe.getComponent());
+    });
     menu.addItem (theme);
 
     juce::PopupMenu::Item about ("About " + PresetLibrary::getProductName() + ellipsis);
-    about.setAction ([this] { showAboutDialog(); });
+    about.setAction ([safe]
+    {
+        if (safe != nullptr)
+            safe->showAboutDialog();
+    });
     menu.addItem (about);
 
     // A popup menu has no parent, so set its look and feel explicitly.
@@ -2060,6 +2126,8 @@ void PluginEditor::paint (juce::Graphics& g)
                          ? Celine::Theme::button()
                          : Celine::Theme::button().withMultipliedAlpha (0.5f));
         g.fillRoundedRectangle (housing, Celine::Theme::cornerRadius);
+
+        g.setColour (Celine::Theme::line().withAlpha (0.25f));
         g.drawLine (housing.getCentreX(), housing.getY() + 1.0f,
                     housing.getCentreX(), housing.getBottom() - 1.0f, 1.0f);
     }

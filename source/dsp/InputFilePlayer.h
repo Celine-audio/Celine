@@ -135,12 +135,16 @@ private:
     /** Jobs queued or running. */
     std::atomic<int> jobsPending { 0 };
 
+    /** Bumped whenever load() or prepare() supersedes an earlier request, so an in-flight
+        decode or resample can stop early without waiting for completion. */
+    std::atomic<juce::uint64> requestGeneration { 0 };
+
     std::atomic<bool> cancelled { false };
 
     /** Set by load(); see there. */
     std::atomic<bool> switchToFileOnLoad { false };
 
-    /** Created on first use. Declared last so it is destroyed first. */
+    /** Created on first use under `stateLock`. Declared last so it is destroyed first. */
     std::unique_ptr<juce::ThreadPool> worker;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (InputFilePlayer)

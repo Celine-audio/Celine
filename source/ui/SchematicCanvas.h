@@ -337,6 +337,13 @@ namespace Celine
             placement. */
         mutable CaptionObstacles captionObstacles;
 
+        /** Cached wire junctions, invalidated automatically when Schematic::getWireRevision() advances. */
+        mutable std::vector<juce::Point<int>> cachedJunctions;
+        mutable uint64_t cachedJunctionsRevision = 0;
+
+        /** Reusable per-paint scratch for element bounds, avoiding repeated lookups per frame. */
+        mutable std::vector<juce::Rectangle<float>> cachedElementBounds;
+
         /** Probes and scopes on the sheet, together. */
         int countTraceParts() const;
 

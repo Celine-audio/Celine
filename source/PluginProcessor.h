@@ -9,6 +9,7 @@
 #include <juce_dsp/juce_dsp.h>
 #include <array>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 //==============================================================================
@@ -253,6 +254,13 @@ public:
     /** Fired when restoreDocument() replaced the drawing. May come from a non-UI thread. */
     std::function<void()> onSchematicReplaced;
 
+    /** Thread-safe setter for `onSchematicReplaced`, synchronised with restoreDocument(). */
+    void setOnSchematicReplaced (std::function<void()> callback)
+    {
+        const std::scoped_lock lock (schematicReplacedLock);
+        onSchematicReplaced = std::move (callback);
+    }
+
     /** Number of generic knob parameters. A sheet's pots and switches map onto these in
         order; rebuild() reports any that don't fit. Raising it is safe, lowering it breaks
         saved sessions. */
@@ -284,14 +292,23 @@ private:
 
     /** Recreated when the factor or block size changes. Null at 1x. */
     std::unique_ptr<juce::dsp::Oversampling<float>> oversampler;
+    size_t oversamplerChannels = 2;
     int preparedBlockSize = 512;
 
     /** A filter chain for `factor`, ready to install, and its latency. */
     struct PreparedOversampler
     {
         std::unique_ptr<juce::dsp::Oversampling<float>> filters;
+        size_t channels = 2;
         int latency = 0;
     };
+
+    /** Audio-thread-safe mirror of getLatencySamples(), updated whenever latency changes. */
+    std::atomic<int> currentLatency { 0 };
+
+    /** Guards `onSchematicReplaced` against races between ~PluginEditor() and host-thread
+        restoreDocument(). */
+    std::mutex schematicReplacedLock;
 
     PreparedOversampler makeOversampler (int factor) const;
 
@@ -319,6 +336,10 @@ private:
     std::vector<std::unique_ptr<Circuit>> circuits;
     std::vector<SchematicModel::LiveControl> controls;
 
+    /** Message-thread copy of `controls`, updated in rebuildAt() so getLiveControls() and
+        adoptControlPositions() never need to take `circuitLock`. */
+    std::vector<SchematicModel::LiveControl> messageControls;
+
     /** The circuit a rebuild replaced, while it fades out. Guarded by `circuitLock`, freed
         by releaseFadedCircuits() or the next rebuild. */
     std::vector<std::unique_ptr<Circuit>> fadingCircuits;
@@ -326,6 +347,7 @@ private:
     /** The filters `fadingCircuits` run on, when a factor change gave the new circuit its
         own. Null with fadingOwnOversampler set means the old circuit ran at the host rate. */
     std::unique_ptr<juce::dsp::Oversampling<float>> fadingOversampler;
+    size_t fadingOversamplerChannels = 2;
     bool fadingOwnOversampler = false;
 
     /** Samples left in each half of the dip, at the host rate. Set under `circuitLock`,
@@ -440,10 +462,12 @@ private:
     };
 
     CurrentAccumulator currentAccumulator;
+    int lastInspectedElement = 0;
 
     std::atomic<float> inspectedCurrent { 0.0f };
     std::atomic<float> inspectedPower { 0.0f };
     std::atomic<float> inspectedPeakCurrent { 0.0f };
+    std::atomic<int> inspectedResultElement { 0 };
     std::atomic<bool> inspectedLive { false };
 
     /** See getHeldSampleTotal(). */
@@ -456,8 +480,11 @@ private:
             heldSampleTotal.fetch_add (held, std::memory_order_relaxed);
     }
 
+    /** Resolves the active CurrentProbe once per block and resets accumulation on part change. */
+    const SchematicModel::CurrentProbe* resolveInspectedProbe() noexcept;
+
     /** One reading from the inspected part. Called per sample. */
-    void sampleInspectedCurrent (Circuit& circuit) noexcept;
+    void sampleInspectedCurrent (Circuit& circuit, const SchematicModel::CurrentProbe& probe) noexcept;
 
     double currentSampleRate = 44100.0;
 

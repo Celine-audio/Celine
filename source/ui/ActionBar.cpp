@@ -84,6 +84,25 @@ namespace Celine
         duplicate.setBounds (row.removeFromLeft (buttonSize));
         row.removeFromLeft (gap);
         remove.setBounds (row.removeFromLeft (buttonSize));
+
+        // Pre-render the drop shadows once per layout instead of blurring 3 paths on every paint.
+        if (getWidth() > 0 && getHeight() > 0)
+        {
+            shadowCache = juce::Image (juce::Image::ARGB, getWidth(), getHeight(), true);
+            juce::Graphics sg (shadowCache);
+            const juce::DropShadow drop (juce::Colours::black.withAlpha (0.4f), 9, { 0, 3 });
+
+            for (const auto block : { turnBlock(), duplicate.getBounds().toFloat(), remove.getBounds().toFloat() })
+            {
+                juce::Path shape;
+                shape.addRoundedRectangle (block, cornerRadius);
+                drop.drawForPath (sg, shape);
+            }
+        }
+        else
+        {
+            shadowCache = {};
+        }
     }
 
     juce::Rectangle<float> ActionBar::turnBlock() const
@@ -99,15 +118,9 @@ namespace Celine
 
     void ActionBar::paint (juce::Graphics& g)
     {
-        // A shadow under each block, so they lift off the sheet.
-        const juce::DropShadow drop (juce::Colours::black.withAlpha (0.4f), 9, { 0, 3 });
-
-        for (const auto block : { turnBlock(), duplicate.getBounds().toFloat(), remove.getBounds().toFloat() })
-        {
-            juce::Path shape;
-            shape.addRoundedRectangle (block, cornerRadius);
-            drop.drawForPath (g, shape);
-        }
+        // Cached shadow under each block, so they lift off the sheet without re-blurring per paint.
+        if (shadowCache.isValid())
+            g.drawImageAt (shadowCache, 0, 0);
 
         // The turning block's ground, with a hairline between its buttons.
         const auto block = turnBlock();

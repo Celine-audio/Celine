@@ -42,6 +42,7 @@ namespace
     {
         Bjt t {};
         t.model = model;
+        CircuitComponents::deriveConstants(t);
 
         double lo = 0.0, hi = 1.2, collector = 0.0, base = 1.0;
 
@@ -94,6 +95,7 @@ namespace
     {
         Bjt t {};
         t.model = model;
+        CircuitComponents::deriveConstants(t);
 
         DeviceLinearisation out {};
         const double v[2] = { vbe, vbc };
@@ -538,6 +540,7 @@ TEST_CASE("The high-injection knee turns the gain over and keeps its Jacobian ex
     // Newton relies on the derivatives matching what is stamped.
     Bjt t {};
     t.model = withKnee;
+    CircuitComponents::deriveConstants(t);
 
     for (const double vbe : { 0.3, 0.55, 0.65, 0.72, 0.8 })
         for (const double vce : { 0.05, 0.3, 5.0 })
@@ -583,6 +586,8 @@ TEST_CASE("The NTE102 and NTE103 reproduce NTE's sheet", "[bjt][model][germanium
     Bjt npn {}, pnp {};
     npn.model = m;
     pnp.model = BjtModel::pnpNTE102();
+    CircuitComponents::deriveConstants(npn);
+    CircuitComponents::deriveConstants(pnp);
     REQUIRE(pnp.model.polarity == BjtModel::Polarity::PNP);
 
     for (const double vbe : { 0.1, 0.2, 0.3 })

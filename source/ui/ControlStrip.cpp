@@ -52,6 +52,7 @@ namespace Celine
             {
                 widget.lever = std::make_unique<LeverSwitch>();
                 widget.lever->setTitle(control.name);
+                widget.lever->setWantsKeyboardFocus(false);
                 widget.lever->offPosition = control.offPosition;
 
                 auto* parameter = widget.parameter;
@@ -81,6 +82,7 @@ namespace Celine
 
                 // Accessible name; the caption above shows it visually.
                 widget.toggle->setTitle(control.name);
+                widget.toggle->setWantsKeyboardFocus(false);
                 widget.toggle->getProperties().set(pillSwitchProperty, true);
                 widget.toggle->setColour(juce::ToggleButton::textColourId, Theme::textOnPanel());
 
@@ -146,7 +148,7 @@ namespace Celine
         }
 
         // Show switch states now rather than on the next timer tick.
-        syncToggles();
+        syncToggles(false);
 
         resized();
         repaint();
@@ -202,15 +204,24 @@ namespace Celine
         }
     }
 
-    void ControlStrip::syncToggles()
+    void ControlStrip::syncToggles(bool notify)
     {
         for (auto& widget : widgets)
         {
             if (widget.lever != nullptr && widget.parameter != nullptr)
             {
-                widget.lever->setPosition(SchematicModel::LiveControl::Contact::positionFor(
-                                              widget.parameter->getValue(), LeverSwitch::positions),
-                                          juce::dontSendNotification);
+                const int target = SchematicModel::LiveControl::Contact::positionFor(
+                    widget.parameter->getValue(), LeverSwitch::positions);
+
+                if (widget.lever->getPosition() != target)
+                {
+                    widget.lever->setPosition(target, juce::dontSendNotification);
+
+                    if (notify && onControlMoved)
+                        onControlMoved(widget.elementIds,
+                                       static_cast<float>(target) / static_cast<float>(LeverSwitch::positions - 1));
+                }
+
                 continue;
             }
 
@@ -220,7 +231,12 @@ namespace Celine
             const bool on = SchematicModel::Element::positionForValue(widget.parameter->getValue(), 2) == 1;
 
             if (widget.toggle->getToggleState() != on)
+            {
                 widget.toggle->setToggleState(on, juce::dontSendNotification);
+
+                if (notify && onControlMoved)
+                    onControlMoved(widget.elementIds, on ? 1.0f : 0.0f);
+            }
         }
     }
 
@@ -260,6 +276,20 @@ namespace Celine
         // The strip's light background, a rounded bar.
         g.setColour(Theme::panel());
         g.fillRoundedRectangle(getLocalBounds().toFloat(), Theme::bandCornerRadius);
+    }
+
+    void ControlStrip::lookAndFeelChanged()
+    {
+        for (auto& widget : widgets)
+        {
+            if (widget.label != nullptr)
+                widget.label->setColour(juce::Label::textColourId, Theme::textOnPanel());
+
+            if (widget.toggle != nullptr)
+                widget.toggle->setColour(juce::ToggleButton::textColourId, Theme::textOnPanel());
+        }
+
+        repaint();
     }
 
     juce::Rectangle<int> ControlStrip::layOutCell(juce::Rectangle<int> cell, juce::Label* label,
@@ -341,6 +371,9 @@ namespace Celine
     {
         const auto track = trackBounds();
         const float third = track.getWidth() / static_cast<float>(positions);
+        if (third <= 0.0f)
+            return position;
+
         return juce::jlimit(0, positions - 1, static_cast<int>((x - track.getX()) / third));
     }
 
@@ -372,11 +405,17 @@ namespace Celine
 
     void LeverSwitch::mouseDown(const juce::MouseEvent& event)
     {
+        if (! isEnabled())
+            return;
+
         setPosition(stopAt(event.position.x), juce::sendNotificationSync);
     }
 
     void LeverSwitch::mouseDrag(const juce::MouseEvent& event)
     {
+        if (! isEnabled())
+            return;
+
         setPosition(stopAt(event.position.x), juce::sendNotificationSync);
     }
 } // namespace Celine

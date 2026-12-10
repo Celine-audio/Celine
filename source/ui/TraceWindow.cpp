@@ -73,12 +73,21 @@ namespace Celine
         std::vector<double> ticksBetween (double low, double high)
         {
             std::vector<double> ticks;
-            if (! (high > low))
+            if (! std::isfinite (low) || ! std::isfinite (high) || ! (high > low))
                 return ticks;
 
             const double step = SteadyRange::roundUp ((high - low) / 4.0);
-            for (double t = std::ceil (low / step - 1.0e-9) * step; t <= high + step * 1.0e-9; t += step)
+            if (! std::isfinite (step) || step <= 0.0)
+                return ticks;
+
+            const double start = std::ceil (low / step - 1.0e-9) * step;
+            for (int n = 0; n < 32; ++n)
+            {
+                const double t = start + (double) n * step;
+                if (t > high + step * 1.0e-9)
+                    break;
                 ticks.push_back (std::abs (t) < step * 1.0e-9 ? 0.0 : t);
+            }
 
             return ticks;
         }
@@ -149,12 +158,34 @@ namespace Celine
     void TraceWindow::setTraces (std::vector<Trace> newProbes, std::vector<Trace> newScopes)
     {
         const bool wasEmpty = isEmpty();
+        const auto previousKind = kind;
+
+        std::vector<int> previousIds;
+        for (const auto& t : listFor (previousKind))
+            previousIds.push_back (t.elementId);
+
         probes = std::move (newProbes);
         scopes = std::move (newScopes);
 
         // Stay on the kind shown while the sheet still has it; probes first on a fresh start.
         if (wasEmpty || ! has (kind))
             kind = has (Kind::probes) ? Kind::probes : Kind::scopes;
+
+        const auto& currentList = listFor (kind);
+        bool sameActiveTraces = ! wasEmpty && kind == previousKind && currentList.size() == previousIds.size();
+
+        for (size_t i = 0; sameActiveTraces && i < currentList.size(); ++i)
+            sameActiveTraces = currentList[i].elementId == previousIds[i];
+
+        if (sameActiveTraces)
+        {
+            // Keep paused captures and SteadyRange intact when only trace names or unrelated
+            // parts changed on the sheet.
+            refreshStepper();
+            refreshOptionButtons();
+            repaint();
+            return;
+        }
 
         setKind (kind);
     }
@@ -528,7 +559,7 @@ namespace Celine
 
     void TraceWindow::frameDrawn()
     {
-        if (! isShowing())
+        if (! isShowing() || (paused && ! readingsStale))
             return;
 
         // Read on the first frame past the interval; a few milliseconds' slack so a 60 Hz
@@ -614,14 +645,19 @@ namespace Celine
             st.low = std::numeric_limits<float>::max();
             st.high = std::numeric_limits<float>::lowest();
 
-            // Only columns that hold readings: after a new span or a rebuild the ring fills
-            // from the right, and the zeros before that are not 0 V.
+            // Only columns that hold finite readings: after a new span or a rebuild the ring
+            // fills from the right, and the zeros before that are not 0 V.
             for (int k = std::max (0, r.firstFilled() - shown.from); k < shown.columns; ++k)
             {
                 const int c = (r.writeColumn + shown.from + k) % r.count;
-                st.low = std::min (st.low, r.minimum[c]);
-                st.high = std::max (st.high, r.maximum[c]);
-                sum += 0.5 * (r.minimum[c] + r.maximum[c]);
+                const float colMin = r.minimum[c];
+                const float colMax = r.maximum[c];
+                if (! std::isfinite (colMin) || ! std::isfinite (colMax))
+                    continue;
+
+                st.low = std::min (st.low, colMin);
+                st.high = std::max (st.high, colMax);
+                sum += 0.5 * ((double) colMin + (double) colMax);
                 ++counted;
             }
 
@@ -720,8 +756,9 @@ namespace Celine
         }
 
         const auto low = static_cast<float> (range.low), high = static_cast<float> (range.high);
+        const float ySpan = high > low ? high - low : 1.0f;
 
-        const auto toY = [&] (float v) { return plot.getBottom() - (v - low) / (high - low) * plot.getHeight(); };
+        const auto toY = [&] (float v) { return plot.getBottom() - (v - low) / ySpan * plot.getHeight(); };
 
         g.setFont (labelFont);
         for (const double t : ticksBetween (range.low, range.high))
@@ -766,11 +803,22 @@ namespace Celine
             for (int k = start; k < shown.columns; k += stride)
             {
                 float most = std::numeric_limits<float>::lowest(), least = std::numeric_limits<float>::max();
+                bool anyFinite = false;
                 for (int j = k; j < std::min (shown.columns, k + stride); ++j)
                 {
                     const int c = (r.writeColumn + shown.from + j) % r.count;
+                    if (! std::isfinite (r.minimum[c]) || ! std::isfinite (r.maximum[c]))
+                        continue;
+
                     most = std::max (most, r.maximum[c]);
                     least = std::min (least, r.minimum[c]);
+                    anyFinite = true;
+                }
+
+                if (! anyFinite)
+                {
+                    begun = false;
+                    continue;
                 }
 
                 const float x = plot.getX() + columnWidth * (float) k;
@@ -807,6 +855,9 @@ namespace Celine
     //==========================================================================
     double SteadyRange::roundUp (double x)
     {
+        if (! std::isfinite (x) || x <= 0.0)
+            return 0.005;
+
         static constexpr double steps[] = { 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0 };
         const double decade = std::pow (10.0, std::floor (std::log10 (x)));
 
@@ -836,6 +887,9 @@ namespace Celine
 
     void SteadyRange::update (double lowest, double highest, double nowMs)
     {
+        if (! std::isfinite (lowest) || ! std::isfinite (highest))
+            return;
+
         constexpr double tight = 0.05, roomy = 0.25;
 
         const auto adopt = [this] (std::pair<double, double> r)
@@ -885,8 +939,8 @@ namespace Celine
         g.setColour (ink.withAlpha (0.4f));
         g.fillRect (std::round (x), plot.getY(), 1.0f, plot.getHeight());
 
-        const auto toY = [&] (float v) { return plot.getBottom() - (v - lowest) / (highest - lowest) * plot.getHeight(); };
-        const float span = highest - lowest;
+        const float span = highest > lowest ? highest - lowest : 1.0f;
+        const auto toY = [&] (float v) { return plot.getBottom() - (v - lowest) / span * plot.getHeight(); };
 
         struct Row
         {

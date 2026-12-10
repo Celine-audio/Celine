@@ -360,27 +360,38 @@ namespace Celine
             cached Paths are freed before JUCE's leak detector runs. */
         struct ArtworkCache final : public juce::DeletedAtShutdown
         {
-            ~ArtworkCache() override { instance = nullptr; }
+            ~ArtworkCache() override
+            {
+                const juce::ScopedLock guard(instanceLock);
+                instance = nullptr;
+            }
 
             std::array<std::unique_ptr<SymbolArtwork>, (size_t) assetCount> store;
             juce::CriticalSection lock;
 
+            static juce::CriticalSection instanceLock;
             static ArtworkCache* instance;
         };
 
+        juce::CriticalSection ArtworkCache::instanceLock;
         ArtworkCache* ArtworkCache::instance = nullptr;
 
         /** Parsed on first use, then found by index. */
         const SymbolArtwork& cached(int asset)
         {
-            if (ArtworkCache::instance == nullptr)
-                ArtworkCache::instance = new ArtworkCache();
+            ArtworkCache* cache = nullptr;
 
-            auto& cache = *ArtworkCache::instance;
-            const juce::ScopedLock guard(cache.lock);
+            {
+                const juce::ScopedLock guard(ArtworkCache::instanceLock);
+                if (ArtworkCache::instance == nullptr)
+                    ArtworkCache::instance = new ArtworkCache();
+                cache = ArtworkCache::instance;
+            }
+
+            const juce::ScopedLock guard(cache->lock);
 
             jassert(juce::isPositiveAndBelow(asset, assetCount));
-            auto& slot = cache.store[(size_t) asset];
+            auto& slot = cache->store[(size_t) asset];
 
             if (slot == nullptr)
                 slot = std::make_unique<SymbolArtwork>(load(assetNames[asset]));

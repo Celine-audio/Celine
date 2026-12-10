@@ -271,7 +271,7 @@ namespace SchematicModel
              "celine:box-grey|Grey|Add a grey rectangle for better identification;"
              "celine:box-blue|Blue|Add a blue rectangle for better identification;"
              "celine:box-green|Green|Add a green rectangle for better identification;"
-             "celine:box-amber|Amber|Add a amber rectangle for better identification;"
+             "celine:box-amber|Amber|Add an amber rectangle for better identification;"
              "celine:box-red|Red|Add a red rectangle for better identification;"
              "celine:box-violet|Violet|Add a violet rectangle for better identification"},
 
@@ -307,15 +307,34 @@ namespace SchematicModel
         return table[static_cast<int>(type)];
     }
 
-    /** The model records for a type, or empty. */
-    inline juce::StringArray getModelRecords(ElementType type)
+    /** The model records for a type, or empty. Cached statically per ElementType so repeated
+        lookups during building, painting and inspection never re-tokenise the table. */
+    inline const juce::StringArray& getModelRecords(ElementType type)
     {
-        const auto* models = getElementInfo(type).models;
+        static const std::array<juce::StringArray, numElementTypes> cache = []
+        {
+            std::array<juce::StringArray, numElementTypes> built;
 
-        if (models[0] == 0)
-            return {};
+            for (int i = 0; i < numElementTypes; ++i)
+            {
+                const auto* models = getElementInfo(static_cast<ElementType>(i)).models;
 
-        return juce::StringArray::fromTokens(juce::String(models), ";", "");
+                if (models[0] != 0)
+                    built[static_cast<size_t>(i)] = juce::StringArray::fromTokens(juce::String(models), ";", "");
+            }
+
+            return built;
+        }();
+
+        const int index = static_cast<int>(type);
+
+        if (! juce::isPositiveAndBelow(index, numElementTypes))
+        {
+            static const juce::StringArray empty;
+            return empty;
+        }
+
+        return cache[static_cast<size_t>(index)];
     }
 
     /** A model's stable id: the first field of its record, and what saved sheets store. */
@@ -611,6 +630,9 @@ namespace SchematicModel
             statement of it: the contacts, the drawing and the strip all ask here. */
         static int positionForValue(float value, int positions) noexcept
         {
+            if (! std::isfinite(value))
+                return 0;
+
             const int top = juce::jmax(1, positions - 1);
             const auto scaled = juce::jlimit(0.0f, 1.0f, value) * static_cast<float>(top);
             return juce::jlimit(0, top, static_cast<int>(std::floor(scaled + 0.5f)));
@@ -632,6 +654,9 @@ namespace SchematicModel
 
         void setControlPosition(float position) noexcept
         {
+            if (! std::isfinite(position))
+                return;
+
             if (type == ElementType::Spdt)
             {
                 switchPosition = positionForValue(position, getSwitchPositions());

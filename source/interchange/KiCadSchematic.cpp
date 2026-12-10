@@ -720,7 +720,11 @@ namespace Interchange
                                             setChildText(pin, "number", 1, "8");
 
                                         if (number != nullptr && (number->textAt(1) == "1" || number->textAt(1) == "8"))
+                                        {
                                             setChildText(pin, "name", 1, "COMP");
+                                            if (pin.items.size() > 1)
+                                                pin.items[1] = SExpr::symbol("passive");
+                                        }
                                     }
                             }
 
@@ -986,12 +990,13 @@ namespace Interchange
 
                             if (gang.size() == 2)
                             {
-                                auto& p = newPackage(use("Device:R_Potentiometer_Dual_Separate").id, "RV", e);
+                                const auto& first = elements[(size_t) gang[0]];
+                                auto& p = newPackage(use("Device:R_Potentiometer_Dual_Separate").id, "RV", first);
                                 p.footprint = dualPotFootprint();
-                                p.value = valueOf(e) + " / " + valueOf(elements[(size_t) gang[1]]);
+                                p.value = valueOf(first) + " / " + valueOf(elements[(size_t) gang[1]]);
                                 p.units.push_back(drawnUnit(gang[0], 1, {"3", "2", "1"}));
                                 p.units.push_back(drawnUnit(gang[1], 2, {"6", "5", "4"}));
-                                addControlField(p, e);
+                                addControlField(p, first);
                             }
                             else
                             {
@@ -1132,8 +1137,26 @@ namespace Interchange
                                 {
                                     Unit spare;
                                     spare.unit = 2;
-                                    spare.attach = rectifier ? std::map<juce::String, juce::String> {{"6", "NC"}}
-                                                             : std::map<juce::String, juce::String> {{"6", "NC"}, {"7", "NC"}, {"8", "NC"}};
+
+                                    if (rectifier)
+                                    {
+                                        // Pin 8 is the common cathode shared with unit 1: tie it to the
+                                        // same net rather than marking it NC (which conflicts with unit 1).
+                                        auto cathodeNet = supplyOf(cathode);
+
+                                        if (cathodeNet.isEmpty())
+                                        {
+                                            cathodeNet = "RECT_K" + juce::String(elements[(size_t) same[k]].id);
+                                            p.units.back().attach["8"] = cathodeNet;
+                                        }
+
+                                        spare.attach = {{"6", "NC"}, {"8", cathodeNet}};
+                                    }
+                                    else
+                                    {
+                                        spare.attach = {{"6", "NC"}, {"7", "NC"}, {"8", "NC"}};
+                                    }
+
                                     p.units.push_back(spare);
                                 }
 
@@ -1329,13 +1352,14 @@ namespace Interchange
 
                 if (gang.size() == 2)
                 {
+                    const auto& first = elements[(size_t) gang[0]];
                     const bool threeThrow = throws == 3;
-                    auto& p = newPackage(use(threeThrow ? "Switch:SW_DP3T" : "Switch:SW_DPDT_x2").id, "SW", e);
-                    p.footprint = wirePads(2 * (throws + 1));
-                    p.value = (threeThrow ? "DP3T " : "DPDT ") + valueOf(e).fromFirstOccurrenceOf(" ", false, false);
-                    if (e.type == ElementType::Switch)
+                    auto& p = newPackage(use(threeThrow ? "Switch:SW_DP3T" : "Switch:SW_DPDT_x2").id, "SW", first);
+                    p.footprint = wirePads(threeThrow ? 8 : 6);
+                    p.value = (threeThrow ? "DP3T " : "DPDT ") + valueOf(first).fromFirstOccurrenceOf(" ", false, false);
+                    if (first.type == ElementType::Switch)
                         p.value = threeThrow ? "DP3T" : "DPDT";
-                    addControlField(p, e);
+                    addControlField(p, first);
 
                     for (int pole = 0; pole < 2; ++pole)
                     {
@@ -1421,25 +1445,34 @@ namespace Interchange
                     if (net != "GND" && railVolts.count(net) == 0)
                         order.push_back(net);
 
-                Package p;
-                p.prefix = "J";
-                p.sortKey = {std::numeric_limits<int>::max() / 2, 0};
-                Unit u;
+                // Split across multiple 12-pin connectors if a sheet has more than 12 supplies,
+                // since KiCad's embedded connector symbols go up to Conn_01x12.
+                constexpr int maxConnectorPins = 12;
 
-                const auto count = (int) order.size();
-                p.libId = use("Connector_Generic:Conn_01x" + juce::String(count).paddedLeft('0', 2)).id;
-                p.value = "Power";
-                p.footprint = wirePads(count);
+                for (size_t offset = 0; offset < order.size(); offset += (size_t) maxConnectorPins)
+                {
+                    const auto chunk = (int) juce::jmin<size_t>((size_t) maxConnectorPins, order.size() - offset);
 
-                for (int k = 0; k < count; ++k)
-                    u.attach[juce::String(k + 1)] = order[(size_t) k];
+                    Package p;
+                    p.prefix = "J";
+                    p.sortKey = {std::numeric_limits<int>::max() / 2 + (int) offset, 0};
+                    Unit u;
 
-                p.units.push_back(u);
-                packages.push_back(p);
-                powerConnector = (int) packages.size() - 1;
+                    const auto connId = "Connector_Generic:Conn_01x" + juce::String(juce::jmax(2, chunk)).paddedLeft('0', 2);
+                    p.libId = use(connId).id;
+                    p.value = "Power";
+                    p.footprint = wirePads(juce::jmax(2, chunk));
+
+                    for (int k = 0; k < chunk; ++k)
+                        u.attach[juce::String(k + 1)] = order[offset + (size_t) k];
+
+                    p.units.push_back(u);
+                    packages.push_back(p);
+                    powerConnectors.insert((int) packages.size() - 1);
+                }
             }
 
-            int powerConnector = -1;
+            std::set<int> powerConnectors;
 
             //------------------------------------------------------------------
             void assignReferences()
@@ -1672,7 +1705,11 @@ namespace Interchange
                 {
                     point = end + P(out.x * 2 * step, out.y * 2 * step);
 
-                    bool clear = step == 0 ? true : occupied.count(point) == 0 && ! liesOnCelineWire(point);
+                    // Step 0 sits on the pin end itself (already in `occupied` once used by
+                    // another attachment, or free on the first attachment); stepping out also
+                    // avoids landing on an existing Céline wire.
+                    bool clear = step == 0 ? occupied.count(point) <= 1
+                                           : occupied.count(point) == 0 && ! liesOnCelineWire(point);
 
                     if (step > 0)
                         for (int k = 1; k < 2 * step && clear; ++k)
@@ -1778,8 +1815,13 @@ namespace Interchange
 
                 int x = drawingMin.x + 6;
                 const int y = drawingMax.y + 16;
+                int maxExtraY = y + 16;
 
-                for (auto& package : packages)
+                for (size_t pkgIndex = 0; pkgIndex < packages.size(); ++pkgIndex)
+                {
+                    auto& package = packages[pkgIndex];
+                    const bool isPowerConn = powerConnectors.count((int) pkgIndex) > 0;
+
                     for (auto& u : package.units)
                     {
                         if (u.element >= 0)
@@ -1803,6 +1845,7 @@ namespace Interchange
                             const auto end = u.origin + pin->at.withY(-pin->at.y);
                             occupied.insert(end);
                             ++pinEnds[end];
+                            maxExtraY = juce::jmax(maxExtraY, end.y + 8);
                         }
 
                         for (const auto* pin : pins)
@@ -1814,11 +1857,12 @@ namespace Interchange
                             // supply in the row of flags beside it: a column of supply symbols
                             // turned on their sides would print their names over each other.
                             attach(end, outwardOf(*pin, u.orientation), it != u.attach.end() ? it->second : juce::String("NC"),
-                                   &package == &packages[(size_t) juce::jmax(0, powerConnector)] && powerConnector >= 0);
+                                   isPowerConn);
                         }
 
                         x = u.origin.x + maxX + 16;
                     }
+                }
 
                 // Every supply comes from off the board (the power connector, or the jacks'
                 // sleeves for ground alone): flag each one as driven, in a row beside them.
@@ -1835,7 +1879,7 @@ namespace Interchange
                     placePower(point, {0, -1}, {}, {}, true);
                     placeNet(point, {0, 1}, net);
 
-                    if (powerConnector >= 0)
+                    if (! powerConnectors.empty())
                     {
                         extraWires.push_back({point, point + P(4, 0)});
                         placeNet(point + P(4, 0), {1, 0}, net, true);
@@ -1845,7 +1889,7 @@ namespace Interchange
                     x += 8;
                 }
 
-                extraRowBottom = y + 16;
+                extraRowBottom = maxExtraY;
                 extraRowRight = x;
             }
 
@@ -1883,6 +1927,31 @@ namespace Interchange
 
                 for (const auto& [a, b] : extraWires)
                     segments.push_back({a, b});
+
+                // Deduplicate identical segments (e.g. overlapping wires in the drawing) so
+                // KiCad never sees duplicate wires or phantom junctions.
+                std::vector<std::pair<P, P>> uniqueSegments;
+                uniqueSegments.reserve(segments.size());
+
+                auto canonicalLess = [](const std::pair<P, P>& u, const std::pair<P, P>& v)
+                {
+                    PointLess ptLess;
+                    if (u.first != v.first)
+                        return ptLess(u.first, v.first);
+                    return ptLess(u.second, v.second);
+                };
+
+                for (const auto& [a, b] : segments)
+                {
+                    if (a == b)
+                        continue;
+
+                    uniqueSegments.push_back(PointLess()(a, b) ? std::make_pair(a, b) : std::make_pair(b, a));
+                }
+
+                std::sort(uniqueSegments.begin(), uniqueSegments.end(), canonicalLess);
+                uniqueSegments.erase(std::unique(uniqueSegments.begin(), uniqueSegments.end()), uniqueSegments.end());
+                segments = std::move(uniqueSegments);
 
                 // A dot wherever three or more wire ends and pins meet.
                 auto ends = pinEnds;
@@ -1927,8 +1996,27 @@ namespace Interchange
                             if (key.isEmpty())
                                 break;
 
-                            const auto& text = spelling.emplace(key, e.label.trim()).first->second;
-                            placeNet(pin, towardsBody, text);
+                            // Avoid colliding with reserved exported labels or power symbols:
+                            // if this net is already a named supply, place that supply; otherwise
+                            // always emit a net label and prefix reserved names.
+                            const auto existingSupply = supplyOf(netOfPin(index, 0));
+
+                            if (existingSupply.isNotEmpty())
+                            {
+                                placeNet(pin, towardsBody, existingSupply);
+                                break;
+                            }
+
+                            auto raw = e.label.trim();
+                            const bool reserved = raw == "GND" || raw == "IN" || raw == "OUT"
+                                               || raw == "HTR_A" || raw == "HTR_B" || raw == "RECT_FIL"
+                                               || raw.startsWith("COMP") || raw.startsWith("RECT_K")
+                                               || supplyNets.count(raw) > 0;
+                            if (reserved)
+                                raw = "N_" + raw;
+
+                            const auto& text = spelling.emplace(key, raw).first->second;
+                            placeNet(pin, towardsBody, text, true);
                             break;
                         }
 
@@ -1943,8 +2031,11 @@ namespace Interchange
 
                         case ElementType::Probe:
                         case ElementType::Scope:
-                            if (e.label.isNotEmpty() && e.type == ElementType::Probe && supplyOf(netOfPin(index, 0)).isEmpty())
-                                placeNet(pin, away.x != 0 ? P(-away.y, away.x) : P(1, 0), e.label.trim().replaceCharacter(' ', '_'));
+                            // Probes are non-electrical measurement tags: export their name as a
+                            // note rather than a KiCad net label so identical probe names on
+                            // different nets can never short them together.
+                            if (e.label.isNotEmpty() && e.type == ElementType::Probe)
+                                items.push_back(SExpr::node("text", {SExpr::string(e.label.trim()), at(pin + P(1, -1)), effects(false), uuid()}));
                             break;
 
                         case ElementType::VoltageSource:
@@ -2228,7 +2319,8 @@ namespace Interchange
                 if (! result.footprints.empty())
                     result.footprintTable = "(fp_lib_table\n\t(version 7)\n\t(lib (name \"" + celineFootprintLibrary
                                             + "\") (type \"KiCad\") (uri \"${KIPRJMOD}/" + celineFootprintLibrary
-                                            + ".pretty\") (options \"\") (descr \"Footprints from Céline\"))\n)\n";
+                                            + ".pretty\") (options \"\") (descr \""
+                                            + juce::String::fromUTF8("Footprints from Céline") + "\"))\n)\n";
                 result.project = projectFile();
                 return result;
             }
@@ -2296,14 +2388,18 @@ namespace Interchange
         if (! folder.createDirectory())
             return juce::Result::fail("Could not create " + folder.getFullPathName());
 
-        const auto project = toKiCadProject(sheet, name);
+        const auto safeName = juce::File::createLegalFileName(name).trim().isNotEmpty()
+                                  ? juce::File::createLegalFileName(name).trim()
+                                  : juce::String("schematic");
+
+        const auto project = toKiCadProject(sheet, safeName);
         warnings = project.warnings;
 
-        if (! folder.getChildFile(name + ".kicad_sch").replaceWithText(project.schematic, false, false, "\n"))
-            return juce::Result::fail("Could not write " + name + ".kicad_sch");
+        if (! folder.getChildFile(safeName + ".kicad_sch").replaceWithText(project.schematic, false, false, "\n"))
+            return juce::Result::fail("Could not write " + safeName + ".kicad_sch");
 
-        if (! folder.getChildFile(name + ".kicad_pro").replaceWithText(project.project, false, false, "\n"))
-            return juce::Result::fail("Could not write " + name + ".kicad_pro");
+        if (! folder.getChildFile(safeName + ".kicad_pro").replaceWithText(project.project, false, false, "\n"))
+            return juce::Result::fail("Could not write " + safeName + ".kicad_pro");
 
         // Céline's own footprints, in a library beside the project that the project's own
         // footprint table names, so KiCad finds them wherever the folder is moved.

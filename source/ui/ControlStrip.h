@@ -56,8 +56,9 @@ namespace Celine
         void pushPositionFor(int elementId);
 
         /** Updates the switch widgets from their parameters (they have no attachment). Called
-            from the editor's timer. */
-        void syncToggles();
+            from the editor's timer. When `notify` is true, host-driven changes also notify
+            `onControlMoved` so the drawn switches stay in step. */
+        void syncToggles(bool notify = true);
 
         /** A control moved to `position`; these are the drawn parts it works. */
         std::function<void(const std::vector<int>& elementIds, float position)> onControlMoved;
@@ -115,6 +116,7 @@ namespace Celine
 
         void paint(juce::Graphics&) override;
         void resized() override;
+        void lookAndFeelChanged() override;
 
        private:
         /** One control: its widget, the parameter it drives and the parts it works. The ids

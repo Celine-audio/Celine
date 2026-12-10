@@ -2,7 +2,7 @@
 
 #include <juce_data_structures/juce_data_structures.h>
 
-#include <vector>
+#include <deque>
 
 namespace SchematicModel
 {
@@ -26,8 +26,16 @@ namespace SchematicModel
             recorded. */
         void record(juce::ValueTree now)
         {
+            if (! now.isValid())
+                return;
+
             if (current.isValid())
+            {
+                if (current.isEquivalentTo(now))
+                    return;
+
                 undoStack.push_back(current);
+            }
 
             current = std::move(now);
 
@@ -35,11 +43,18 @@ namespace SchematicModel
             redoStack.clear();
 
             while (undoStack.size() > maxDepth)
-                undoStack.erase(undoStack.begin());
+                undoStack.pop_front();
         }
 
         /** Replaces the newest state without adding a step, so a drag is one undo step. */
-        void amend(juce::ValueTree now) { current = std::move(now); }
+        void amend(juce::ValueTree now)
+        {
+            if (! now.isValid())
+                return;
+
+            current = std::move(now);
+            redoStack.clear();
+        }
 
         bool canUndo() const noexcept { return ! undoStack.empty(); }
         bool canRedo() const noexcept { return ! redoStack.empty(); }
@@ -72,7 +87,7 @@ namespace SchematicModel
         static constexpr size_t maxDepth = 64;
 
        private:
-        std::vector<juce::ValueTree> undoStack, redoStack;
+        std::deque<juce::ValueTree> undoStack, redoStack;
         juce::ValueTree current;
     };
 } // namespace SchematicModel

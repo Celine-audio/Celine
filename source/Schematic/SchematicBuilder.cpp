@@ -1,5 +1,7 @@
 #include "SchematicBuilder.h"
 
+#include <cmath>
+
 namespace SchematicModel
 {
     namespace
@@ -236,8 +238,10 @@ namespace SchematicModel
         /** Name for an unlabelled control. */
         juce::String defaultControlName(const Element& element, int ordinal)
         {
-            if (element.label.isNotEmpty())
-                return element.label;
+            const auto trimmed = element.label.trim();
+
+            if (trimmed.isNotEmpty())
+                return trimmed;
 
             return (element.type == ElementType::Potentiometer ? "Knob " : "Switch ") + juce::String(ordinal);
         }
@@ -245,7 +249,7 @@ namespace SchematicModel
         /** Checks the drawing before anything is stamped, so mistakes become messages rather
             than a singular matrix. Adds one message per problem (per part where there is one)
             and returns the error that stops the build, or empty. */
-        juce::String validate(const Schematic& schematic, BuildResult& result)
+        juce::String validate(const Schematic& schematic, const NetList& nets, BuildResult& result)
         {
             using Severity = Diagnostic::Severity;
 
@@ -276,7 +280,6 @@ namespace SchematicModel
             // gives a singular matrix. An input on ground is worse: it builds fine and outputs
             // silence. Compared by net index, not name.
             {
-                const auto nets = schematic.extractNets();
                 const auto& elements = schematic.getElements();
 
                 // Every ground's net (a sheet can have several). Input and output are single by now.
@@ -311,23 +314,25 @@ namespace SchematicModel
                     return "The input and output terminals are wired together.";
             }
 
-            // Parts still at zero: values start at zero so an unfilled part is caught. An error,
-            // since zero ohms is a short and zero farads isn't a part.
+            // Parts still at zero or non-finite: values start at zero so an unfilled part is
+            // caught. An error, since zero ohms is a short and zero farads isn't a part.
             int unset = 0;
 
             for (const auto& element : schematic.getElements())
             {
-                if (element.hasNumericValue() && element.value <= 0.0)
+                if (element.hasNumericValue() && (! std::isfinite(element.value) || element.value <= 0.0))
                 {
                     result.add(Severity::Error, "Part has no value.", {}, &element);
                     ++unset;
                 }
-                else if (element.hasSecondValue() && ! element.isSecondValueRail() && element.valueB <= 0.0)
+                else if (element.hasSecondValue() && ! element.isSecondValueRail()
+                         && (! std::isfinite(element.valueB) || element.valueB <= 0.0))
                 {
                     result.add(Severity::Error, "Part is missing a value.", {}, &element);
                     ++unset;
                 }
-                else if (element.isSecondValueRail() && element.valueB > 0.0)
+                else if (element.isSecondValueRail()
+                         && (! std::isfinite(element.valueB) || element.valueB > 0.0))
                 {
                     // Can't be entered in the inspector, but a file may contain it.
                     result.add(Severity::Error, "Negative supply is above ground.", {}, &element);
@@ -389,42 +394,59 @@ namespace SchematicModel
         /** Reports pins connected to nothing. A warning: usually a wire that stopped short. */
         void reportDanglingPins(const Schematic& schematic, const NetList& nets, BuildResult& result)
         {
-            const auto& elements = schematic.getElements();
+            if (nets.danglingNets.empty())
+                return;
+
+            std::vector<bool> isDangling(nets.netNames.size(), false);
 
             for (const int net : nets.danglingNets)
+                if (net >= 0 && static_cast<size_t>(net) < isDangling.size())
+                    isDangling[static_cast<size_t>(net)] = true;
+
+            const auto& elements = schematic.getElements();
+
+            for (size_t e = 0; e < elements.size(); ++e)
             {
-                for (size_t e = 0; e < elements.size(); ++e)
+                for (int pin = 0; pin < elements[e].getPinCount(); ++pin)
                 {
-                    for (int pin = 0; pin < elements[e].getPinCount(); ++pin)
-                    {
-                        if (nets.netOfPin[e][static_cast<size_t>(pin)] != net)
-                            continue;
+                    const int net = nets.netOfPin[e][static_cast<size_t>(pin)];
 
-                        // A power amp's gain pins are often left open (gain 20).
-                        if (elements[e].type == ElementType::PowerAmp && pin >= 3)
-                            continue;
+                    if (net < 0 || ! isDangling[static_cast<size_t>(net)])
+                        continue;
 
-                        const auto at = elements[e].getPinPosition(pin);
+                    // A power amp's gain pins are often left open (gain 20).
+                    if (elements[e].type == ElementType::PowerAmp && pin >= 3)
+                        continue;
 
-                        result.add(Diagnostic::Severity::Warning,
-                                   "Pin " + juce::String(pin + 1) + " at " + juce::String(at.x) + ","
-                                       + juce::String(at.y)
-                                       + " touches nothing else. Check for a wire that stops short.",
-                                   {}, &elements[e]);
-                    }
+                    const auto at = elements[e].getPinPosition(pin);
+
+                    result.add(Diagnostic::Severity::Warning,
+                               "Pin " + juce::String(pin + 1) + " at " + juce::String(at.x) + ","
+                                   + juce::String(at.y)
+                                   + " touches nothing else. Check for a wire that stops short.",
+                               {}, &elements[e]);
                 }
             }
         }
 
-        /** Warns about Ideal transformers with nothing across the primary: an ideal
-            transformer passes DC. Detected as no inductor on the same two nets as the primary. */
+        /** Warns about Ideal transformers with nothing across any winding: an ideal
+            transformer passes DC. Detected as no inductor across the primary or secondary
+            nets (compared by canonical net name so separate Ground symbols still match). */
         void warnAboutUnmagnetisedTransformers(const Schematic& schematic, const NetList& nets,
                                                BuildResult& result)
         {
             const auto& elements = schematic.getElements();
 
-            auto netOf = [&](size_t element, int pin)
-            { return nets.netOfPin[element][static_cast<size_t>(pin)]; };
+            auto netNameOf = [&](size_t element, int pin) -> const juce::String&
+            {
+                return nets.netNames[static_cast<size_t>(nets.netOfPin[element][static_cast<size_t>(pin)])];
+            };
+
+            auto samePair = [](const juce::String& a1, const juce::String& b1,
+                               const juce::String& a2, const juce::String& b2)
+            {
+                return (a1 == a2 && b1 == b2) || (a1 == b2 && b1 == a2);
+            };
 
             for (size_t e = 0; e < elements.size(); ++e)
             {
@@ -436,8 +458,11 @@ namespace SchematicModel
                 if (elements[e].modelIndex == realTransformerIndex)
                     continue;
 
-                const int primaryA = netOf(e, 0);
-                const int primaryB = netOf(e, 1);
+                const bool tapped = elements[e].type == ElementType::CenterTapTransformer;
+                const auto& primaryA = netNameOf(e, 0);
+                const auto& primaryB = netNameOf(e, 1);
+                const auto& secondaryA = netNameOf(e, 2);
+                const auto& secondaryB = netNameOf(e, tapped ? 4 : 3);
                 bool magnetised = false;
 
                 for (size_t other = 0; other < elements.size() && ! magnetised; ++other)
@@ -445,9 +470,18 @@ namespace SchematicModel
                     if (elements[other].type != ElementType::Inductor)
                         continue;
 
-                    const int a = netOf(other, 0);
-                    const int b = netOf(other, 1);
-                    magnetised = (a == primaryA && b == primaryB) || (a == primaryB && b == primaryA);
+                    const auto& a = netNameOf(other, 0);
+                    const auto& b = netNameOf(other, 1);
+
+                    magnetised = samePair(a, b, primaryA, primaryB)
+                              || samePair(a, b, secondaryA, secondaryB);
+
+                    if (! magnetised && tapped)
+                    {
+                        const auto& tap = netNameOf(e, 3);
+                        magnetised = samePair(a, b, secondaryA, tap)
+                                  || samePair(a, b, tap, secondaryB);
+                    }
                 }
 
                 if (! magnetised)
@@ -476,10 +510,12 @@ namespace SchematicModel
         LiveControl& attachControl(std::vector<LiveControl>& controls, LiveControl::Kind kind,
                                    const Element& element, int& ordinal)
         {
-            if (element.label.isNotEmpty())
+            const auto trimmedLabel = element.label.trim();
+
+            if (trimmedLabel.isNotEmpty())
             {
                 const auto sameControl = [&](const LiveControl& c)
-                { return c.kind == kind && c.name == element.label; };
+                { return c.kind == kind && c.name == trimmedLabel; };
 
                 if (const auto it = std::find_if(controls.begin(), controls.end(), sameControl);
                     it != controls.end())
@@ -838,11 +874,18 @@ namespace SchematicModel
     {
         BuildResult result;
 
+        if (! std::isfinite(sampleRate) || sampleRate <= 0.0 || channelCount <= 0)
+        {
+            result.error = "Invalid audio configuration for circuit build.";
+            result.add(Diagnostic::Severity::Error, result.error);
+            return result;
+        }
+
         // Process-wide, so set once here.
         CircuitComponents::FastMath::setEnabled(options.fastMath);
 
         const auto nets = schematic.extractNets();
-        result.error = validate(schematic, result);
+        result.error = validate(schematic, nets, result);
 
         if (result.error.isNotEmpty())
         {
@@ -858,42 +901,42 @@ namespace SchematicModel
 
         const auto& elements = schematic.getElements();
 
-        for (int channel = 0; channel < channelCount; ++channel)
-        {
-            auto circuit = std::make_unique<Circuit>();
-            std::vector<LiveControl> controls;
-            int potOrdinal = 1, switchOrdinal = 1;
+        // Build and solve channel 0 once; additional channels are identical clones of the
+        // prepared circuit (same topology, factorisation, DK matrices, and DC operating point).
+        auto primary = std::make_unique<Circuit>();
+        std::vector<LiveControl> controls;
+        int potOrdinal = 1, switchOrdinal = 1;
 
-            for (size_t e = 0; e < elements.size(); ++e)
-                addElement(*circuit, elements[e], PinNets{nets, e}, sampleRate,
-                           controls, potOrdinal, switchOrdinal);
+        for (size_t e = 0; e < elements.size(); ++e)
+            addElement(*primary, elements[e], PinNets{nets, e}, sampleRate,
+                       controls, potOrdinal, switchOrdinal);
 
-            circuit->setInputNode("in");
-            circuit->setOutputNode("out");
-            circuit->prepare(sampleRate);
+        primary->setInputNode("in");
+        primary->setOutputNode("out");
+        primary->prepare(sampleRate);
 
-            // Probes are resolved against circuits[0], the one the audio thread samples.
-            if (channel == 0)
-            {
-                resolveProbes(*circuit, result);
+        resolveProbes(*primary, result);
 
-                if (reportBiasPoint(*circuit, result))
-                    return result;
+        if (reportBiasPoint(*primary, result))
+            return result;
 
-                markOffPositions(controls);
+        markOffPositions(controls);
 
-                // Stable: controls at order 0 keep drawing order.
-                std::stable_sort(controls.begin(), controls.end(),
-                                 [](const LiveControl& a, const LiveControl& b)
-                                 { return a.order < b.order; });
+        // Stable: controls at order 0 keep drawing order.
+        std::stable_sort(controls.begin(), controls.end(),
+                         [](const LiveControl& a, const LiveControl& b)
+                         { return a.order < b.order; });
 
-                result.controls = std::move(controls);
-            }
+        result.controls = std::move(controls);
 
-            // Subtract the bias point's DC from the output, like an output coupling cap.
-            circuit->setOutputOffsetToOperatingPoint();
-            result.circuits.push_back(std::move(circuit));
-        }
+        // Subtract the bias point's DC from the output, like an output coupling cap.
+        primary->setOutputOffsetToOperatingPoint();
+
+        result.circuits.reserve(static_cast<size_t>(channelCount));
+        result.circuits.push_back(std::move(primary));
+
+        for (int channel = 1; channel < channelCount; ++channel)
+            result.circuits.push_back(std::make_unique<Circuit>(*result.circuits[0]));
 
         return result;
     }

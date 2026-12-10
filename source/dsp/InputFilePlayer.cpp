@@ -1,6 +1,8 @@
 #include "InputFilePlayer.h"
 
+#include <chrono>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 namespace
@@ -59,6 +61,144 @@ namespace
 
         return table;
     }
+    template <typename CancelCheck>
+    juce::AudioBuffer<float> resampleImpl (const juce::AudioBuffer<float>& source,
+                                           double sourceRate, double destinationRate,
+                                           CancelCheck&& isCancelled)
+    {
+        if (! std::isfinite (sourceRate) || ! std::isfinite (destinationRate)
+            || sourceRate <= 0.0 || destinationRate <= 0.0
+            || juce::exactlyEqual (sourceRate, destinationRate)
+            || source.getNumSamples() == 0 || source.getNumChannels() <= 0)
+            return source;
+
+        const auto& table = kernelTable();
+        const auto inLength = source.getNumSamples();
+        const double rawOutLength = std::round ((double) inLength * destinationRate / sourceRate);
+
+        if (! std::isfinite (rawOutLength) || rawOutLength > (double) std::numeric_limits<int>::max() / 2.0)
+            return {};
+
+        const auto outLength = juce::jmax (1, (int) rawOutLength);
+
+        // Source samples per output sample, and the cutoff relative to the source rate.
+        const double step = sourceRate / destinationRate;
+        const double scale = juce::jmin (1.0, destinationRate / sourceRate) * rolloff;
+        const double reach = zeroCrossings / scale;
+        const double tableScale = scale * tableSteps;
+
+        const auto channels = source.getNumChannels();
+        juce::AudioBuffer<float> result (channels, outLength);
+
+        // Hoisted once: the channel pointers don't change during the call, and going through
+        // the buffer's own pointer arrays skips a lookup per output sample per channel.
+        const auto* const src = source.getArrayOfReadPointers();
+        auto* const dst = result.getArrayOfWritePointers();
+
+        // Weights depend only on the output sample's fractional position, so they are shared
+        // by all channels: each tap's weight is computed once and applied to every channel in
+        // the same loop, instead of being stored and reloaded per channel.
+        std::vector<double> sums (static_cast<size_t> (juce::jmax (1, channels)), 0.0);
+
+        // Hoisted once: the kernel table doesn't change during the call.
+        const auto* const tab = table.data();
+        const auto tabSize = table.size();
+
+        for (int n = 0; n < outLength; ++n)
+        {
+            if ((n & 4095) == 0 && isCancelled())
+                return {};
+
+            const double t = n * step;
+            const int first = juce::jmax (0, (int) std::ceil (t - reach));
+            const int last = juce::jmin (inLength - 1, (int) std::floor (t + reach));
+            const int taps = juce::jmax (0, last - first + 1);
+
+            // The tap weight, identical for every channel.
+            const auto weightAt = [&] (int j) -> double
+            {
+                const double tablePosition = std::abs (t - (first + j)) * tableScale;
+                const auto index = (size_t) tablePosition;
+
+                // Rounding can step just past the table at the edge; the kernel is zero there.
+                if (index + 1 >= tabSize)
+                    return 0.0;
+
+                const double fraction = tablePosition - (double) index;
+                return (tab[index] + (tab[index + 1] - tab[index]) * fraction) * scale;
+            };
+
+            // One accumulator per channel, each fed in ascending j order exactly as before;
+            // mono and stereo keep them in registers. The tap loop is unrolled two at a time,
+            // which changes nothing about the order each accumulator sees.
+            if (channels == 2)
+            {
+                const auto* in0 = src[0] + first;
+                const auto* in1 = src[1] + first;
+                double sum0 = 0.0, sum1 = 0.0;
+
+                int j = 0;
+
+                for (; j + 2 <= taps; j += 2)
+                {
+                    const auto w0 = weightAt (j);
+                    const auto w1 = weightAt (j + 1);
+                    sum0 += in0[j] * w0;
+                    sum0 += in0[j + 1] * w1;
+                    sum1 += in1[j] * w0;
+                    sum1 += in1[j + 1] * w1;
+                }
+
+                for (; j < taps; ++j)
+                {
+                    const auto weight = weightAt (j);
+                    sum0 += in0[j] * weight;
+                    sum1 += in1[j] * weight;
+                }
+
+                dst[0][n] = (float) sum0;
+                dst[1][n] = (float) sum1;
+            }
+            else if (channels == 1)
+            {
+                const auto* in0 = src[0] + first;
+                double sum0 = 0.0;
+
+                int j = 0;
+
+                for (; j + 2 <= taps; j += 2)
+                {
+                    const auto w0 = weightAt (j);
+                    const auto w1 = weightAt (j + 1);
+                    sum0 += in0[j] * w0;
+                    sum0 += in0[j + 1] * w1;
+                }
+
+                for (; j < taps; ++j)
+                    sum0 += in0[j] * weightAt (j);
+
+                dst[0][n] = (float) sum0;
+            }
+            else
+            {
+                for (int channel = 0; channel < channels; ++channel)
+                    sums[(size_t) channel] = 0.0;
+
+                for (int j = 0; j < taps; ++j)
+                {
+                    const auto weight = weightAt (j);
+
+                    for (int channel = 0; channel < channels; ++channel)
+                        sums[(size_t) channel] += src[channel][first + j] * weight;
+                }
+
+                for (int channel = 0; channel < channels; ++channel)
+                    dst[channel][n] = (float) sums[(size_t) channel];
+            }
+        }
+
+        return result;
+    }
 }
 
 //==============================================================================
@@ -66,134 +206,10 @@ juce::AudioBuffer<float> InputFilePlayer::resample (const juce::AudioBuffer<floa
                                                     double sourceRate, double destinationRate,
                                                     const std::atomic<bool>* cancel)
 {
-    if (sourceRate <= 0.0 || destinationRate <= 0.0
-        || juce::exactlyEqual (sourceRate, destinationRate) || source.getNumSamples() == 0)
-        return source;
-
-    const auto& table = kernelTable();
-    const auto inLength = source.getNumSamples();
-    const auto outLength = juce::jmax (1, (int) std::llround ((double) inLength * destinationRate / sourceRate));
-
-    // Source samples per output sample, and the cutoff relative to the source rate.
-    const double step = sourceRate / destinationRate;
-    const double scale = juce::jmin (1.0, destinationRate / sourceRate) * rolloff;
-    const double reach = zeroCrossings / scale;
-    const double tableScale = scale * tableSteps;
-
-    const auto channels = source.getNumChannels();
-    juce::AudioBuffer<float> result (channels, outLength);
-
-    // Hoisted once: the channel pointers don't change during the call, and going through
-    // the buffer's own pointer arrays skips a lookup per output sample per channel.
-    const auto* const src = source.getArrayOfReadPointers();
-    auto* const dst = result.getArrayOfWritePointers();
-
-    // Weights depend only on the output sample's fractional position, so they are shared
-    // by all channels: each tap's weight is computed once and applied to every channel in
-    // the same loop, instead of being stored and reloaded per channel.
-    std::vector<double> sums (static_cast<size_t> (juce::jmax (1, channels)), 0.0);
-
-    // Polled only when a cancel flag was given.
-    const bool checkCancel = cancel != nullptr;
-
-    // Hoisted once: the kernel table doesn't change during the call.
-    const auto* const tab = table.data();
-    const auto tabSize = table.size();
-
-    for (int n = 0; n < outLength; ++n)
+    return resampleImpl (source, sourceRate, destinationRate, [cancel] () noexcept
     {
-        if ((n & 4095) == 0 && checkCancel && cancel->load (std::memory_order_relaxed))
-            return {};
-
-        const double t = n * step;
-        const int first = juce::jmax (0, (int) std::ceil (t - reach));
-        const int last = juce::jmin (inLength - 1, (int) std::floor (t + reach));
-        const int taps = juce::jmax (0, last - first + 1);
-
-        // The tap weight, identical for every channel.
-        const auto weightAt = [&] (int j) -> double
-        {
-            const double tablePosition = std::abs (t - (first + j)) * tableScale;
-            const auto index = (size_t) tablePosition;
-
-            // Rounding can step just past the table at the edge; the kernel is zero there.
-            if (index + 1 >= tabSize)
-                return 0.0;
-
-            const double fraction = tablePosition - (double) index;
-            return (tab[index] + (tab[index + 1] - tab[index]) * fraction) * scale;
-        };
-
-        // One accumulator per channel, each fed in ascending j order exactly as before;
-        // mono and stereo keep them in registers. The tap loop is unrolled two at a time,
-        // which changes nothing about the order each accumulator sees.
-        if (channels == 2)
-        {
-            const auto* in0 = src[0] + first;
-            const auto* in1 = src[1] + first;
-            double sum0 = 0.0, sum1 = 0.0;
-
-            int j = 0;
-
-            for (; j + 2 <= taps; j += 2)
-            {
-                const auto w0 = weightAt (j);
-                const auto w1 = weightAt (j + 1);
-                sum0 += in0[j] * w0;
-                sum0 += in0[j + 1] * w1;
-                sum1 += in1[j] * w0;
-                sum1 += in1[j + 1] * w1;
-            }
-
-            for (; j < taps; ++j)
-            {
-                const auto weight = weightAt (j);
-                sum0 += in0[j] * weight;
-                sum1 += in1[j] * weight;
-            }
-
-            dst[0][n] = (float) sum0;
-            dst[1][n] = (float) sum1;
-        }
-        else if (channels == 1)
-        {
-            const auto* in0 = src[0] + first;
-            double sum0 = 0.0;
-
-            int j = 0;
-
-            for (; j + 2 <= taps; j += 2)
-            {
-                const auto w0 = weightAt (j);
-                const auto w1 = weightAt (j + 1);
-                sum0 += in0[j] * w0;
-                sum0 += in0[j + 1] * w1;
-            }
-
-            for (; j < taps; ++j)
-                sum0 += in0[j] * weightAt (j);
-
-            dst[0][n] = (float) sum0;
-        }
-        else
-        {
-            for (int channel = 0; channel < channels; ++channel)
-                sums[(size_t) channel] = 0.0;
-
-            for (int j = 0; j < taps; ++j)
-            {
-                const auto weight = weightAt (j);
-
-                for (int channel = 0; channel < channels; ++channel)
-                    sums[(size_t) channel] += src[channel][first + j] * weight;
-            }
-
-            for (int channel = 0; channel < channels; ++channel)
-                dst[channel][n] = (float) sums[(size_t) channel];
-        }
-    }
-
-    return result;
+        return cancel != nullptr && cancel->load (std::memory_order_relaxed);
+    });
 }
 
 //==============================================================================
@@ -201,13 +217,19 @@ InputFilePlayer::InputFilePlayer() = default;
 
 InputFilePlayer::~InputFilePlayer()
 {
-    // Makes a running resample give up quickly.
-    cancelled.store (true);
+    // Makes a running decode or resample give up quickly, and drops queued jobs.
+    cancelled.store (true, std::memory_order_release);
+
+    if (worker != nullptr)
+        worker->removeAllJobs (true, -1);
+
     worker.reset();
 }
 
 void InputFilePlayer::startJob()
 {
+    // Called with stateLock held so lazy worker creation and job queueing cannot race
+    // between load() and prepare().
     if (worker == nullptr)
         worker = std::make_unique<juce::ThreadPool> (juce::ThreadPoolOptions{}
                                                          .withThreadName ("Celine file input")
@@ -223,21 +245,18 @@ void InputFilePlayer::startJob()
 
 void InputFilePlayer::load (const juce::File& file, bool switchToFileWhenLoaded)
 {
-    {
-        const juce::ScopedLock lock (stateLock);
-        wantedFile = file;
-        switchToFileOnLoad.store (switchToFileWhenLoaded);
-    }
-
+    const juce::ScopedLock lock (stateLock);
+    wantedFile = file;
+    switchToFileOnLoad.store (switchToFileWhenLoaded);
+    requestGeneration.fetch_add (1, std::memory_order_release);
     startJob();
 }
 
 void InputFilePlayer::prepare (double sampleRate)
 {
-    if (sampleRate <= 0.0)
+    if (! std::isfinite (sampleRate) || sampleRate <= 0.0)
         return;
 
-    bool jobNeeded = false;
     std::unique_ptr<juce::AudioBuffer<float>> old;
 
     {
@@ -254,14 +273,15 @@ void InputFilePlayer::prepare (double sampleRate)
 
         // Also when nothing is installed: a load running at the old rate will decline to
         // install.
-        jobNeeded = wantedFile != juce::File{} && ! juce::exactlyEqual (installedRate, sampleRate);
+        if (wantedFile != juce::File{} && ! juce::exactlyEqual (installedRate, sampleRate))
+        {
+            requestGeneration.fetch_add (1, std::memory_order_release);
+            startJob();
+        }
     }
 
     // Freed outside both locks.
     old.reset();
-
-    if (jobNeeded)
-        startJob();
 }
 
 std::unique_ptr<juce::AudioBuffer<float>> InputFilePlayer::install (std::unique_ptr<juce::AudioBuffer<float>> fresh)
@@ -285,6 +305,7 @@ void InputFilePlayer::bringUpToDate()
 {
     juce::File file;
     double rate = 0.0;
+    juce::uint64 generation = 0;
 
     {
         const juce::ScopedLock lock (stateLock);
@@ -295,7 +316,14 @@ void InputFilePlayer::bringUpToDate()
 
         file = wantedFile;
         rate = wantedRate;
+        generation = requestGeneration.load (std::memory_order_acquire);
     }
+
+    auto isAborted = [this, generation] () noexcept
+    {
+        return cancelled.load (std::memory_order_relaxed)
+            || requestGeneration.load (std::memory_order_relaxed) != generation;
+    };
 
     // On failure the previous file keeps playing.
     auto fail = [&] (const juce::String& why)
@@ -317,6 +345,9 @@ void InputFilePlayer::bringUpToDate()
 
     const std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
 
+    if (isAborted())
+        return;
+
     if (reader == nullptr)
     {
         fail (file.existsAsFile() ? file.getFileName() + " is not an audio file this build can read."
@@ -324,7 +355,8 @@ void InputFilePlayer::bringUpToDate()
         return;
     }
 
-    if (reader->sampleRate <= 0.0 || reader->numChannels < 1 || reader->lengthInSamples < 1)
+    if (! std::isfinite (reader->sampleRate) || reader->sampleRate < 1000.0 || reader->sampleRate > 768000.0
+        || reader->numChannels < 1 || reader->lengthInSamples < 1)
     {
         fail (file.getFileName() + " has no audio in it.");
         return;
@@ -332,15 +364,42 @@ void InputFilePlayer::bringUpToDate()
 
     const auto cap = (juce::int64) std::floor (maximumSeconds * reader->sampleRate);
     const auto frames = juce::jmin (reader->lengthInSamples, cap);
+
+    if (frames < 1)
+    {
+        fail (file.getFileName() + " has no audio in it.");
+        return;
+    }
+
     const auto channels = juce::jlimit (1, 2, (int) reader->numChannels);
 
     juce::AudioBuffer<float> raw (channels, (int) frames);
-    reader->read (&raw, 0, (int) frames, 0, true, channels > 1);
+    constexpr int readChunkFrames = 65536;
 
-    auto resampled = resample (raw, reader->sampleRate, rate, &cancelled);
+    for (juce::int64 offset = 0; offset < frames; offset += readChunkFrames)
+    {
+        if (isAborted())
+            return;
 
-    if (cancelled.load())
+        const auto chunk = (int) juce::jmin ((juce::int64) readChunkFrames, frames - offset);
+
+        if (! reader->read (&raw, (int) offset, chunk, offset, true, channels > 1))
+        {
+            fail ("Could not read audio from " + file.getFileName() + ".");
+            return;
+        }
+    }
+
+    auto resampled = resampleImpl (raw, reader->sampleRate, rate, isAborted);
+
+    if (isAborted())
         return;
+
+    if (resampled.getNumSamples() <= 0 || resampled.getNumChannels() <= 0)
+    {
+        fail (file.getFileName() + " could not be resampled to this sample rate.");
+        return;
+    }
 
     raw.setSize (0, 0);
 
@@ -374,11 +433,12 @@ void InputFilePlayer::bringUpToDate()
 
 bool InputFilePlayer::waitUntilLoaded (int timeoutMilliseconds) const
 {
-    const auto deadline = juce::Time::getMillisecondCounter() + (juce::uint32) timeoutMilliseconds;
+    const auto deadline = std::chrono::steady_clock::now()
+                        + std::chrono::milliseconds (juce::jmax (0, timeoutMilliseconds));
 
     while (jobsPending.load() > 0)
     {
-        if (juce::Time::getMillisecondCounter() > deadline)
+        if (std::chrono::steady_clock::now() >= deadline)
             return false;
 
         juce::Thread::sleep (2);
@@ -419,7 +479,7 @@ void InputFilePlayer::stop() noexcept
 InputFilePlayer::Status InputFilePlayer::getStatus() const
 {
     Status status;
-    status.position = position.load();
+    status.position = rewindPending.load (std::memory_order_acquire) ? 0 : position.load();
     status.length = length.load();
     status.playing = playing.load();
     status.fileMode = fileMode.load();
@@ -466,6 +526,14 @@ bool InputFilePlayer::render (float* const* channels, int numChannels, int numSa
 
     const auto total = (juce::int64) current->getNumSamples();
     const auto fileChannels = current->getNumChannels();
+
+    if (total <= 0 || fileChannels <= 0)
+    {
+        silenceFrom (0);
+        position.store (0, std::memory_order_relaxed);
+        return true;
+    }
+
     int written = 0;
 
     if (isPlaying)
@@ -510,8 +578,10 @@ bool InputFilePlayer::render (float* const* channels, int numChannels, int numSa
             written += count;
         }
 
-        // Report the end on the block it happens.
-        if (at >= total && ! looping.load (std::memory_order_relaxed))
+        // Report the end on the block it happens, unless the message thread has already
+        // requested a restart via play().
+        if (at >= total && ! looping.load (std::memory_order_relaxed)
+            && ! rewindPending.load (std::memory_order_acquire))
             playing.store (false);
     }
 

@@ -868,7 +868,7 @@ namespace Celine
                 const double scaled = value / prefix.scale;
 
                 // At most two decimals, no trailing zeros: "4.7k".
-                juce::String text(scaled, scaled < 10.0 ? 2 : 1);
+                juce::String text(scaled, std::abs(scaled) < 10.0 ? 2 : 1);
 
                 while (text.contains(".") && (text.endsWithChar('0')))
                     text = text.dropLastCharacters(1);
@@ -925,6 +925,12 @@ namespace Celine
     {
         auto source = text.trim();
 
+        // Accept common Unicode micro and ohm signs pasted from datasheets or schematics.
+        source = source.replace(juce::String::fromUTF8("\xc2\xb5"), "u")
+                       .replace(juce::String::fromUTF8("\xce\xbc"), "u")
+                       .replace(juce::String::fromUTF8("\xce\xa9"), "ohm")
+                       .replace(juce::String::fromUTF8("\xe2\x84\xa6"), "ohm");
+
         // Upper-case M is mega and lower-case m is milli: handle M before lower-casing.
         if (! source.containsIgnoreCase("meg"))
             source = source.replace("M", "meg", false);
@@ -972,17 +978,27 @@ namespace Celine
             // "4k7" means 4.7k.
             const auto digits = after.isEmpty() ? before : before + "." + after;
 
-            if (! digits.containsOnly("0123456789.-+"))
+            if (! digits.containsOnly("0123456789.-+") || ! digits.containsAnyOf("0123456789"))
                 continue;
 
-            valueOut = digits.getDoubleValue() * suffix.scale;
+            const double parsed = digits.getDoubleValue() * suffix.scale;
+
+            if (! std::isfinite(parsed))
+                return false;
+
+            valueOut = parsed;
             return true;
         }
 
-        if (! trimmed.containsOnly("0123456789.-+e"))
+        if (! trimmed.containsOnly("0123456789.-+e") || ! trimmed.containsAnyOf("0123456789"))
             return false;
 
-        valueOut = trimmed.getDoubleValue();
+        const double parsed = trimmed.getDoubleValue();
+
+        if (! std::isfinite(parsed))
+            return false;
+
+        valueOut = parsed;
         return true;
     }
 } // namespace Celine

@@ -397,8 +397,6 @@ private:
         band lines up with these, not with a panel on its way out. */
     juce::Rectangle<int> paletteHome, inspectorHome;
 
-    juce::VBlankAttachment frames { this, [this] { animationFrame(); } };
-
     // ==========================================================================
     // The plugin's own controls.
     juce::Slider inputSlider, outputSlider;
@@ -430,6 +428,9 @@ private:
     juce::int64 reportedHeldSamples = 0;
     juce::uint32 lastHeldReportMs = 0;
     void reportHeldSamples();
+
+    /** Last member so display-refresh callbacks stop before any child or tween is destroyed. */
+    juce::VBlankAttachment frames { this, [this] { animationFrame(); } };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PluginEditor)
 };

@@ -529,16 +529,16 @@ namespace Celine
     // Inspector
     //==========================================================================
 
-    std::array<juce::Label*, 15> ElementInspector::captionLabels()
+    std::array<juce::Label*, 12> ElementInspector::captionLabels()
     {
         return {&valueCaption, &valueCaptionB, &labelCaption, &modelCaption, &taperCaption,
                 &orderCaption, &knobCaption, &widthCaption, &heightCaption,
-                &scopeMinCaption, &scopeMaxCaption, &scopeSecondsCaption, &cabFileCaption,
-                &inputFileCaption, &actionCaption};
+                &cabFileCaption, &inputFileCaption, &actionCaption};
     }
 
     void ElementInspector::chooseSwitchKind(int itemId)
     {
+        auto* element = currentElement();
         if (element == nullptr)
             return;
 
@@ -577,6 +577,7 @@ namespace Celine
 
     void ElementInspector::reshapeSwitch(SwitchAction action)
     {
+        auto* element = currentElement();
         if (element == nullptr || element->type != ElementType::Spdt)
             return;
 
@@ -613,8 +614,7 @@ namespace Celine
             caption->setColour(juce::Label::textColourId, ink.withAlpha(0.55f));
 
         for (auto* editor : {&valueEditor, &valueEditorB, &labelEditor, &orderEditor, &knobEditor,
-                             &widthEditor, &heightEditor, &scopeMinEditor, &scopeMaxEditor,
-                             &scopeSecondsEditor})
+                             &widthEditor, &heightEditor})
         {
             editor->setColour(juce::TextEditor::backgroundColourId, well);
             editor->setColour(juce::TextEditor::textColourId, ink);
@@ -647,7 +647,7 @@ namespace Celine
         playButton.setColour(juce::TextButton::buttonOnColourId, Theme::accent());
         playButton.setColour(juce::TextButton::textColourOnId, Theme::panel());
 
-        for (auto* toggle : {&polarisedButton, &centreTapButton, &cabButton, &scopeAutoButton, &fileInputButton, &loopButton})
+        for (auto* toggle : {&polarisedButton, &centreTapButton, &cabButton, &fileInputButton, &loopButton})
             toggle->setColour(juce::ToggleButton::textColourId, ink);
 
         modelDescription.setColour(juce::Label::textColourId, Theme::captionUnset());
@@ -669,6 +669,7 @@ namespace Celine
             editor.repaint();
         };
 
+        const auto* element = currentElement();
         const bool numeric = element != nullptr && element->hasNumericValue();
         mark(valueEditor, numeric && element->value <= 0.0);
         mark(valueEditorB, numeric && element->hasSecondValue() && ! element->isSecondValueRail()
@@ -691,8 +692,7 @@ namespace Celine
         }
 
         for (auto* editor : {&valueEditor, &valueEditorB, &labelEditor, &orderEditor, &knobEditor,
-                             &widthEditor, &heightEditor, &scopeMinEditor, &scopeMaxEditor,
-                             &scopeSecondsEditor})
+                             &widthEditor, &heightEditor})
         {
             editor->setFont(Fonts::light(14.0f));
             editor->setIndents(10, 0);
@@ -701,25 +701,16 @@ namespace Celine
         }
 
         for (juce::Component* c : std::initializer_list<juce::Component*>{
-                 &modelBox, &taperBox, &actionBox, &polarisedButton, &centreTapButton, &cabButton, &scopeAutoButton,
+                 &modelBox, &taperBox, &actionBox, &polarisedButton, &centreTapButton, &cabButton,
                  &fileInputButton, &loopButton})
-            c->getProperties().set(inspectorFieldProperty, true);
-
-
-        scopeMinCaption.setText("Volts, bottom", juce::dontSendNotification);
-        scopeMaxCaption.setText("Volts, top", juce::dontSendNotification);
-        scopeSecondsCaption.setText("Time span", juce::dontSendNotification);
-
-        scopeAutoButton.getProperties().set(pillSwitchProperty, true);
-        scopeAutoButton.onClick = [this] { commitScopeAxes(); };
-        content.addAndMakeVisible(scopeAutoButton);
-
-        for (auto* editor : {&scopeMinEditor, &scopeMaxEditor, &scopeSecondsEditor})
         {
-            editor->onReturnKey = [this] { commitScopeAxes(); };
-            editor->onFocusLost = [this] { commitScopeAxes(); };
-            content.addAndMakeVisible(*editor);
+            c->getProperties().set(inspectorFieldProperty, true);
+            c->setWantsKeyboardFocus(false);
         }
+
+        for (juce::Component* c : std::initializer_list<juce::Component*>{
+                 &cabFileButton, &inputFileButton, &playButton, &stopButton})
+            c->setWantsKeyboardFocus(false);
 
         valueCaption.setText("Value", juce::dontSendNotification);
         labelCaption.setText("Label", juce::dontSendNotification);
@@ -736,7 +727,7 @@ namespace Celine
 
         actionBox.onChange = [this]
         {
-            if (element != nullptr && actionBox.getSelectedId() > 0)
+            if (currentElement() != nullptr && actionBox.getSelectedId() > 0)
                 chooseSwitchKind(actionBox.getSelectedId());
         };
         content.addAndMakeVisible(actionBox);
@@ -773,12 +764,16 @@ namespace Celine
         labelEditor.onReturnKey = [this] { labelEditor.giveAwayKeyboardFocus(); };
         labelEditor.onTextChange = [this]
         {
-            if (element != nullptr)
+            if (auto* element = currentElement())
             {
-                element->label = labelEditor.getText();
+                const auto text = labelEditor.getText();
+                if (element->label != text)
+                {
+                    element->label = text;
 
-                if (onEdited)
-                    onEdited();
+                    if (onEdited)
+                        onEdited();
+                }
             }
         };
         content.addAndMakeVisible(labelEditor);
@@ -786,8 +781,9 @@ namespace Celine
         modelBox.onChange = [this]
         {
             // The missing-model entry is disabled, so its id never arrives here.
-            if (element != nullptr && modelBox.getSelectedId() > 0
-                  && modelBox.getSelectedId() != missingModelItemId)
+            if (auto* element = currentElement();
+                element != nullptr && modelBox.getSelectedId() > 0
+                && modelBox.getSelectedId() != missingModelItemId)
             {
                 element->modelIndex = modelBox.getSelectedId() - 1;
 
@@ -815,7 +811,7 @@ namespace Celine
 
         taperBox.onChange = [this]
         {
-            if (element != nullptr && taperBox.getSelectedId() > 0)
+            if (auto* element = currentElement(); element != nullptr && taperBox.getSelectedId() > 0)
             {
                 element->taper = static_cast<Taper>(taperBox.getSelectedId() - 1);
 
@@ -829,7 +825,7 @@ namespace Celine
         cabButton.getProperties().set(pillSwitchProperty, true);
         polarisedButton.onClick = [this]
         {
-            if (element != nullptr)
+            if (auto* element = currentElement())
             {
                 element->polarised = polarisedButton.getToggleState();
 
@@ -844,6 +840,7 @@ namespace Celine
         centreTapButton.getProperties().set(pillSwitchProperty, true);
         centreTapButton.onClick = [this]
         {
+            auto* element = currentElement();
             if (element == nullptr
                 || (element->type != ElementType::Transformer && element->type != ElementType::CenterTapTransformer))
                 return;
@@ -860,6 +857,7 @@ namespace Celine
         // ElementInspector::onCabChanged).
         cabButton.onClick = [this]
         {
+            auto* element = currentElement();
             if (element == nullptr || element->type != ElementType::Output)
                 return;
 
@@ -870,7 +868,6 @@ namespace Celine
         };
         content.addAndMakeVisible(cabButton);
 
-        content.addAndMakeVisible(scopeView);
         content.addAndMakeVisible(currentView);
 
         cabFileCaption.setText("File", juce::dontSendNotification);
@@ -942,13 +939,24 @@ namespace Celine
 
     void ElementInspector::setElement(Element* newElement)
     {
-        element = newElement;
+        elementId = newElement != nullptr ? newElement->id : 0;
+        directElement = schematic == nullptr ? newElement : nullptr;
 
         // Before announcing the size, so the layout knows whether the card is shown.
         setVisible(wantsToShow());
         rebuildForElement();
         contentChanged();
         repaint();
+    }
+
+    void ElementInspector::refreshControlPosition()
+    {
+        if (const auto* element = currentElement();
+            element != nullptr && element->type == ElementType::Potentiometer && ! knobEditor.hasKeyboardFocus(true))
+        {
+            knobEditor.setText(juce::String(juce::roundToInt(element->controlPosition * 100.0)),
+                               juce::dontSendNotification);
+        }
     }
 
     void ElementInspector::setMouseHints(const juce::String& hints)
@@ -959,7 +967,7 @@ namespace Celine
         mouseHints = hints;
 
         // Re-read the list if it is the one showing.
-        if (element == nullptr)
+        if (currentElement() == nullptr)
             setElement(nullptr);
     }
 
@@ -1112,6 +1120,7 @@ namespace Celine
     /** Which fields this part has, and their values. */
     void ElementInspector::showFieldsFor()
     {
+        const auto* element = currentElement();
         const bool has = element != nullptr;
 
         const bool numeric = has && element->hasNumericValue();
@@ -1147,14 +1156,6 @@ namespace Celine
                                         : file.existsAsFile()      ? file.getFileName()
                                                                    : file.getFileName() + "  (missing)");
         }
-
-        // A scope's trace and its time base are the trace window's now (TraceWindow), which
-        // draws every scope together; the inspector no longer shows one of its own. The
-        // part's axes stay in the file, for sheets that set them.
-        for (juce::Component* c : std::initializer_list<juce::Component*>{
-                 &scopeView, &scopeAutoButton, &scopeSecondsCaption, &scopeSecondsEditor,
-                 &scopeMinCaption, &scopeMinEditor, &scopeMaxCaption, &scopeMaxEditor})
-            c->setVisible(false);
 
         // Only parts that can have a reading; current only for resistors.
         currentView.setVisible(has && element->type == ElementType::Resistor);
@@ -1233,7 +1234,7 @@ namespace Celine
 
     void ElementInspector::rebuildForElement()
     {
-        if (element == nullptr)
+        if (const auto* element = currentElement(); element == nullptr)
             showNothingSelected();
         else
             fillFieldsFrom(*element);
@@ -1243,9 +1244,6 @@ namespace Celine
 
     void ElementInspector::repaintReadouts()
     {
-        if (scopeView.isVisible())
-            scopeView.repaint();
-
         if (transportView.isVisible())
             syncFilePlayer();
 
@@ -1371,132 +1369,6 @@ namespace Celine
         cell(bounds, "PEAK", ElementInspector::formatReading(peak, "A"), ink);
     }
 
-    /** A round number at or below `rough`, from the 1-2-5 sequence. */
-    static double niceStep(double rough)
-    {
-        if (rough <= 0.0)
-            return 1.0;
-
-        const double decade = std::pow(10.0, std::floor(std::log10(rough)));
-        const double norm = rough / decade;
-
-        return (norm >= 5.0 ? 5.0 : norm >= 2.0 ? 2.0 : 1.0) * decade;
-    }
-
-    void ElementInspector::ScopeView::drawScopeAxes(juce::Graphics& g,
-                                                    juce::Rectangle<float> plot,
-                                                    juce::Rectangle<float> gutter,
-                                                    juce::Rectangle<float> timeAxis,
-                                                    const ScopeScale& scale,
-                                                    const ScopeReading& reading)
-    {
-        if (! scale.valid || plot.getHeight() < 8.0f)
-            return;
-
-        const float span = scale.highest - scale.lowest;
-
-        if (! (span > 0.0f))
-            return;
-
-        g.setFont(Fonts::light(10.0f));
-
-        // Volts up the side, at most five lines.
-        const double step = niceStep(span / 4.0);
-        const double first = std::ceil(scale.lowest / step) * step;
-
-        for (double v = first; v <= scale.highest; v += step)
-        {
-            const float y = plot.getBottom()
-                          - static_cast<float>((v - scale.lowest) / span) * plot.getHeight();
-
-            if (y < plot.getY() || y > plot.getBottom())
-                continue;
-
-            // Ground gets a brighter line. Compared with a tolerance: the levels are summed and
-            // zero may be a few ulps off.
-            const bool isGround = std::abs(v) < step * 1.0e-6;
-            g.setColour(Theme::line().withAlpha(isGround ? 0.5f : 0.16f));
-            g.drawHorizontalLine(juce::roundToInt(y), plot.getX(), plot.getRight());
-
-            g.setColour(Theme::comment());
-            g.drawText(SymbolPainter::formatValue(v, "V"),
-                       juce::Rectangle<float>(gutter.getX(), y - 6.0f, gutter.getWidth() - 4.0f, 12.0f),
-                       juce::Justification::centredRight, false);
-        }
-
-        // Time along the bottom, newest at the right (zero), negative leftwards.
-        if (reading.windowSeconds > 0.0f)
-        {
-            g.setColour(Theme::comment());
-
-            const auto label = [&](float atX, const juce::String& text, juce::Justification j)
-            {
-                g.drawText(text, juce::Rectangle<float>(atX - 30.0f, timeAxis.getY(), 60.0f, 12.0f),
-                           j, false);
-            };
-
-            label(plot.getX() + 30.0f,
-                  "-" + SymbolPainter::formatValue(reading.windowSeconds, "s"),
-                  juce::Justification::centredLeft);
-            label(plot.getRight() - 30.0f, "now", juce::Justification::centredRight);
-        }
-    }
-
-    void ElementInspector::ScopeView::paint(juce::Graphics& g)
-    {
-        auto bounds = getLocalBounds().toFloat();
-
-        g.setColour(Theme::background());
-        g.fillRoundedRectangle(bounds, Theme::cornerRadius);
-        g.setColour(Theme::line().withAlpha(0.35f));
-        g.drawRoundedRectangle(bounds.reduced(0.5f), Theme::cornerRadius, 1.0f);
-
-        ScopeReading reading;
-        const auto* probe = owner.element;
-
-        const bool got = probe != nullptr && owner.scopeReader
-                      && owner.scopeReader(probe->id, reading);
-
-        auto readout = bounds.removeFromBottom(34.0f);
-
-        // Room for the axes down the left and along the bottom.
-        auto plot = bounds.reduced(6.0f);
-        auto gutter = plot.removeFromLeft(42.0f);
-        auto timeAxis = plot.removeFromBottom(14.0f);
-
-        const auto scale = drawScopeTrace(g, plot, reading,
-                                          Theme::captionValue(), Theme::comment(),
-                                          Theme::background());
-
-        if (! got || ! reading.live)
-        {
-            g.setColour(Theme::comment());
-            g.setFont(Fonts::light(13.0f));
-            g.drawText(got ? "Not in a built circuit" : "Press Rebuild to read this probe",
-                       readout, juce::Justification::centred, false);
-            return;
-        }
-
-        drawScopeAxes(g, plot, gutter, timeAxis, scale, reading);
-
-        // Two captioned numbers side by side.
-        const auto half = readout.getWidth() * 0.5f;
-
-        auto cell = [&](juce::Rectangle<float> box, const juce::String& caption,
-                        const juce::String& value)
-        {
-            g.setColour(Theme::comment());
-            g.setFont(Fonts::light(11.0f));
-            g.drawText(caption, box.removeFromTop(13.0f), juce::Justification::centred, false);
-
-            g.setColour(Theme::captionValue());
-            drawReading(g, value, box, 15.0f);
-        };
-
-        cell(readout.removeFromLeft(half), "DC", formatReading(reading.dcAverage, "V"));
-        cell(readout, "PEAK-PEAK", formatReading(reading.peakToPeak, "V"));
-    }
-
     /** What the value box shows for a part; used for both typing and echoing back. */
     juce::String ElementInspector::valueTextFor(const Element& e)
     {
@@ -1515,6 +1387,7 @@ namespace Celine
 
     void ElementInspector::commitValue()
     {
+        auto* element = currentElement();
         if (element == nullptr || ! element->hasNumericValue())
             return;
 
@@ -1531,20 +1404,27 @@ namespace Celine
             if (SymbolPainter::parsePotValue(valueEditor.getText(), parsed, taper, taperGiven)
                 && parsed > 0.0)
             {
-                element->value = parsed;
-                changed = true;
+                if (! juce::exactlyEqual(element->value, parsed))
+                {
+                    element->value = parsed;
+                    changed = true;
+                }
 
                 if (taperGiven && taper != element->taper)
                 {
                     element->taper = taper;
+                    changed = true;
                     rebuildForElement();   // the taper box has to follow the text
                 }
             }
         }
         else if (SymbolPainter::parseValue(valueEditor.getText(), parsed) && parsed > 0.0)
         {
-            element->value = parsed;
-            changed = true;
+            if (! juce::exactlyEqual(element->value, parsed))
+            {
+                element->value = parsed;
+                changed = true;
+            }
         }
 
         if (element->hasSecondValue() && SymbolPainter::parseValue(valueEditorB.getText(), parsed))
@@ -1552,13 +1432,20 @@ namespace Celine
             // A rail accepts zero and either sign; a turns count must be positive.
             if (element->isSecondValueRail())
             {
-                element->valueB = Element::railBelowGround(parsed);
-                changed = true;
+                const double rail = Element::railBelowGround(parsed);
+                if (! juce::exactlyEqual(element->valueB, rail))
+                {
+                    element->valueB = rail;
+                    changed = true;
+                }
             }
             else if (parsed > 0.0)
             {
-                element->valueB = parsed;
-                changed = true;
+                if (! juce::exactlyEqual(element->valueB, parsed))
+                {
+                    element->valueB = parsed;
+                    changed = true;
+                }
             }
         }
 
@@ -1574,88 +1461,47 @@ namespace Celine
         markUnsetFields();
     }
 
-    void ElementInspector::commitScopeAxes()
-    {
-        if (element == nullptr || element->type != ElementType::Scope)
-            return;
-
-        const bool wasAuto = element->scopeAutoScale;
-        element->scopeAutoScale = scopeAutoButton.getToggleState();
-
-        double parsed = 0.0;
-
-        // Negative volts are allowed here.
-        if (SymbolPainter::parseValue(scopeMinEditor.getText(), parsed))
-            element->scopeMin = parsed;
-
-        if (SymbolPainter::parseValue(scopeMaxEditor.getText(), parsed))
-            element->scopeMax = parsed;
-
-        // Refuse an inverted or empty range (the renderer would divide by zero).
-        if (! (element->scopeMax > element->scopeMin))
-        {
-            element->scopeMin = -5.0;
-            element->scopeMax = 5.0;
-        }
-
-        if (SymbolPainter::parseValue(scopeSecondsEditor.getText(), parsed))
-            element->scopeSeconds = juce::jlimit(Element::minScopeSeconds, Element::maxScopeSeconds, parsed);
-
-        // The time base is the only setting here the audio thread reads.
-        if (onScopeTimebaseChanged)
-            onScopeTimebaseChanged();
-
-        // Toggling auto-scale shows or hides the range boxes, so re-lay out, only when it
-        // changed.
-        if (wasAuto != element->scopeAutoScale)
-        {
-            rebuildForElement();
-            contentChanged();
-            repaint();
-        }
-        else
-            scopeMinEditor.setText(SymbolPainter::formatValue(element->scopeMin, "V"),
-                                   juce::dontSendNotification);
-
-        scopeMaxEditor.setText(SymbolPainter::formatValue(element->scopeMax, "V"),
-                               juce::dontSendNotification);
-        scopeSecondsEditor.setText(SymbolPainter::formatValue(element->scopeSeconds, "s"),
-                                   juce::dontSendNotification);
-    }
-
     void ElementInspector::commitOrder()
     {
+        auto* element = currentElement();
         if (element == nullptr)
             return;
 
         // Any integer, negative included.
-        element->controlOrder = orderEditor.getText().trim().getIntValue();
+        const int nextOrder = orderEditor.getText().trim().getIntValue();
+        const bool changed = nextOrder != element->controlOrder;
+        element->controlOrder = nextOrder;
         orderEditor.setText(juce::String(element->controlOrder), juce::dontSendNotification);
 
-        if (onEdited)
+        if (changed && onEdited)
             onEdited();
     }
 
     void ElementInspector::commitKnob()
     {
+        auto* element = currentElement();
         if (element == nullptr)
             return;
 
         // Clamped rather than refused.
+        const double previous = element->controlPosition;
         element->setControlPosition(static_cast<float>(knobEditor.getText().trim().getIntValue()) * 0.01f);
         knobEditor.setText(juce::String(juce::roundToInt(element->controlPosition * 100.0)),
                            juce::dontSendNotification);
 
-        if (onControlEdited)
+        if (! juce::exactlyEqual(element->controlPosition, previous) && onControlEdited)
             onControlEdited();
     }
 
     void ElementInspector::commitSize()
     {
+        auto* element = currentElement();
         if (element == nullptr || element->type != ElementType::Rectangle)
             return;
 
         // Plain integers in grid squares; getRectangleBounds clamps to the minimum.
+        const int previousW = element->width;
+        const int previousH = element->height;
         element->width = widthEditor.getText().trim().getIntValue();
         element->height = heightEditor.getText().trim().getIntValue();
 
@@ -1666,7 +1512,7 @@ namespace Celine
         widthEditor.setText(juce::String(element->width), juce::dontSendNotification);
         heightEditor.setText(juce::String(element->height), juce::dontSendNotification);
 
-        if (onEdited)
+        if ((element->width != previousW || element->height != previousH) && onEdited)
             onEdited();
     }
 
@@ -1898,14 +1744,6 @@ namespace Celine
             row(transportView, 30);
         }
 
-        // The scope's picture, given real room.
-        row(scopeView, 150);
-        row(scopeAutoButton, 24);
-
-        // Top beside bottom.
-        pair(scopeMaxCaption, scopeMaxEditor, scopeMinCaption, scopeMinEditor);
-        field(scopeSecondsCaption, scopeSecondsEditor);
-
         row(currentView, 52);
 
         // The hint only shows when nothing is selected; as tall as its lines.
@@ -2059,6 +1897,9 @@ namespace Celine
 
         if (promptIcon != nullptr)
             Assets::tint(*promptIcon, Theme::text());
+
+        layOutRows();
+        repaint();
     }
 
     void MessageConsole::setMessages(juce::String newStatus, bool isError,

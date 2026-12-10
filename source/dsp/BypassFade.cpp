@@ -47,6 +47,11 @@ void BypassFade::prepare (int numChannels, int maxBlockSize, int maxDelaySamples
     const auto length = juce::nextPowerOfTwo (juce::jmax (1, maxDelaySamples) + 1);
     delayLines.assign ((size_t) channels, std::vector<float> ((size_t) length, 0.0f));
     mask = length - 1;
+    writeIndex = 0;
+    dryChannels = 0;
+    currentDelay = -1;
+    previousDelay = 0;
+    delayFadeRemaining = 0;
 
     delayFadeLength = juce::jmax (1, juce::roundToInt (fadeSeconds * sampleRate));
 
@@ -60,11 +65,13 @@ void BypassFade::reset (bool bypassed)
 
     writeIndex = 0;
     currentDelay = -1;
+    previousDelay = 0;
     delayFadeRemaining = 0;
     wet.setCurrentAndTargetValue (bypassed ? 0.0f : 1.0f);
 }
 
-void BypassFade::pushDry (const juce::AudioBuffer<float>& input, int latencySamples) noexcept
+void BypassFade::pushDry (const juce::AudioBuffer<float>& input, int latencySamples,
+                          bool needDryCopy) noexcept
 {
     const auto numSamples = juce::jmin (input.getNumSamples(), dry.getNumSamples());
     const auto delay = juce::jlimit (0, mask, latencySamples);
@@ -90,18 +97,26 @@ void BypassFade::pushDry (const juce::AudioBuffer<float>& input, int latencySamp
         // currentDelay of them are still in the ring from earlier blocks, and are read
         // before this block's input overwrites anything; the rest are this block's own.
         const auto fromRing = juce::jmin (currentDelay, numSamples);
+        const auto ringLength = mask + 1;
+        const auto ringSkip = juce::jmax (0, numSamples - ringLength);
+        const auto ringWriteCount = numSamples - ringSkip;
+        const auto ringWriteStart = (writeIndex + ringSkip) & mask;
 
         for (int ch = 0; ch < dryChannels; ++ch)
         {
             auto& line = delayLines[(size_t) ch];
             const auto* in = input.getReadPointer (ch);
-            auto* out = dry.getWritePointer (ch);
 
-            readRing (line, mask, writeIndex - currentDelay, out, fromRing);
-            writeRing (line, mask, writeIndex, in, numSamples);
+            if (needDryCopy)
+            {
+                auto* out = dry.getWritePointer (ch);
+                readRing (line, mask, writeIndex - currentDelay, out, fromRing);
 
-            if (numSamples > fromRing)
-                std::memcpy (out + fromRing, in, (size_t) (numSamples - fromRing) * sizeof (float));
+                if (numSamples > fromRing)
+                    std::memcpy (out + fromRing, in, (size_t) (numSamples - fromRing) * sizeof (float));
+            }
+
+            writeRing (line, mask, ringWriteStart, in + ringSkip, ringWriteCount);
         }
 
         writeIndex = (writeIndex + numSamples) & mask;

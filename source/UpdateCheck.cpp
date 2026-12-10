@@ -6,6 +6,7 @@
 #include <juce_events/juce_events.h>
 
 #include <atomic>
+#include <chrono>
 #include <mutex>
 
 namespace UpdateCheck
@@ -98,11 +99,12 @@ namespace UpdateCheck
                     // In pieces, so a stop request is seen between them; a read blocked on
                     // a stalled connection is ended by the destructor's cancel().
                     char buffer[4096];
-                    const auto deadline = juce::Time::getMillisecondCounter() + static_cast<juce::uint32> (timeoutMs);
+                    const auto deadline = std::chrono::steady_clock::now()
+                                        + std::chrono::milliseconds (timeoutMs);
 
                     while (! threadShouldExit() && ! request.isExhausted()
                            && reply.getDataSize() < static_cast<size_t> (maximumReplyBytes)
-                           && juce::Time::getMillisecondCounter() < deadline)
+                           && std::chrono::steady_clock::now() < deadline)
                     {
                         const int got = request.read (buffer, sizeof (buffer));
                         if (got <= 0)
@@ -145,14 +147,23 @@ namespace UpdateCheck
         if (trimmed.startsWithIgnoreCase ("v"))
             trimmed = trimmed.substring (1);
 
+        // Strip pre-release or build metadata ("-rc.1", "+build.4") before splitting on
+        // "." so dotted suffixes don't become spurious extra version components.
+        if (const int dash = trimmed.indexOfAnyOf ("-+"); dash >= 0)
+            trimmed = trimmed.substring (0, dash);
+
+        if (trimmed.isEmpty())
+            return {};
+
         juce::Array<int> numbers;
 
         for (const auto& part : juce::StringArray::fromTokens (trimmed, ".", ""))
         {
-            const auto digits = part.trim().initialSectionContainingOnly ("0123456789");
+            const auto token = part.trim();
+            const auto digits = token.initialSectionContainingOnly ("0123456789");
 
-            // A component with no digits ("1..2", "1.x") is not a version.
-            if (digits.isEmpty())
+            // A component with no leading digits ("1..2", "1.x", "vv1.2") is not a version.
+            if (digits.isEmpty() || digits.length() != token.length())
                 return {};
 
             numbers.add (digits.getIntValue());

@@ -130,13 +130,15 @@ void PresetLibrary::markOffered()
 //==============================================================================
 juce::Array<juce::File> PresetLibrary::getPresets() const
 {
-    if (! hasDirectory())
+    const auto folder = getDirectory();
+
+    if (folder == juce::File{} || ! folder.isDirectory())
         return {};
 
     // One wildcard: findChildFiles does not split on ";".
-    auto found = getDirectory().findChildFiles (juce::File::findFiles, false,
-                                                juce::String ("*")
-                                                    + PluginProcessor::circuitFileExtension);
+    auto found = folder.findChildFiles (juce::File::findFiles, false,
+                                        juce::String ("*")
+                                            + PluginProcessor::circuitFileExtension);
 
     found.removeIf ([] (const juce::File& file) { return isHidden (file); });
 

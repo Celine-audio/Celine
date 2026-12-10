@@ -1,9 +1,14 @@
 #include "SExpression.h"
 
+#include <cmath>
+
 namespace Interchange
 {
     SExpr SExpr::number(double v)
     {
+        if (! std::isfinite(v))
+            return symbol("0");
+
         // Four decimals is a ten-thousandth of a millimetre, finer than KiCad's own grid.
         auto s = juce::String(v, 4);
 
@@ -68,7 +73,13 @@ namespace Interchange
     {
         juce::String quote(const juce::String& s)
         {
-            return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\"";
+            return "\""
+                   + s.replace("\\", "\\\\")
+                         .replace("\"", "\\\"")
+                         .replace("\n", "\\n")
+                         .replace("\r", "\\r")
+                         .replace("\t", "\\t")
+                   + "\"";
         }
 
         /** A list short enough, or deep enough, to sit on one line. */
@@ -160,7 +171,7 @@ namespace Interchange
             else if (c == '"')
             {
                 ++p;
-                juce::String s;
+                juce::MemoryOutputStream bytes;
 
                 while (! p.isEmpty() && *p != '"')
                 {
@@ -171,10 +182,16 @@ namespace Interchange
                         ++p;
                         if (p.isEmpty())
                             return std::nullopt;
-                        ch = *p == 'n' ? '\n' : *p;
+                        ch = *p == 'n' ? '\n'
+                           : *p == 'r' ? '\r'
+                           : *p == 't' ? '\t'
+                                       : *p;
                     }
 
-                    s += juce::String::charToString(ch);
+                    char utf8[8];
+                    juce::CharPointer_UTF8 dst(utf8);
+                    dst.write(ch);
+                    bytes.write(utf8, static_cast<size_t>(dst.getAddress() - utf8));
                     ++p;
                 }
 
@@ -182,12 +199,13 @@ namespace Interchange
                     return std::nullopt;
 
                 ++p;
-                stack.back().items.push_back(string(s));
+                stack.back().items.push_back(string(bytes.toUTF8()));
             }
             else
             {
                 auto start = p;
-                while (! p.isEmpty() && ! juce::CharacterFunctions::isWhitespace(*p) && *p != '(' && *p != ')')
+                while (! p.isEmpty() && ! juce::CharacterFunctions::isWhitespace(*p)
+                       && *p != '(' && *p != ')' && *p != '"')
                     ++p;
 
                 stack.back().items.push_back(symbol(juce::String(start, p)));

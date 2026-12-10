@@ -2344,6 +2344,7 @@ TEST_CASE("A valve plate never sources current", "[valve][model]")
         // Koren computes plate current independently; checked against the same standard.
         CircuitComponents::Triode triode{};
         triode.model = CircuitComponents::TriodeModel::ecc83();
+        CircuitComponents::deriveConstants(triode);
 
         for (double grid : {-5.0, 0.0, 3.0})
             for (double plate : {-300.0, -50.0, 0.0, 250.0})
@@ -2433,6 +2434,7 @@ TEST_CASE("A Koren triode conserves cathode current", "[valve][model]")
                               CircuitComponents::TriodeModel::ecc12ay7()})
     {
         triode.model = model;
+        CircuitComponents::deriveConstants(triode);
 
         for (const double grid : {0.5, 1.0, 2.0, 5.0})
         {
@@ -2567,6 +2569,7 @@ TEST_CASE("The Early effect scales the transport current with collector voltage"
         CircuitComponents::Bjt bjt{};
         bjt.model = CircuitComponents::BjtModel::npnSilicon();
         bjt.model.forwardEarlyVoltage = vaf;
+        CircuitComponents::deriveConstants(bjt);
         double v[2] = {vBe, vBc};
         linearise(bjt, v, out);
     };
@@ -2596,6 +2599,7 @@ TEST_CASE("The Early effect scales the transport current with collector voltage"
     CircuitComponents::DeviceLinearisation pnpOut{};
     CircuitComponents::Bjt pnp{};
     pnp.model = CircuitComponents::BjtModel::pnpSilicon();
+    CircuitComponents::deriveConstants(pnp);
     double v[2] = {-0.65, 5.0};
     linearise(pnp, v, pnpOut);
 
@@ -3041,6 +3045,7 @@ TEST_CASE("SCRATCH GE bias diagnostics", "[.][gebias]")
 
         // The model's own gm and ra at that bias.
         CircuitComponents::Triode t{}; t.model = model;
+        CircuitComponents::deriveConstants(t);
         CircuitComponents::DeviceLinearisation o{};
         double v[2] = {-(vk - 0.0) , va - vk};
         linearise(t, v, o);

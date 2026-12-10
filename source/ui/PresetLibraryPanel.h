@@ -142,8 +142,11 @@ namespace Celine
                 explicit Content (RowList& o) : list (o) {}
                 void paint (juce::Graphics&) override;
                 void mouseMove (const juce::MouseEvent&) override;
+                void mouseExit (const juce::MouseEvent&) override;
+                void mouseDown (const juce::MouseEvent&) override;
                 void mouseUp (const juce::MouseEvent&) override;
                 RowList& list;
+                int pressedRow = -1;
             };
 
             PresetLibraryPanel& panel;

@@ -62,5 +62,7 @@ namespace Celine
         ActionButton flip { "Flip top to bottom", "flip.svg", false, true };
         ActionButton duplicate { "Duplicate", "copy.svg", false, false };
         ActionButton remove { "Delete the selection (Delete key)", "trash-can-solid-full.svg", true, false };
+
+        juce::Image shadowCache;
     };
 } // namespace Celine

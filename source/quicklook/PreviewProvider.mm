@@ -29,20 +29,37 @@ API_AVAILABLE (macos (12.0))
                     completionHandler: (void (^) (QLPreviewReply* _Nullable, NSError* _Nullable)) handler
 {
     NSString* path = request.fileURL.path;
+
+    if (path.length == 0)
+    {
+        handler (nil, [NSError errorWithDomain: NSCocoaErrorDomain code: NSFileReadNoSuchFileError userInfo: nil]);
+        return;
+    }
+
     __block NSData* png = nil;
     __block CGSize size = CGSizeZero;
 
     // Quick Look asks on a queue of its own; JUCE draws on the main thread.
     void (^render) (void) = ^{
-        startJuceOnce();
-
-        juce::MemoryBlock picture;
-        int width = 0, height = 0;
-
-        if (Celine::SheetPicture::previewPng (juce::File (juce::String::fromUTF8 (path.UTF8String)), picture, width, height))
+        @autoreleasepool
         {
-            png = [NSData dataWithBytes: picture.getData() length: picture.getSize()];
-            size = CGSizeMake (width, height);
+            startJuceOnce();
+
+            try
+            {
+                juce::MemoryBlock picture;
+                int width = 0, height = 0;
+
+                if (Celine::SheetPicture::previewPng (juce::File (juce::String::fromUTF8 (path.UTF8String)), picture, width, height))
+                {
+                    png = [NSData dataWithBytes: picture.getData() length: picture.getSize()];
+                    size = CGSizeMake (width, height);
+                }
+            }
+            catch (...)
+            {
+                png = nil;
+            }
         }
     };
 

@@ -70,6 +70,12 @@ namespace
                 pluginHolder = createPluginHolder();
             }
 
+            if (pendingCircuitFile != juce::File{})
+            {
+                loadCircuitIntoEditor (pendingCircuitFile);
+                pendingCircuitFile = juce::File{};
+            }
+
             openCircuitFiles (commandLine);
         }
 
@@ -90,7 +96,7 @@ namespace
             if (pluginHolder != nullptr)
                 pluginHolder->savePluginState();
 
-            if (mainWindow != nullptr)
+            if (mainWindow != nullptr && mainWindow->pluginHolder != nullptr)
                 mainWindow->pluginHolder->savePluginState();
 
             if (juce::ModalComponentManager::getInstance()->cancelAllModalComponents())
@@ -121,6 +127,16 @@ namespace
                                                                    nullptr, channelConfig, false);
         }
 
+        void loadCircuitIntoEditor (const juce::File& circuit)
+        {
+            if (mainWindow == nullptr || mainWindow->pluginHolder == nullptr
+                || mainWindow->pluginHolder->processor == nullptr)
+                return;
+
+            if (auto* editor = dynamic_cast<PluginEditor*> (mainWindow->pluginHolder->processor->getActiveEditor()))
+                editor->loadPresetFile (circuit);
+        }
+
         /** Loads the last circuit file named, as the Load button does (one sheet is open at a
             time), and brings the window forward. Anything else on the command line is left
             alone. */
@@ -130,19 +146,32 @@ namespace
 
             for (auto token : juce::StringArray::fromTokens (commandLine, true))
             {
-                const auto file = juce::File::createFileWithoutCheckingPath (token.unquoted());
+                const auto path = token.unquoted();
 
-                if (juce::File::isAbsolutePath (token.unquoted()) && file.existsAsFile()
+                if (path.isEmpty() || path.startsWithChar ('-'))
+                    continue;
+
+                const auto file = juce::File::isAbsolutePath (path)
+                                      ? juce::File::createFileWithoutCheckingPath (path)
+                                      : juce::File::getCurrentWorkingDirectory().getChildFile (path);
+
+                if (file.existsAsFile()
                     && file.hasFileExtension (PluginProcessor::circuitFileExtension))
                     circuit = file;
             }
 
             if (mainWindow == nullptr)
+            {
+                // On macOS, opening a document at launch can trigger anotherInstanceStarted
+                // before initialise() creates mainWindow; hold onto the file until then.
+                if (circuit != juce::File{})
+                    pendingCircuitFile = circuit;
+
                 return;
+            }
 
             if (circuit != juce::File{})
-                if (auto* editor = dynamic_cast<PluginEditor*> (mainWindow->pluginHolder->processor->getActiveEditor()))
-                    editor->loadPresetFile (circuit);
+                loadCircuitIntoEditor (circuit);
 
             // Launched again, with or without a file: the window already open comes forward.
             mainWindow->toFront (true);
@@ -151,6 +180,7 @@ namespace
         juce::ApplicationProperties appProperties;
         std::unique_ptr<juce::StandaloneFilterWindow> mainWindow;
         std::unique_ptr<juce::StandalonePluginHolder> pluginHolder;
+        juce::File pendingCircuitFile;
     };
 } // namespace
 

@@ -98,14 +98,15 @@ namespace Celine
         void applyUnfold();
         int columnWidth() const;
 
-        juce::VBlankAttachment foldFrames{this, [this] { stepFold(); }};
-
         /** Holds the rows, so a short window scrolls them. */
         juce::Viewport viewport;
         juce::Component content;
 
         juce::OwnedArray<Entry> entries;
         std::unique_ptr<CollapseTab> tab;
+
+        /** Declared last so the VBlank callback disconnects before any child or tween dies. */
+        juce::VBlankAttachment foldFrames{this, [this] { stepFold(); }};
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ElementPalette)
     };
@@ -122,8 +123,17 @@ namespace Celine
        public:
         ElementInspector();
 
+        /** Binds the inspector to a schematic so the edited part is always resolved by id
+            rather than a raw vector pointer that can dangle on edits or undo. Optional:
+            standalone tests may omit it and pass a direct Element*. */
+        void setSchematic(SchematicModel::Schematic* ownerSchematic) noexcept { schematic = ownerSchematic; }
+
         /** Shows a part, or nothing. */
         void setElement(SchematicModel::Element* element);
+
+        /** Updates only the displayed knob position without rebuilding or relayouting the
+            inspector (used while dragging a pot in the strip). */
+        void refreshControlPosition();
 
         /** Whether the card shows the shortcut list when nothing is selected. When off, the
             card hides itself while nothing is selected. */
@@ -160,9 +170,6 @@ namespace Celine
         /** A pot or switch position changed. These are live, so they don't need a rebuild. */
         std::function<void()> onControlEdited;
 
-        /** Where a selected scope's trace comes from (same as the canvas). */
-        ScopeReader scopeReader;
-
         /** The selected part's mean current, mean power and peak current. False when there is
             no reading (see PluginProcessor::readInspectedCurrent). */
         std::function<bool (float& current, float& power, float& peak)> currentReader;
@@ -170,10 +177,7 @@ namespace Celine
         /** Tells the processor which part to measure. Called on every selection change. */
         std::function<void (int elementId)> onInspectedElementChanged;
 
-        /** A scope's time base changed. The audio thread reads it; no rebuild needed. */
-        std::function<void()> onScopeTimebaseChanged;
-
-        /** Repaints only the live readouts (scope trace, current). Called from the editor's
+        /** Repaints only the live readouts (current, file transport). Called from the editor's
             timer; cheap when nothing live is shown. */
         void repaintReadouts();
 
@@ -198,8 +202,16 @@ namespace Celine
         void lookAndFeelChanged() override { applyColours(); }
 
        private:
+        SchematicModel::Element* currentElement() const noexcept
+        {
+            if (schematic != nullptr)
+                return elementId > 0 ? schematic->findElement(elementId) : nullptr;
+
+            return directElement;
+        }
+
         /** Shown when it has something to show and is not put away. */
-        bool wantsToShow() const noexcept { return element != nullptr || shortcutsShown; }
+        bool wantsToShow() const noexcept { return currentElement() != nullptr || shortcutsShown; }
         int layoutHeight = 0;
         juce::String mouseHints{"Right- or middle-drag, or Space-drag, to move the canvas.\n"
                                 "Two fingers on a trackpad move it too.\n"
@@ -208,7 +220,7 @@ namespace Celine
                                 "Middle-click a part to place another like it."};
 
         /** Every caption label. */
-        std::array<juce::Label*, 15> captionLabels();
+        std::array<juce::Label*, 12> captionLabels();
 
         void rebuildForElement();
 
@@ -246,7 +258,9 @@ namespace Celine
         void commitKnob();
         void commitSize();
 
-        SchematicModel::Element* element = nullptr;
+        SchematicModel::Schematic* schematic = nullptr;
+        int elementId = 0;
+        SchematicModel::Element* directElement = nullptr;
         bool shortcutsShown = true;
 
         juce::Label valueCaption, labelCaption, modelCaption, taperCaption;
@@ -283,24 +297,6 @@ namespace Celine
         /** One Transformer in the palette: this makes it the centre-tapped one, and back. */
         juce::ToggleButton centreTapButton{"Centre tap"};
 
-        /** Scope only: the trace and the two readings under it. Its own component so it can
-            repaint without the fields. */
-        struct ScopeView : juce::Component
-        {
-            explicit ScopeView(ElementInspector& o) : owner(o) {}
-            void paint(juce::Graphics&) override;
-
-            /** Voltage axis on the side, time along the bottom, using the trace's own scale. */
-            static void drawScopeAxes(juce::Graphics& g, juce::Rectangle<float> plot,
-                                      juce::Rectangle<float> gutter,
-                                      juce::Rectangle<float> timeAxis,
-                                      const ScopeScale& scale, const ScopeReading& reading);
-
-            ElementInspector& owner;
-        };
-
-        ScopeView scopeView{*this};
-
         /** Live current and power through the selected part. Its own component so it can
             repaint without the fields. */
         struct CurrentView : juce::Component
@@ -311,13 +307,6 @@ namespace Celine
         };
 
         CurrentView currentView{*this};
-
-        /** A scope's axes. Display only, no rebuild. */
-        juce::ToggleButton scopeAutoButton{"Auto scale"};
-        juce::Label scopeMinCaption, scopeMaxCaption, scopeSecondsCaption;
-        juce::TextEditor scopeMinEditor, scopeMaxEditor, scopeSecondsEditor;
-
-        void commitScopeAxes();
 
         /** Input only: the file player controls. Synced from the player by repaintReadouts(). */
         juce::ToggleButton fileInputButton{"Play a file"};
@@ -443,7 +432,6 @@ namespace Celine
         std::vector<Row> rows;
 
         juce::Viewport viewport;
-        juce::Component content;
 
         /** The prompt icon in the left gutter. */
         std::unique_ptr<juce::Drawable> promptIcon;
