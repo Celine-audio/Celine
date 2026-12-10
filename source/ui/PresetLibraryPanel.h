@@ -1,6 +1,6 @@
 #pragma once
 
-#include <CelineUI/IconButton.h>
+#include <CelineUI/Vitalo/IconButton.h>
 #include <CelineUI/Theme.h>
 
 #include <juce_gui_basics/juce_gui_basics.h>

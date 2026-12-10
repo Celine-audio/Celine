@@ -217,7 +217,7 @@ The shape of it, in four files:
 - **`CelineUI/Theme.h`** — the accessors, each a lookup, each documented with what it is *for*.
   Part of the shared kit; anything this plugin decides for itself, geometry
   included, lives in `PluginTheme.h`.
-- **`CelineUI/ThemePanel.h/.cpp`** — the editor. Live: a colour changed there reaches the
+- **`CelineUI/Vitalo/ThemePanel.h/.cpp`** — the editor. Live: a colour changed there reaches the
   window behind it on the next repaint, so there is no Apply to forget.
 
 **Renaming a role breaks every theme anybody has saved**, because the identifier is the
@@ -263,11 +263,13 @@ a silent, invisible bug.
 
 ## The house kit
 
-The shared interface — the theming engine and its editor, `LookAndFeelBase`, `Fonts`,
-`EmbeddedAssets`, `IconButton`, `AboutPanel`, `ParameterControl` — is not in this
-repository. It is **CelineUI** (github.com/Celine-audio/CelineUI), a submodule at
-`modules/CelineUI` shared by AURA, GALLERY and Céline, and it is included by repository:
-`#include <CelineUI/Theme.h>`. Its README lists what each plugin has to provide —
+The shared interface — the theming engine, `LookAndFeelBase`, `Fonts`, `EmbeddedAssets`, and
+this plugin's look, **VITALO** (`CelineUI/Vitalo`, namespace `Celine::Vitalo`, linked as
+`CelineUIVitalo`: `AboutPanel`, `ThemePanel`, `IconButton`, `KnobControl`, `FaderControl`,
+`SegmentedControl`) — is not in this repository. It is **CelineUI**
+(github.com/Celine-audio/CelineUI), a submodule at `modules/CelineUI` shared by Céline, GALLERY,
+AURA and PHONICS (those two wear the other look, LEAN), and it is included by repository:
+`#include <CelineUI/Theme.h>`, `#include <CelineUI/Vitalo/IconButton.h>`. Its README lists what each plugin has to provide —
 `source/ProductInfo.h`, `source/PluginThemeRoles.h`, `source/PluginTheme.h`,
 `source/ui/PluginLookAndFeel.h`, and the fonts and marks in `assets/` — and the rules
 the kit relies on.

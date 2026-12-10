@@ -241,23 +241,23 @@ private:
     juce::TextButton rebuildButton { "Rebuild" };
 
     /** Save and Load. */
-    std::unique_ptr<Celine::IconButton> saveButton, loadButton;
+    std::unique_ptr<Celine::Vitalo::IconButton> saveButton, loadButton;
 
     /** Adds another sheet to this one. */
-    std::unique_ptr<Celine::IconButton> importButton;
+    std::unique_ptr<Celine::Vitalo::IconButton> importButton;
 
     /** The preset folder icon at the right end of the preset field. Always clickable. */
-    std::unique_ptr<Celine::IconButton> presetFolderButton;
+    std::unique_ptr<Celine::Vitalo::IconButton> presetFolderButton;
 
     /** The undo/redo housing, drawn in paint() behind the two buttons. */
     juce::Rectangle<int> undoRedoHousing;
 
     /** The selection actions, laid out as a group. */
     enum class Action { Undo, Redo, count };
-    std::array<std::unique_ptr<Celine::IconButton>,
+    std::array<std::unique_ptr<Celine::Vitalo::IconButton>,
                static_cast<size_t> (Action::count)> actionButtons;
 
-    Celine::IconButton& actionButton (Action a)
+    Celine::Vitalo::IconButton& actionButton (Action a)
     {
         return *actionButtons[static_cast<size_t> (a)];
     }
@@ -278,7 +278,7 @@ private:
     LibraryDismisser libraryDismisser;
 
     /** Built in the constructor, since it needs the icon artwork. */
-    std::unique_ptr<Celine::IconButton> settingsButton;
+    std::unique_ptr<Celine::Vitalo::IconButton> settingsButton;
 
     /** The wordmark in the top-right corner. Decorative. */
     std::unique_ptr<juce::Drawable> logo;

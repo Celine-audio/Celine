@@ -59,7 +59,7 @@ namespace
     {
         int start = -1, end = -1;
         for (auto* child : editor.getChildren())
-            if (auto* b = dynamic_cast<Celine::IconButton*> (child))
+            if (auto* b = dynamic_cast<Celine::Vitalo::IconButton*> (child))
             {
                 if (b->getName() == "Save")
                     start = b->getX();
@@ -168,9 +168,9 @@ TEST_CASE ("The toolbar is clean, and the actions float by the part", "[controls
         const auto toolbarButton = [editor] (const juce::String& name)
         {
             for (auto* child : editor->getChildren())
-                if (auto* b = dynamic_cast<Celine::IconButton*> (child); b != nullptr && b->getName() == name)
+                if (auto* b = dynamic_cast<Celine::Vitalo::IconButton*> (child); b != nullptr && b->getName() == name)
                     return b;
-            return (Celine::IconButton*) nullptr;
+            return (Celine::Vitalo::IconButton*) nullptr;
         };
 
         CHECK (toolbarButton ("Rotate a quarter turn") == nullptr);

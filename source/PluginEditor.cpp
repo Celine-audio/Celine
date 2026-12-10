@@ -11,8 +11,8 @@
 #include "ProductInfo.h"
 
 #include <CelineUI/EmbeddedAssets.h>
-#include <CelineUI/AboutPanel.h>
-#include <CelineUI/ThemePanel.h>
+#include <CelineUI/Vitalo/AboutPanel.h>
+#include <CelineUI/Vitalo/ThemePanel.h>
 
 namespace
 {
@@ -191,7 +191,7 @@ PluginEditor::PluginEditor (PluginProcessor& p)
 
 void PluginEditor::buildToolbar()
 {
-    settingsButton = std::make_unique<Celine::IconButton> (
+    settingsButton = std::make_unique<Celine::Vitalo::IconButton> (
         "Settings", Celine::Assets::drawable ("gear-solid-full.svg"));
 
     // Assets are looked up by filename, not the JUCE identifier (which drops hyphens). See
@@ -207,7 +207,7 @@ void PluginEditor::buildToolbar()
         for (const auto& spec : specs)
         {
             auto& slot = actionButtons[static_cast<size_t> (spec.action)];
-            slot = std::make_unique<Celine::IconButton> (
+            slot = std::make_unique<Celine::Vitalo::IconButton> (
                 spec.name, Celine::Assets::drawable (spec.file));
             slot->onClick = spec.click;
             slot->setWantsKeyboardFocus (false);
@@ -216,7 +216,7 @@ void PluginEditor::buildToolbar()
     }
 
     {
-        struct Spec { std::unique_ptr<Celine::IconButton>* slot; const char* name; const char* file; };
+        struct Spec { std::unique_ptr<Celine::Vitalo::IconButton>* slot; const char* name; const char* file; };
 
         const Spec specs[] = {
             { &saveButton,       "Save",       "floppy-disk-solid-full.svg" },
@@ -226,7 +226,7 @@ void PluginEditor::buildToolbar()
 
         for (const auto& spec : specs)
         {
-            *spec.slot = std::make_unique<Celine::IconButton> (
+            *spec.slot = std::make_unique<Celine::Vitalo::IconButton> (
                 spec.name, Celine::Assets::drawable (spec.file));
             (*spec.slot)->setWantsKeyboardFocus (false);
             addAndMakeVisible (**spec.slot);
@@ -253,7 +253,7 @@ void PluginEditor::buildToolbar()
     presetsButton.onClick     = [this] { showPresetLibrary(); };
 
     // Made after the field, so it lies over it. Frameless, inside the field's fill.
-    presetFolderButton = std::make_unique<Celine::IconButton> (
+    presetFolderButton = std::make_unique<Celine::Vitalo::IconButton> (
         "Choose the preset folder", Celine::Assets::drawable ("folder-open-solid-full.svg"));
     presetFolderButton->setDrawsFrame (false);
     presetFolderButton->setWantsKeyboardFocus (false);
@@ -1916,7 +1916,7 @@ void PluginEditor::showSettingsMenu()
     theme.setAction ([safe]
     {
         if (safe != nullptr)
-            Celine::showThemeWindow (safe.getComponent());
+            Celine::Vitalo::showThemeWindow (safe.getComponent());
     });
     menu.addItem (theme);
 
@@ -2107,7 +2107,7 @@ void PluginEditor::changeListenerCallback (juce::ChangeBroadcaster*)
 void PluginEditor::showAboutDialog()
 {
     // The shared About window; this plugin's content comes from ProductInfo.h.
-    showAboutWindow (this);
+    Celine::Vitalo::showAboutWindow (this);
 }
 
 // ==============================================================================
