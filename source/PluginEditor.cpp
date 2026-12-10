@@ -7,98 +7,15 @@
 #include <juce_audio_plugin_client/Standalone/juce_StandaloneFilterWindow.h>
 #include "Schematic/ExampleSchematics.h"
 #include "interchange/KiCadSchematic.h"
-#include "UpdateCheck.h"
 #include "ProductInfo.h"
 
 #include <CelineUI/EmbeddedAssets.h>
-#include <CelineUI/Vitalo/AboutPanel.h>
-#include <CelineUI/Vitalo/ThemePanel.h>
+#include <CelineUI/Vitalo/Windows.h>
 
 namespace
 {
     /** A single ellipsis character, not three full stops. */
     const juce::String ellipsis = juce::String::fromUTF8 ("\xe2\x80\xa6");
-
-    /** A themed message with a row of buttons (juce::AlertWindow ignores the palette). The
-        first button is the accented choice. Each reports its index through onChoice; the
-        caller closes the window. */
-    class ChoicePrompt : public juce::Component
-    {
-       public:
-        ChoicePrompt (PluginLookAndFeel& lnf, const juce::String& text, const juce::StringArray& choices)
-        {
-            setLookAndFeel (&lnf);
-
-            message.setText (text, juce::dontSendNotification);
-            message.setFont (Celine::Fonts::light (14.0f));
-            message.setColour (juce::Label::textColourId, Celine::Theme::text());
-            message.setJustificationType (juce::Justification::topLeft);
-            addAndMakeVisible (message);
-
-            for (int i = 0; i < choices.size(); ++i)
-            {
-                auto* button = buttons.add (new juce::TextButton (choices[i]));
-
-                if (i == 0)
-                {
-                    button->setColour (juce::TextButton::buttonColourId, Celine::Theme::accent());
-                    button->setColour (juce::TextButton::textColourOffId, Celine::Theme::text());
-                }
-
-                button->onClick = [this, i] { if (onChoice) onChoice (i); };
-                addAndMakeVisible (button);
-            }
-
-            // Wide enough for the buttons side by side, tall enough for the wrapped text.
-            int rowWidth = 0;
-
-            for (auto* button : buttons)
-            {
-                button->changeWidthToFitText (buttonHeight);
-                button->setSize (juce::jmax (button->getWidth() + 16, 96), buttonHeight);
-                rowWidth += button->getWidth() + buttonGap;
-            }
-
-            const int width = juce::jmax (360, rowWidth - buttonGap + 2 * margin);
-
-            juce::AttributedString wrapped;
-            wrapped.append (text, message.getFont());
-            juce::TextLayout layout;
-            layout.createLayout (wrapped, static_cast<float> (width - 2 * margin - 10));
-
-            setSize (width, 2 * margin + juce::roundToInt (layout.getHeight()) + 14 + 14 + buttonHeight);
-        }
-
-        ~ChoicePrompt() override { setLookAndFeel (nullptr); }
-
-        void paint (juce::Graphics& g) override { g.fillAll (Celine::Theme::chrome()); }
-
-        void resized() override
-        {
-            auto area = getLocalBounds().reduced (margin);
-            auto row = area.removeFromBottom (buttonHeight);
-
-            // Right to left, so the first choice sits leftmost.
-            for (int i = buttons.size(); --i >= 0;)
-            {
-                buttons[i]->setBounds (row.removeFromRight (buttons[i]->getWidth()));
-                row.removeFromRight (buttonGap);
-            }
-
-            area.removeFromBottom (14);
-            message.setBounds (area);
-        }
-
-        std::function<void (int choice)> onChoice;
-
-       private:
-        static constexpr int margin = 18;
-        static constexpr int buttonHeight = 32;
-        static constexpr int buttonGap = 8;
-
-        juce::Label message;
-        juce::OwnedArray<juce::TextButton> buttons;
-    };
 }
 
 
@@ -126,6 +43,18 @@ PluginEditor::PluginEditor (PluginProcessor& p)
     buildToolbar();
     buildPanels();
     buildBottomBand();
+
+    // Turning update checks on or off, from the menu or a question, is reported on the status line.
+    updates.onChecksChanged = [safe = juce::Component::SafePointer<PluginEditor> (this)] (bool enabled)
+    {
+        if (safe == nullptr)
+            return;
+
+        safe->setStatus (enabled ? "Update checks on. " + PresetLibrary::getProductName()
+                                       + " will look for a newer version once each time it starts."
+                                 : juce::String ("Update checks off. Turn them back on from the Settings menu."),
+                         false);
+    };
 
     // After the children exist (applyColours reaches into them), before setSize triggers
     // resized().
@@ -531,10 +460,9 @@ PluginEditor::~PluginEditor()
 
     Celine::Theme::palette().removeChangeListener (this);
 
-    // A first-run or update question still up goes with the window. It is a desktop
-    // window of its own, so nothing else would close it, and its contents draw with
-    // this editor's look and feel, which is about to be destroyed. The modal manager
-    // sees the deletion and does not delete it again.
+    // The preset question still up goes with the window: it is a desktop window of its own,
+    // so nothing else would close it. The modal manager sees the deletion and does not
+    // delete it again. (The update questions go with `updates`.)
     if (openPrompt != nullptr)
         delete openPrompt.getComponent();
 
@@ -574,16 +502,11 @@ void PluginEditor::schematicChangedExternally()
     // Every load route passes through here, so this fires once per document.
     if (processorRef.wasDocumentFromNewerBuild())
     {
-        juce::NativeMessageBox::showAsync (
-            juce::MessageBoxOptions()
-                .withIconType (juce::MessageBoxIconType::WarningIcon)
-                .withTitle ("Warning")
-                .withMessage (juce::String::fromUTF8 (
-                    "This schematic was made in a newer version of Céline. Some elements or"
-                    " models might not be available and might not work properly."))
-                .withButton ("I understand")
-                .withAssociatedComponent (this),
-            nullptr);
+        Celine::Vitalo::showPrompt (
+            this, PresetLibrary::getProductName(), "Made in a newer version",
+            juce::String::fromUTF8 ("This schematic was made in a newer version of Céline. Some elements or"
+                                    " models might not be available and might not work properly."),
+            { "I understand" });
     }
 }
 
@@ -827,15 +750,9 @@ void PluginEditor::timerCallback()
             presetFolderChecked = true;
             offerPresetFolderOnFirstRun();
         }
-        else if (! updateQuestionChecked)
+        else
         {
-            updateQuestionChecked = true;
-            offerUpdateChecksOnFirstRun();
-            startUpdateCheckIfEnabled();
-        }
-        else if (const auto release = UpdateCheck::Session::takeUpdateToAnnounce())
-        {
-            announceUpdate (release->version);
+            updates.poll();
         }
     }
 
@@ -1396,198 +1313,18 @@ void PluginEditor::offerPresetFolderOnFirstRun()
     // Marked when asked: closing the dialog counts as an answer.
     presets.markOffered();
 
-    // Themed (juce::AlertWindow ignores the palette).
-    class FolderPrompt : public juce::Component
-    {
-       public:
-        explicit FolderPrompt (PluginLookAndFeel& lnf)
-        {
-            setLookAndFeel (&lnf);
-            setSize (360, 160);
-
-            message.setText ("Choose a folder to keep your circuits in, and they will "
-                             "show up in the Presets menu.\n\n"
-                             "You can change it later from that menu.",
-                             juce::dontSendNotification);
-            message.setFont (Celine::Fonts::light (14.0f));
-            message.setColour (juce::Label::textColourId, Celine::Theme::text());
-            message.setJustificationType (juce::Justification::topLeft);
-            addAndMakeVisible (message);
-
-            choose.setColour (juce::TextButton::buttonColourId, Celine::Theme::accent());
-            choose.setColour (juce::TextButton::textColourOffId, Celine::Theme::text());
-            addAndMakeVisible (choose);
-            addAndMakeVisible (later);
-        }
-
-        ~FolderPrompt() override { setLookAndFeel (nullptr); }
-
-        void paint (juce::Graphics& g) override { g.fillAll (Celine::Theme::chrome()); }
-
-        void resized() override
-        {
-            auto area = getLocalBounds().reduced (18);
-            auto row = area.removeFromBottom (32);
-
-            later.setBounds (row.removeFromRight (96));
-            row.removeFromRight (8);
-            choose.setBounds (row.removeFromRight (140));
-
-            area.removeFromBottom (14);
-            message.setBounds (area);
-        }
-
-        juce::TextButton choose { "Choose folder" }, later { "Not now" };
-
-       private:
-        juce::Label message;
-    };
-
-    auto prompt = std::make_unique<FolderPrompt> (lookAndFeel);
-
-    juce::DialogWindow::LaunchOptions options;
-    options.dialogTitle = PresetLibrary::getProductName() + " presets";
-    options.dialogBackgroundColour = Celine::Theme::chrome();
-    options.escapeKeyTriggersCloseButton = true;
-    options.useNativeTitleBar = true;
-    options.resizable = false;
-
-    auto* raw = prompt.get();
-    options.content.setOwned (prompt.release());
-
-    // Async: never run a modal loop inside a host.
-    auto* window = options.launchAsync();
-    openPrompt = window;
-
     const juce::Component::SafePointer<PluginEditor> safe (this);
 
-    // exitModalState only: the window deletes itself (deleteWhenDismissed). SafePointer,
-    // since it may be gone by the callback.
-    const juce::Component::SafePointer<juce::DialogWindow> dialog (window);
-
-    raw->choose.onClick = [safe, dialog]
-    {
-        if (dialog != nullptr)
-            dialog->exitModalState (0);
-
-        if (safe != nullptr)
-            safe->choosePresetFolder();
-    };
-
-    raw->later.onClick = [dialog]
-    {
-        if (dialog != nullptr)
-            dialog->exitModalState (0);
-    };
-}
-
-//==============================================================================
-juce::DialogWindow* PluginEditor::launchPrompt (const juce::String& title, std::unique_ptr<juce::Component> content)
-{
-    juce::DialogWindow::LaunchOptions options;
-    options.dialogTitle = title;
-    options.dialogBackgroundColour = Celine::Theme::chrome();
-    options.escapeKeyTriggersCloseButton = true;
-    options.useNativeTitleBar = true;
-    options.resizable = false;
-    options.content.setOwned (content.release());
-
-    // Async, and the window deletes itself, so close with exitModalState().
-    auto* window = options.launchAsync();
-    openPrompt = window;
-    return window;
-}
-
-void PluginEditor::offerUpdateChecksOnFirstRun()
-{
-    UpdateCheck::Preferences preferences;
-
-    if (preferences.hasBeenOffered())
-        return;
-
-    // Only with a window on screen, marked when asked (see the preset folder question).
-    // Closing it leaves the checks off.
-    jassert (isShowing());
-    preferences.markOffered();
-
-    const auto name = PresetLibrary::getProductName();
-
-    auto prompt = std::make_unique<ChoicePrompt> (
-        lookAndFeel,
-        "Check for a newer version of " + name + " when it starts?\n\n"
-            "Once per launch, " + name + " asks GitHub for its newest release and tells "
-            "you if it is newer than the one you have. Nothing about you or your "
-            "sessions is sent.\n\n"
-            "You can change this later in the Settings menu.",
-        juce::StringArray { "Check for updates", "No thanks" });
-
-    auto* raw = prompt.get();
-    const juce::Component::SafePointer<juce::DialogWindow> dialog (launchPrompt (name + " updates", std::move (prompt)));
-    const juce::Component::SafePointer<PluginEditor> safe (this);
-
-    raw->onChoice = [safe, dialog] (int choice)
-    {
-        if (dialog != nullptr)
-            dialog->exitModalState (0);
-
-        if (choice != 0)
-            return;
-
-        UpdateCheck::Preferences().setEnabled (true);
-
-        // Check this launch too.
-        if (safe != nullptr)
-            safe->startUpdateCheckIfEnabled();
-    };
-}
-
-void PluginEditor::startUpdateCheckIfEnabled()
-{
-    // Already checked this launch, or turned off.
-    if (UpdateCheck::Session::hasStarted() || ! UpdateCheck::Preferences().isEnabled())
-        return;
-
-    UpdateCheck::Session::startIfNeeded();
-}
-
-void PluginEditor::announceUpdate (const juce::String& version)
-{
-    // Turned off in another window meanwhile.
-    if (! UpdateCheck::Preferences().isEnabled())
-        return;
-
-    const auto name = PresetLibrary::getProductName();
-
-    auto prompt = std::make_unique<ChoicePrompt> (
-        lookAndFeel,
-        "A new update is available.\n\n"
-            + name + " " + version + " is out. You have " + UpdateCheck::installedVersion() + ".",
-        juce::StringArray { "Download", "Remind me later", "Turn off update checks" });
-
-    auto* raw = prompt.get();
-    const juce::Component::SafePointer<juce::DialogWindow> dialog (launchPrompt (name + " update", std::move (prompt)));
-    const juce::Component::SafePointer<PluginEditor> safe (this);
-
-    raw->onChoice = [safe, dialog] (int choice)
-    {
-        if (dialog != nullptr)
-            dialog->exitModalState (0);
-
-        if (choice == 0)
+    openPrompt = Celine::Vitalo::showPrompt (
+        this, PresetLibrary::getProductName() + " presets", "Presets",
+        "Choose a folder to keep your circuits in, and they will show up in the Presets menu.\n\n"
+        "You can change it later from that menu.",
+        { "Choose folder", "Not now" },
+        [safe] (int choice)
         {
-            // The releases page: the right download depends on the machine.
-            UpdateCheck::releasesPage().launchInDefaultBrowser();
-        }
-        else if (choice == 2)
-        {
-            UpdateCheck::Preferences().setEnabled (false);
-
-            if (safe != nullptr)
-                safe->setStatus ("Update checks turned off. Turn them back on from the Settings menu.", false);
-        }
-
-        // "Remind me later" does nothing: the next launch asks again.
-    };
+            if (choice == 0 && safe != nullptr)
+                safe->choosePresetFolder();
+        });
 }
 
 //==============================================================================
@@ -1888,29 +1625,8 @@ void PluginEditor::showSettingsMenu()
     menu.addSeparator();
     menu.addSectionHeader (PresetLibrary::getProductName());
 
-    // Whether to check for updates at launch.
-    juce::PopupMenu::Item updates ("Check for updates at launch");
-    updates.isTicked = UpdateCheck::Preferences().isEnabled();
-    updates.setAction ([safe, wasOn = updates.isTicked]
-    {
-        if (safe == nullptr)
-            return;
-
-        UpdateCheck::Preferences().setEnabled (! wasOn);
-
-        if (wasOn)
-        {
-            safe->setStatus ("Update checks off.", false);
-            return;
-        }
-
-        // Check this launch, if not done already.
-        safe->setStatus ("Update checks on. " + PresetLibrary::getProductName()
-                             + " will look for a newer version once each time it starts.",
-                         false);
-        safe->startUpdateCheckIfEnabled();
-    });
-    menu.addItem (updates);
+    // Whether to check for updates at launch (CelineUI/UpdatePrompts.h).
+    menu.addItem (updates.menuItem());
 
     juce::PopupMenu::Item theme ("Theme" + ellipsis);
     theme.setAction ([safe]

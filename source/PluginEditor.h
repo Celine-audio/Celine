@@ -8,6 +8,8 @@
 #include "ui/EditorPanels.h"
 #include "ui/SchematicCanvas.h"
 #include <CelineUI/Theme.h>
+#include <CelineUI/UpdatePrompts.h>
+#include <CelineUI/Vitalo/Windows.h>
 #include "ui/ToolbarWidgets.h"
 #include "ui/PresetLibraryPanel.h"
 #include "ui/TraceWindow.h"
@@ -210,21 +212,6 @@ private:
     /** Asks for a preset folder the first time the plugin opens on this machine. */
     void offerPresetFolderOnFirstRun();
 
-    // ==========================================================================
-    // Update checks (see UpdateCheck.h).
-
-    /** Asks once per machine whether to check for updates. Closing the question means no. */
-    void offerUpdateChecksOnFirstRun();
-
-    /** Starts this launch's check if enabled. */
-    void startUpdateCheckIfEnabled();
-
-    /** "A new update is available": Download, Remind me later, or turn checks off. */
-    void announceUpdate (const juce::String& version);
-
-    /** Shows a themed question in its own window. One at a time. */
-    juce::DialogWindow* launchPrompt (const juce::String& title, std::unique_ptr<juce::Component> content);
-
     PluginProcessor& processorRef;
 
     /** Declared before the child components so it outlives them. */
@@ -416,11 +403,11 @@ private:
     /** Whether this window has considered the first-run preset question yet. */
     bool presetFolderChecked = false;
 
-    /** Same, for the update question (asked after the preset one). */
-    bool updateQuestionChecked = false;
+    /** The preset question, while it is up. Null once answered. */
+    juce::Component::SafePointer<juce::DocumentWindow> openPrompt;
 
-    /** The prompt this window has up, if any. Null once answered. */
-    juce::Component::SafePointer<juce::DialogWindow> openPrompt;
+    /** The update check's questions (CelineUI/UpdatePrompts.h), asked after the preset one. */
+    Celine::UpdatePrompts updates { *this, Celine::Vitalo::skin };
 
     bool nativeTitleBarChecked = false;
 

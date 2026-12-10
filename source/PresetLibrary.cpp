@@ -2,6 +2,7 @@
 
 #include "PluginProcessor.h"
 #include "ProductInfo.h"
+#include <CelineUI/UpdateCheck.h>
 
 namespace
 {
@@ -75,6 +76,9 @@ PresetLibrary::PresetLibrary()
 void PresetLibrary::redirectSettingsForTesting (const juce::File& settingsFile)
 {
     getSettingsOverride() = settingsFile;
+
+    // The update check keeps its answers in the same file.
+    Celine::UpdateCheck::Preferences::useFileForTesting (settingsFile);
 }
 
 juce::PropertiesFile::Options PresetLibrary::getSettingsOptions()
