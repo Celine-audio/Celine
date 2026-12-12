@@ -42,6 +42,10 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+
+    /** The host's scale times Theme::uiScale: the window always draws its interface that much
+        larger. JUCE keeps this the editor's only transform, which every wrapper sizes by. */
+    void setScaleFactor (float newScale) override;
     void parentHierarchyChanged() override;
 
     /** The processor replaced the schematic (preset load or session restore). */

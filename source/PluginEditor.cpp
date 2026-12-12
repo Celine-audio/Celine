@@ -2362,3 +2362,8 @@ void PluginEditor::showWorkflow (Celine::Workflow w)
 
     repaint();
 }
+
+void PluginEditor::setScaleFactor (float newScale)
+{
+    juce::AudioProcessorEditor::setScaleFactor (newScale * Celine::Theme::uiScale);
+}
