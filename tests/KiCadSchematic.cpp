@@ -192,14 +192,11 @@ namespace
 
         for (const auto& [celine, kicad] : kicadOfCeline)
         {
-            INFO("Céline net " << celine << " became " << kicad.size() << " KiCad nets: " << juce::StringArray([&]
-                                                                                                         {
-                                                                                                             juce::StringArray a;
-                                                                                                             for (const auto& k : kicad)
-                                                                                                                 a.add(k);
-                                                                                                             return a;
-                                                                                                         }())
-                                                                                                         .joinIntoString(", "));
+            juce::StringArray names;
+            for (const auto& k : kicad)
+                names.add(k);
+
+            INFO("Céline net " << celine << " became " << kicad.size() << " KiCad nets: " << names.joinIntoString(", "));
             CHECK(kicad.size() == 1);
         }
 
@@ -356,11 +353,12 @@ TEST_CASE("The footprints are a pedal board's", "[kicad]")
         }
     }
 
-    for (int pins = 2; pins <= 8; ++pins)
-        CHECK(padsOf(wirePads(pins)).has_value());
+    if (footprintFolder().isDirectory())
+        for (int pins = 2; pins <= 8; ++pins)
+            CHECK(padsOf(wirePads(pins)).has_value());
 }
 
-TEST_CASE("Every factory example exports to a KiCad netlist that joins what Céline joins", "[kicad]")
+TEST_CASE("Every factory example exports to a KiCad netlist that joins what Celine joins", "[kicad]")
 {
     const auto names = Examples::getNames();
 

@@ -592,16 +592,45 @@ namespace
             juce::AudioBuffer<float> fast (got.getArrayOfWritePointers(), channels, n);
             juce::AudioBuffer<float> slow (want.getArrayOfWritePointers(), channels, n);
 
+            const bool fading = reference.fadeRemaining > 0
+                                || (reference.currentDelay >= 0 && juce::jlimit (0, reference.mask, latency) != reference.currentDelay);
+
             fade.pushDry (in, latency);
             fade.substituteDry (fast, true);
             reference.push (in, latency, slow);
 
             for (int ch = 0; ch < channels; ++ch)
-                if (std::memcmp (fast.getReadPointer (ch), slow.getReadPointer (ch), (size_t) n * sizeof (float)) != 0)
+            {
+                const auto* a = fast.getReadPointer (ch);
+                const auto* b = slow.getReadPointer (ch);
+
+                if (! fading)
                 {
-                    ++mismatches;
-                    break;
+                    if (std::memcmp (a, b, (size_t) n * sizeof (float)) != 0)
+                    {
+                        ++mismatches;
+                        break;
+                    }
                 }
+                else
+                {
+                    // Under /fp:fast (Windows Release), the crossfade expression can differ by
+                    // 1 ULP between the separate translation unit and the inlined reference.
+                    bool differs = false;
+                    for (int i = 0; i < n; ++i)
+                        if (std::abs (a[i] - b[i]) > 1.0e-6f)
+                        {
+                            differs = true;
+                            break;
+                        }
+
+                    if (differs)
+                    {
+                        ++mismatches;
+                        break;
+                    }
+                }
+            }
         }
 
         return mismatches;
