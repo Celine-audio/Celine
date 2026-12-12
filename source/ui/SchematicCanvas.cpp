@@ -373,7 +373,7 @@ namespace Celine
         const float scaleX = area.getWidth() / static_cast<float>(juce::jmax(1, bounds.getWidth()));
         const float scaleY = area.getHeight() / static_cast<float>(juce::jmax(1, bounds.getHeight()));
 
-        painter.gridSize = juce::jlimit(minGridSize, maxGridSize, juce::jmin(scaleX, scaleY));
+        painter.gridSize = juce::jlimit(minGrid(), maxGrid(), juce::jmin(scaleX, scaleY));
         painter.origin = {area.getCentreX() - (static_cast<float>(bounds.getCentreX()) * painter.gridSize),
                           area.getCentreY() - (static_cast<float>(bounds.getCentreY()) * painter.gridSize)};
 
@@ -1523,14 +1523,28 @@ namespace Celine
         return area;
     }
 
+    float SchematicCanvas::minGrid() const noexcept { return minGridSize / uiScale; }
+    float SchematicCanvas::maxGrid() const noexcept { return maxGridSize / uiScale; }
+
+    void SchematicCanvas::setUiScale(float scale)
+    {
+        if (scale <= 0.0f || juce::approximatelyEqual(scale, uiScale))
+            return;
+
+        // The same drawn size at the new scale.
+        painter.gridSize *= uiScale / scale;
+        uiScale = scale;
+        repaint();
+    }
+
     float SchematicCanvas::getZoomProportion() const noexcept
     {
-        return std::log(painter.gridSize / minGridSize) / std::log(maxGridSize / minGridSize);
+        return std::log(painter.gridSize / minGrid()) / std::log(maxGrid() / minGrid());
     }
 
     void SchematicCanvas::setZoomProportion(float proportion)
     {
-        zoomBy(minGridSize * std::pow(maxGridSize / minGridSize, juce::jlimit(0.0f, 1.0f, proportion)) / painter.gridSize);
+        zoomBy(minGrid() * std::pow(maxGrid() / minGrid(), juce::jlimit(0.0f, 1.0f, proportion)) / painter.gridSize);
     }
 
     void SchematicCanvas::zoomBy(float factor)
@@ -1546,7 +1560,7 @@ namespace Celine
         // About the unrounded point, so the sheet does not drift under it.
         const auto gridAtPivot = painter.toGridExact(pivot);
 
-        painter.gridSize = juce::jlimit(minGridSize, maxGridSize, painter.gridSize * factor);
+        painter.gridSize = juce::jlimit(minGrid(), maxGrid(), painter.gridSize * factor);
         painter.origin = pivot - juce::Point<float>(gridAtPivot.x * painter.gridSize, gridAtPivot.y * painter.gridSize);
         repaint();
 

@@ -176,6 +176,11 @@ namespace Celine
         void setZoomProportion(float proportion);
         void zoomBy(float factor);
 
+        /** The scale the window draws everything at (Theme::uiScale). The sheet divides its
+            zoom by it, so a circuit is drawn the same size whatever the window's controls are
+            scaled to: only the interface grows, never the drawing. */
+        void setUiScale(float scale);
+
         /** The zoom changed, by the wheel, a pinch, a fit, or either of the above. */
         std::function<void()> onZoomChanged;
 
@@ -211,6 +216,12 @@ namespace Celine
         static constexpr int leftRulerThickness = 29;
 
        private:
+        float uiScale = 1.0f;
+
+        /** The zoom's limits, in the canvas's own pixels per grid square. */
+        float minGrid() const noexcept;
+        float maxGrid() const noexcept;
+
         /** See setFramingInsets. */
         juce::BorderSize<int> framingInsets;
 
