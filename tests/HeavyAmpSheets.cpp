@@ -439,6 +439,16 @@ namespace
             return played;
         }
 
+        // The embedded sheets were captured from a working session and may carry a
+        // machine-local cabinet IR path; disable the cabinet so the level check measures
+        // the amp alone identically on every machine.
+        for (auto& element : plugin.getSchematic().getElements())
+            if (element.type == SchematicModel::ElementType::Output)
+            {
+                element.cabEnabled = false;
+                element.cabFile.clear();
+            }
+
         const auto result = plugin.rebuild();
         played.built = result.isValid();
         played.error = result.error;
