@@ -1,6 +1,8 @@
 // Céline's own colour accessors, included inside namespace Celine::Theme by
 // CelineUI/Theme.h. Roles are declared in PluginThemeRoles.h. A fragment: no include
-// guard, no includes.
+// guard; its one include is LEAN's greys, accessors in the same namespace.
+
+#include <CelineUI/Lean/LeanTheme.h>
 
         // ======================================================================
         // The drawing.
@@ -44,16 +46,17 @@
         //======================================================================
 
         // ======================================================================
-        // The light panels.
+        // The panels. Light under VITALO, LEAN's greys now: kept as names because they
+        // say what each is for.
 
-        /** The near-white ground: the control strip, and the panel beside the sheet. */
-        inline juce::Colour panel() { return colour (Role::panel); }
+        /** The ground of a floating panel: the palette, inspector, console, strip. */
+        inline juce::Colour panel() { return phTile(); }
 
-        /** Text on the light panel. */
-        inline juce::Colour textOnPanel() { return colour (Role::textOnPanel); }
+        /** Text on a panel. */
+        inline juce::Colour textOnPanel() { return phInk(); }
 
-        /** A row on the light panel: a palette entry, a listed part. */
-        inline juce::Colour pill() { return colour (Role::pill); }
+        /** A row on a panel: a palette entry, a listed part. */
+        inline juce::Colour pill() { return phControl(); }
 
         /** Diagnostic severity: notice (below warning and error). */
         inline juce::Colour notice() { return colour (Role::notice); }
@@ -131,7 +134,7 @@
         inline constexpr float paletteFontHeight = 11.5f;
 
         /** Width of one of the palette's two columns: symbol, longest name, padding. */
-        inline constexpr int paletteColumnWidth = 118;
+        inline constexpr int paletteColumnWidth = 126;
 
         /** Font size of the bottom band's captions and knob values. */
         inline constexpr float bandCaptionFontHeight = 12.6f;
@@ -141,11 +144,11 @@
             panel. */
         inline constexpr int floatingMargin = 16;
 
-        /** Corner radii of the floating panels and palette entries. */
-        inline constexpr float paletteCornerRadius = 9.0f;
-        inline constexpr float paletteEntryCornerRadius = 4.0f;
-        inline constexpr float inspectorCornerRadius = 14.0f;
-        inline constexpr float consoleCornerRadius = 13.0f;
+        /** Corner radii of the floating panels and palette entries: none, as LEAN draws. */
+        inline constexpr float paletteCornerRadius = 0.0f;
+        inline constexpr float paletteEntryCornerRadius = 0.0f;
+        inline constexpr float inspectorCornerRadius = 0.0f;
+        inline constexpr float consoleCornerRadius = 0.0f;
 
-        /** Corner radius of the bottom band's three bars. */
-        inline constexpr float bandCornerRadius = 13.0f;
+        /** Corner radius of the bottom band's three bars: none, as LEAN draws. */
+        inline constexpr float bandCornerRadius = 0.0f;

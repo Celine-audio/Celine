@@ -304,13 +304,13 @@ TEST_CASE ("Editor size rides with the session, not with a preset", "[plugin]")
 }
 
 
-TEST_CASE ("The window is never smaller than 1024 x 752", "[plugin]")
+TEST_CASE ("The window is never smaller than 1024 x 768", "[plugin]")
 {
     runWithinPluginEditor ([] (PluginProcessor& plugin) {
         auto* limits = plugin.getActiveEditor()->getConstrainer();
         REQUIRE (limits != nullptr);
         CHECK (limits->getMinimumWidth() == 1024);
-        CHECK (limits->getMinimumHeight() == 752);
+        CHECK (limits->getMinimumHeight() == 768);
     });
 
     // A size below the current minimum opens at the minimum.
@@ -320,7 +320,7 @@ TEST_CASE ("The window is never smaller than 1024 x 752", "[plugin]")
 
     std::unique_ptr<juce::AudioProcessorEditor> editor (plugin.createEditor());
     CHECK (editor->getWidth() == 1024);
-    CHECK (editor->getHeight() == 752);
+    CHECK (editor->getHeight() == 768);
 }
 
 TEST_CASE ("The smallest window shows the whole palette", "[plugin][ui]")
@@ -354,13 +354,15 @@ TEST_CASE ("Resizing the editor gives every extra pixel to the canvas", "[plugin
         auto* editor = plugin.getActiveEditor();
         REQUIRE (editor->isResizable());
 
-        // The sheet runs edge to edge below the toolbar; the band floats over it.
+        // The sheet fills LEAN's page below the toolbar, inset 10 px from the window; the
+        // band floats over it.
         auto canvasBounds = [] (int width, int height)
         {
             // Read from the theme, so the test follows the design.
             constexpr int toolbar = Celine::Theme::toolbarHeight;
+            constexpr int pageInset = 10;
 
-            return juce::Rectangle<int> { 0, toolbar, width, height - toolbar };
+            return juce::Rectangle<int> { 0, toolbar, width, height - toolbar }.reduced (pageInset);
         };
 
         auto hasChildAt = [editor] (juce::Rectangle<int> bounds)

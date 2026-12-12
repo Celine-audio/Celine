@@ -2,7 +2,8 @@
 
 #include <CelineUI/EmbeddedAssets.h>
 #include <CelineUI/Fonts.h>
-#include <CelineUI/Vitalo/IconButton.h>
+#include "IconButton.h"
+#include <CelineUI/Lean/Controls.h>
 #include <CelineUI/Theme.h>
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -10,8 +11,9 @@
 namespace Celine
 {
     //==========================================================================
-    /** The toolbar's preset field: a caption, the loaded preset's name and a chevron.
-        A dot shows when the sheet differs from the loaded file. */
+    /** The toolbar's preset field, a LEAN field on one line: PRESET or FACTORY in the accent,
+        in the mono a LEAN prefix is set in, then the loaded preset's name. A dot shows when the
+        sheet differs from the loaded file. */
     class PresetButton : public juce::Button
     {
        public:
@@ -58,13 +60,12 @@ namespace Celine
 
         void paintButton (juce::Graphics& g, bool highlighted, bool down) override
         {
-            const auto bounds = getLocalBounds().toFloat().reduced (Theme::borderWidth * 0.5f);
+            const auto bounds = getLocalBounds().toFloat();
             const bool loaded = presetName.isNotEmpty();
 
-            g.setColour (down || highlighted ? Theme::surfaceBright() : Theme::button());
-            g.fillRoundedRectangle (bounds, Theme::cornerRadius);
+            Lean::drawField (g, bounds, highlighted || down, false);
 
-            auto content = bounds.reduced (6.0f, 3.0f);
+            auto content = bounds.reduced (10.0f, 0.0f);
             content.removeFromRight ((float) trailingSpace);
 
             if (loaded && modified)
@@ -74,17 +75,18 @@ namespace Celine
                 g.fillEllipse (juce::Rectangle<float> (6.0f, 6.0f).withCentre (dot.getCentre()));
             }
 
-            // Caption above the name, left aligned.
-            const auto caption = content.removeFromTop (content.getHeight() * 0.5f);
+            const juce::String prefix = isFactory && loaded ? "FACTORY" : "PRESET";
+            const auto prefixFont = Lean::mono (8.0f);
+            const auto prefixWidth = juce::GlyphArrangement::getStringWidth (prefixFont, prefix) + 10.0f;
 
-            g.setFont (Fonts::light (11.0f));
-            g.setColour (isFactory && loaded ? Theme::accent() : Theme::comment());
-            g.drawText (isFactory && loaded ? "FACTORY" : "PRESET", caption,
-                        juce::Justification::bottomLeft, false);
+            Lean::text (g, prefix, content.removeFromLeft (prefixWidth), prefixFont,
+                        Theme::accent());
 
-            g.setColour (loaded ? Theme::textDim() : Theme::comment());
-            g.drawText (loaded ? presetName.toUpperCase() : "NONE", content,
-                        juce::Justification::topLeft, true);
+            // Cut with an ellipsis rather than squeezed.
+            g.setFont (Lean::medium (10.0f));
+            g.setColour (loaded ? Theme::phInk() : Theme::phLabel());
+            g.drawText (loaded ? Lean::upper (presetName) : juce::String ("NONE"), content,
+                        juce::Justification::centredLeft, true);
         }
 
        private:
@@ -101,11 +103,11 @@ namespace Celine
     //==========================================================================
     /** The bypass button: drawn like the other buttons while running, red when bypassed.
         getToggleState() is true when bypassed. */
-    class PowerButton : public Celine::Vitalo::IconButton
+    class PowerButton : public Celine::IconButton
     {
        public:
         PowerButton (const juce::String& name, std::unique_ptr<juce::Drawable> drawable)
-            : Celine::Vitalo::IconButton (name, std::move (drawable))
+            : Celine::IconButton (name, std::move (drawable))
         {
             // Lets the parameter attachment see clicks.
             setClickingTogglesState (true);
@@ -115,7 +117,7 @@ namespace Celine
         void buttonStateChanged() override
         {
             setActive (getToggleState());
-            Celine::Vitalo::IconButton::buttonStateChanged();
+            Celine::IconButton::buttonStateChanged();
         }
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PowerButton)

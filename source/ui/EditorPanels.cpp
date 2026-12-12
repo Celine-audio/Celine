@@ -1679,23 +1679,76 @@ namespace Celine
 
         if (twoLines)
         {
-            g.setColour(ink.withAlpha(0.6f));
+            // The accent, as the canvas has it: what the card is showing, under its name.
+            g.setColour(Theme::accent());
             g.setFont(Fonts::light(12.5f));
             g.drawFittedText(headerSubtitle, titleArea.toNearestInt(), juce::Justification::centredLeft, 1, 0.9f);
         }
 
-        // The rule under the heading, edge to edge.
-        g.setColour(ink.withAlpha(0.08f));
+        // The rule under the heading, edge to edge, in the accent.
+        g.setColour(Theme::accent());
         g.fillRect(card.getX(), (float) headerHeight - 1.0f, card.getWidth(), 1.0f);
+    }
+
+    std::pair<juce::String, juce::String> ElementInspector::ShortcutList::split(const juce::String& line)
+    {
+        const int gap = line.indexOf("  ");
+
+        // A key is short; a sentence with a double space in it is not a shortcut.
+        if (gap <= 0 || gap > 12)
+            return {{}, line};
+
+        return {line.substring(0, gap), line.substring(gap)};
+    }
+
+    float ElementInspector::ShortcutList::lineWidth(const juce::String& line) const
+    {
+        const auto [key, rest] = split(line);
+        const auto height = getFont().getHeight();
+
+        return juce::GlyphArrangement::getStringWidth(Fonts::bold(height), key)
+             + juce::GlyphArrangement::getStringWidth(Fonts::light(height), rest);
+    }
+
+    void ElementInspector::ShortcutList::paint(juce::Graphics& g)
+    {
+        const auto height = getFont().getHeight();
+        const auto keyFont = Fonts::bold(height);
+        const auto restFont = Fonts::light(height);
+        const auto inset = getBorderSize();
+        auto row = getLocalBounds().toFloat().withTrimmedLeft((float) inset.getLeft())
+                                            .withTrimmedTop((float) inset.getTop())
+                                            .withHeight(height);
+
+        // The keys in the page's ink, what they do in the grey: the keys are what you read
+        // down the list for.
+        for (const auto& line : juce::StringArray::fromLines(getText()))
+        {
+            const auto [key, rest] = split(line);
+            auto area = row;
+
+            if (key.isNotEmpty())
+            {
+                g.setFont(keyFont);
+                g.setColour(Theme::phInk());
+                const auto keyWidth = juce::GlyphArrangement::getStringWidth(keyFont, key);
+                g.drawText(key, area.removeFromLeft(keyWidth + 1.0f), juce::Justification::centredLeft, false);
+            }
+
+            g.setFont(restFont);
+            g.setColour(Theme::phDim());
+            g.drawText(rest, area, juce::Justification::centredLeft, false);
+
+            row.translate(0.0f, height);
+        }
     }
 
     int ElementInspector::hintWidth() const
     {
-        const auto font = hintLabel.getFont();
         float widest = 0.0f;
 
         for (const auto& line : juce::StringArray::fromLines(hintLabel.getText()))
-            widest = juce::jmax(widest, juce::GlyphArrangement::getStringWidth(font, line));
+            widest = juce::jmax(widest, hintLabel.lineWidth(line));
 
         return juce::roundToInt(std::ceil(widest)) + 2 * labelBorderX;
     }
@@ -2006,7 +2059,7 @@ namespace Celine
         promptIcon = Assets::drawable("terminal-solid-full.svg");
 
         if (promptIcon != nullptr)
-            Assets::tint(*promptIcon, Theme::text());
+            Assets::tint(*promptIcon, Theme::accent());
 
         layOutRows();
         repaint();

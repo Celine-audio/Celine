@@ -1,5 +1,7 @@
 #include "PresetLibraryPanel.h"
 
+#include <CelineUI/Lean/Controls.h>
+
 #include "../PluginProcessor.h"
 #include "../PresetLibrary.h"
 #include "PluginLookAndFeel.h"
@@ -635,18 +637,18 @@ namespace Celine
     //==========================================================================
     void PresetLibraryPanel::paint (juce::Graphics& g)
     {
-        // The search field, filled like the preset field.
-        g.setColour (Theme::button());
-        g.fillRoundedRectangle (fieldArea.toFloat().reduced (Theme::borderWidth * 0.5f), Theme::cornerRadius);
+        // The search field: the preset field it lies over, LEAN's field, its rule in the
+        // accent while it is being typed into.
+        Lean::drawField (g, fieldArea.toFloat(), false, true);
 
-        // The list body and its outline.
+        // The list, a tile with the page's rule round it.
         const auto body = getListArea().toFloat();
 
-        g.setColour (Theme::background());
-        g.fillRoundedRectangle (body, Theme::cornerRadius);
+        g.setColour (Theme::phTile());
+        g.fillRect (body);
 
-        g.setColour (Theme::line().withAlpha (0.15f));
-        g.drawRoundedRectangle (body.reduced (0.5f), Theme::cornerRadius, 1.0f);
+        g.setColour (Theme::phRule());
+        g.drawRect (body.reduced (0.5f), 1.0f);
 
         if (! shown.isEmpty())
             return;

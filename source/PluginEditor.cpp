@@ -10,7 +10,7 @@
 #include "ProductInfo.h"
 
 #include <CelineUI/EmbeddedAssets.h>
-#include <CelineUI/Vitalo/Windows.h>
+#include "ui/Lean.h"
 
 namespace
 {
@@ -120,7 +120,7 @@ PluginEditor::PluginEditor (PluginProcessor& p)
 
 void PluginEditor::buildToolbar()
 {
-    settingsButton = std::make_unique<Celine::Vitalo::IconButton> (
+    settingsButton = std::make_unique<Celine::IconButton> (
         "Settings", Celine::Assets::drawable ("gear-solid-full.svg"));
 
     // Assets are looked up by filename, not the JUCE identifier (which drops hyphens). See
@@ -136,7 +136,8 @@ void PluginEditor::buildToolbar()
         for (const auto& spec : specs)
         {
             auto& slot = actionButtons[static_cast<size_t> (spec.action)];
-            slot = std::make_unique<UndoActionButton> (spec.name, spec.file);
+            slot = std::make_unique<Celine::IconButton> (
+                spec.name, Celine::Assets::drawable (spec.file));
             slot->onClick = spec.click;
             slot->setWantsKeyboardFocus (false);
             undoBar.addAndMakeVisible (*slot);
@@ -144,7 +145,7 @@ void PluginEditor::buildToolbar()
     }
 
     {
-        struct Spec { std::unique_ptr<Celine::Vitalo::IconButton>* slot; const char* name; const char* file; };
+        struct Spec { std::unique_ptr<Celine::IconButton>* slot; const char* name; const char* file; };
 
         const Spec specs[] = {
             { &saveButton,       "Save",       "floppy-disk-solid-full.svg" },
@@ -154,7 +155,7 @@ void PluginEditor::buildToolbar()
 
         for (const auto& spec : specs)
         {
-            *spec.slot = std::make_unique<Celine::Vitalo::IconButton> (
+            *spec.slot = std::make_unique<Celine::IconButton> (
                 spec.name, Celine::Assets::drawable (spec.file));
             (*spec.slot)->setWantsKeyboardFocus (false);
             root.addAndMakeVisible (**spec.slot);
@@ -181,7 +182,7 @@ void PluginEditor::buildToolbar()
     presetsButton.onClick     = [this] { showPresetLibrary(); };
 
     // Made after the field, so it lies over it. Frameless, inside the field's fill.
-    presetFolderButton = std::make_unique<Celine::Vitalo::IconButton> (
+    presetFolderButton = std::make_unique<Celine::IconButton> (
         "Choose the preset folder", Celine::Assets::drawable ("folder-open-solid-full.svg"));
     presetFolderButton->setDrawsFrame (false);
     presetFolderButton->setWantsKeyboardFocus (false);
@@ -207,6 +208,9 @@ void PluginEditor::buildToolbar()
     settingsButton->onClick   = [this] { showSettingsMenu(); };
 
     rebuildButton.setTooltip ("Sends the current schematic to the audio engine");
+
+    // The window's one main action: filled in the accent, its word in bold white.
+    rebuildButton.getProperties().set (primaryButtonProperty, true);
     rebuildButton.onClick     = [this] { rebuildCircuit(); };
 
     // The canvas changes tool on its own (placing returns to Select); the toolbar follows.
@@ -403,10 +407,8 @@ void PluginEditor::buildBottomBand()
     // Tooltips are set with the readouts (see applyLevelReadouts).
     for (auto* slider : { &inputSlider, &outputSlider })
     {
-        slider->setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-
-        // Drawn differently from the circuit's knobs; ignores the wheel.
-        slider->getProperties().set (digitalGainProperty, true);
+        // A LEAN value field (see ControlStrip::showValueBelow); ignores the wheel.
+        slider->setSliderStyle (juce::Slider::LinearBarVertical);
         slider->setScrollWheelEnabled (false);
 
         root.addAndMakeVisible (slider);
@@ -433,11 +435,7 @@ void PluginEditor::buildBottomBand()
     { writeControlPositionToSchematic (ids, position); };
 
     for (auto* label : { &inputLabel, &outputLabel, &channelModeLabel })
-    {
-        label->setFont (Celine::Fonts::light (Celine::Theme::bandCaptionFontHeight));
-        label->setJustificationType (juce::Justification::centred);
         root.addAndMakeVisible (label);
-    }
 
     inputAttachment  = std::make_unique<SliderAttachment> (processorRef.apvts, "input",  inputSlider);
     outputAttachment = std::make_unique<SliderAttachment> (processorRef.apvts, "output", outputSlider);
@@ -506,7 +504,7 @@ void PluginEditor::schematicChangedExternally()
     // Every load route passes through here, so this fires once per document.
     if (processorRef.wasDocumentFromNewerBuild())
     {
-        Celine::Vitalo::showPrompt (
+        Ui::showPrompt (
             this, PresetLibrary::getProductName(), "Made in a newer version",
             juce::String::fromUTF8 ("This schematic was made in a newer version of Céline. Some elements or"
                                     " models might not be available and might not work properly."),
@@ -1318,7 +1316,7 @@ void PluginEditor::offerPresetFolderOnFirstRun()
 
     const juce::Component::SafePointer<PluginEditor> safe (this);
 
-    openPrompt = Celine::Vitalo::showPrompt (
+    openPrompt = Ui::showPrompt (
         this, PresetLibrary::getProductName() + " presets", "Presets",
         "Choose a folder to keep your circuits in, and they will show up in the Presets menu.\n\n"
         "You can change it later from that menu.",
@@ -1637,7 +1635,7 @@ void PluginEditor::showSettingsMenu()
     theme.setAction ([safe]
     {
         if (safe != nullptr)
-            Celine::Vitalo::showThemeWindow (safe.getComponent());
+            Ui::showThemeWindow (safe.getComponent());
     });
     menu.addItem (theme);
 
@@ -1658,39 +1656,27 @@ void PluginEditor::showSettingsMenu()
 
 void PluginEditor::refreshRebuildButtonColour()
 {
+    // The accent, or the edited colour while the sound is behind the drawing.
     rebuildButton.setColour (juce::TextButton::buttonColourId,
-                             pendingRebuild
-                                 ? Celine::Theme::pending()
-                                 : getLookAndFeel().findColour (juce::TextButton::buttonColourId));
+                             pendingRebuild ? Celine::Theme::pending() : Celine::Theme::accent());
+    rebuildButton.setColour (juce::TextButton::textColourOffId, juce::Colours::white);
 }
 
 void PluginEditor::applyColours()
 {
     // Bypass is red; set here so theme changes reach it.
     if (bypassButton != nullptr)
-        bypassButton->setActiveColour (Celine::Theme::danger());
+        bypassButton->setActiveRole (Celine::Theme::Role::danger);
 
     // Re-read from the binary: Assets::tint is destructive, so re-tinting would tint the
-    // previous result.
+    // previous result. The masthead's mark, in the page's ink, as AURA's is.
     logo = Celine::Assets::drawable ("logo.svg");
 
-    // headerText(): every white mark in the chrome shares it.
     if (logo != nullptr)
-        Celine::Assets::tint (*logo, Celine::Theme::headerText());
+        Celine::Assets::tint (*logo, Celine::Theme::phInk());
 
-    wordmark = Celine::Assets::drawable (ProductInfo::wordmarkAsset, Celine::Assets::IfMissing::returnNull);
-
-    if (wordmark != nullptr)
-        Celine::Assets::tint (*wordmark, Celine::Theme::headerText());
-
-    // The one dropdown on a light panel.
-    channelModeBox.setColour (juce::ComboBox::backgroundColourId, Celine::Theme::accent());
-    channelModeBox.setColour (juce::ComboBox::textColourId, Celine::Theme::textOnPanel());
-    channelModeBox.setColour (juce::ComboBox::arrowColourId, Celine::Theme::textOnPanel());
-
-    // The bottom band is on the light panel: use the panel's ink.
-    for (auto* label : { &inputLabel, &outputLabel, &channelModeLabel })
-        label->setColour (juce::Label::textColourId, Celine::Theme::textOnPanel());
+    // CHANNELS' chevron in the accent, as the band's captions' rules are.
+    channelModeBox.setColour (juce::ComboBox::arrowColourId, Celine::Theme::accent());
 
     refreshRebuildButtonColour();
 }
@@ -1835,98 +1821,79 @@ void PluginEditor::changeListenerCallback (juce::ChangeBroadcaster* source)
 void PluginEditor::showAboutDialog()
 {
     // The shared About window; this plugin's content comes from ProductInfo.h.
-    Celine::Vitalo::showAboutWindow (this);
+    Ui::showAboutWindow (this);
 }
 
 // ==============================================================================
 void PluginEditor::paint (juce::Graphics& g)
 {
-    g.fillAll (Celine::Theme::headerBackground());
+    g.fillAll (Celine::Theme::phWindow());
 }
 
 void PluginEditor::paintContent (juce::Graphics& g)
 {
-    // The frame: one colour from the toolbar down the rulers to the inspector.
-    g.fillAll (Celine::Theme::headerBackground());
+    // LEAN's window: the window grey behind everything, the masthead along the top, and
+    // the page a step lighter under it, which the sheet fills.
+    g.fillAll (Celine::Theme::phWindow());
+    paintMasthead (g);
 
-    if (logo != nullptr && ! logoBounds.isEmpty())
-        logo->drawWithin (g, logoBounds.toFloat(), juce::RectanglePlacement::centred, 1.0f);
+    g.setColour (Celine::Theme::phPage());
+    g.fillRect (page);
 
-    // Centred on its ordinary letters, not its box: "designer" has a d's ascender and a g's
-    // descender, and centring the box would sit the word off the toolbar's middle.
-    if (wordmark != nullptr && ! wordmarkBounds.isEmpty())
-        Celine::Assets::drawWordmark (g, *wordmark, wordmarkBounds.toFloat());
+    // The housing undo and redo share, a tile with a rule between the two; dimmed when
+    // neither has anything to do.
+    if (! undoRedoHousing.isEmpty())
+    {
+        const auto housing = undoRedoHousing.toFloat();
+        const bool usable = history.canUndo() || history.canRedo();
+
+        g.setColour (usable ? Celine::Theme::phTile() : Celine::Theme::phTile().withMultipliedAlpha (0.5f));
+        g.fillRect (housing);
+
+        g.setColour (Celine::Theme::phRule());
+        g.fillRect (housing.getCentreX() - 0.5f, housing.getY() + 6.0f, 1.0f, housing.getHeight() - 12.0f);
+    }
 }
 
 void PluginEditor::layOutToolbar (juce::Rectangle<int>& area)
 {
-
-    // --------------------------------------------------------------------------
-    // Toolbar
-    auto toolbar = area.removeFromTop (Celine::Theme::toolbarHeight).reduced (6, 6);
-
-    // Every button 33 px square on a 40 px pitch; groups separated by a wider gap.
     const int size = Celine::Theme::buttonSize;
     const int gap = Celine::Theme::buttonGap;
     const int groupGap = 16;
 
-    auto place = [&toolbar] (juce::Component& c)
+    auto toolbar = area.removeFromTop (Celine::Theme::toolbarHeight);
+
+    auto place = [&toolbar, size, gap] (juce::Component& c)
     {
         c.setBounds (toolbar.removeFromLeft (size).withSizeKeepingCentre (size, size));
         toolbar.removeFromLeft (gap);
     };
 
-    // The toolbar opens with the product's name, as AURA's and GALLERY's do: 12 px in
-    // from the window's edge, its ordinary letters 14 px tall (Assets::xHeightFraction
-    // sizes the box so a word with ascenders and descenders gets letters the same size as
-    // one without). Undo and redo are on the card above the palette. Rotating, flipping, copying and
-    // deleting are a right click on the part; the tools are keys (S, W, X).
-    wordmarkBounds = {};
-    if (wordmark != nullptr)
-    {
-        toolbar.removeFromLeft (juce::jmax (0, 12 - toolbar.getX()));
-
-        const auto ink = wordmark->getDrawableBounds();
-        const float aspect = ink.getHeight() > 0.0f ? ink.getWidth() / ink.getHeight() : 1.0f;
-        const int height = juce::roundToInt (14.0f / Celine::Assets::xHeightFraction (*wordmark));
-        const int width = juce::roundToInt ((float) height * aspect);
-
-        wordmarkBounds = toolbar.removeFromLeft (width).withSizeKeepingCentre (width, height);
-        toolbar.removeFromLeft (groupGap);
-    }
+    // --------------------------------------------------------------------------
+    // The right-hand end, AURA's places and sizes: settings and bypass as two 33 px
+    // squares from the edge, and the main action, Rebuild, in words before them.
+    settingsButton->setBounds (getWidth() - 12 - size, 6, size, size);
+    bypassButton->setBounds (settingsButton->getX() - 4 - size, 6, size, size);
+    rebuildButton.setBounds (bypassButton->getX() - groupGap - Celine::Theme::rebuildWidth, 9,
+                             Celine::Theme::rebuildWidth, 27);
+    toolbar.setRight (rebuildButton.getX());
 
     // --------------------------------------------------------------------------
-    // The right-hand cluster, laid out from the far corner inwards.
-    if (logo != nullptr)
-    {
-        // A wider margin beside the wordmark.
-        toolbar.removeFromRight (10);
+    // The masthead's mark and name are painted (Ui::drawMasthead); undo and redo stand
+    // a group's gap after the name, abutting in one housing.
+    toolbar.removeFromLeft (juce::jmin (toolbar.getWidth(), mastheadWidth() + groupGap));
 
-        const auto ink = logo->getDrawableBounds();
-        const float aspect = ink.getHeight() > 0.0f ? ink.getWidth() / ink.getHeight() : 3.0f;
-        const int logoHeight = 28;
-        const int logoWidth = juce::roundToInt (logoHeight * aspect);
-        logoBounds = toolbar.removeFromRight (logoWidth).withSizeKeepingCentre (logoWidth, logoHeight);
-        toolbar.removeFromRight (16);
-    }
-
-    settingsButton->setBounds (toolbar.removeFromRight (size).withSizeKeepingCentre (size, size));
-    toolbar.removeFromRight (gap);
-    rebuildButton.setBounds (toolbar.removeFromRight (Celine::Theme::rebuildWidth)
-                                 .withSizeKeepingCentre (Celine::Theme::rebuildWidth, size));
-    toolbar.removeFromRight (gap);
-    bypassButton->setBounds (toolbar.removeFromRight (size).withSizeKeepingCentre (size, size));
+    undoRedoHousing = toolbar.removeFromLeft (size * 2).withSizeKeepingCentre (size * 2, size);
+    actionButton (Action::Undo).setBounds (undoRedoHousing.withWidth (size));
+    actionButton (Action::Redo).setBounds (undoRedoHousing.withTrimmedLeft (size));
 
     // --------------------------------------------------------------------------
     // Save, Load, the preset field and Import, centred on the window rather than on the
     // room between the end groups, which are not the same width; kept clear of both where
     // the window is too narrow for that.
     {
-        // Only what is left between the end groups, never more. Change the gap below if this
-        // looks wrong: it comes off before the field is sized.
         const int sideMargin = groupGap - gap;
 
-        // Save and Load before the field, Import after.
         constexpr int buttonsInGroup = 3;
         const int available = toolbar.getWidth() - buttonsInGroup * (size + gap) - 2 * sideMargin;
         const int fieldWidth = juce::jlimit (0, Celine::Theme::presetWidth, available);
@@ -1957,13 +1924,54 @@ void PluginEditor::layOutToolbar (juce::Rectangle<int>& area)
             presetLibrary.setFieldTrailingSpace (icon + 2 * inset);
         }
 
-        // Only the gap: removeFromLeft above already took the field's room.
         toolbar.removeFromLeft (gap);
         place (*importButton);
     }
+}
 
-    // --------------------------------------------------------------------------
-    // Control strip along the bottom
+namespace
+{
+    /** What the masthead calls the plugin after the house mark. The mark already says
+        CÉLINE, and the product name is Celine, so LEAN's masthead would read "CÉLINE |
+        CELINE"; this one reads "CÉLINE | DESIGNER", as the old wordmark did. */
+    const juce::String mastheadName { "DESIGNER" };
+
+    juce::Font mastheadFont() { return Ui::spaced (Ui::heavy (15.0f), 3.0f); }
+}
+
+void PluginEditor::paintMasthead (juce::Graphics& g)
+{
+    // Ui::drawMasthead, line for line, with the name above rather than JucePlugin_Name:
+    // a rule under the band, the mark, a hairline, the name in heavy spaced capitals.
+    const auto width = (float) getWidth();
+    const auto height = (float) Celine::Theme::toolbarHeight;
+
+    g.setColour (Celine::Theme::phControl());
+    g.fillRect (0.0f, height - 1.0f, width, 1.0f);
+
+    auto x = 12.0f;
+
+    if (logo != nullptr)
+    {
+        logo->drawWithin (g, juce::Rectangle<float> (x, 0.0f, 78.0f, height).withSizeKeepingCentre (78.0f, 17.0f),
+                          juce::RectanglePlacement::centred, 1.0f);
+        x += 78.0f + 14.0f;
+    }
+
+    // The hairline between the mark and the name, in the accent.
+    g.setColour (Celine::Theme::accent());
+    g.fillRect (x, height * 0.5f - 9.0f, 1.0f, 18.0f);
+    x += 15.0f;
+
+    Ui::text (g, mastheadName, { x, 0.0f, width - x - 12.0f, height }, mastheadFont(), Celine::Theme::phInk());
+}
+
+int PluginEditor::mastheadWidth()
+{
+    // paintMasthead's own measure: 12 in, the 78 px mark and 14 after it, the hairline and
+    // 15 after that, then the name.
+    return 12 + 78 + 14 + 15
+         + juce::roundToInt (juce::GlyphArrangement::getStringWidth (mastheadFont(), mastheadName));
 }
 
 void PluginEditor::layOutPanels (juce::Rectangle<int> area)
@@ -1971,7 +1979,10 @@ void PluginEditor::layOutPanels (juce::Rectangle<int> area)
     using Strip = Celine::ControlStrip;
     constexpr int margin = Celine::Theme::floatingMargin;
 
-    // The sheet takes everything below the toolbar; the band floats over its bottom edge.
+    // LEAN's page: 10 px in from the window's edges under the toolbar. The sheet fills
+    // it; the band floats over its bottom edge.
+    page = area.reduced (pageInset);
+    area = page;
     canvas.setBounds (area);
 
     bandRow = area.withTrimmedLeft (Celine::SchematicCanvas::leftRulerThickness)
@@ -1994,42 +2005,44 @@ void PluginEditor::layOutBand()
     if (area.isEmpty() || row.isEmpty())
         return;
 
-    // Caption over control, as ControlStrip::layOutCell does, so all knobs share a
-    // baseline.
-    auto placeKnob = [] (juce::Rectangle<int> cell, juce::Slider& knob, juce::Label& label)
+    // INPUT, and OUTPUT over CHANNELS, each in a box just big enough for it: a heading
+    // over a field, padded all round, the field as wide as a knob's cell. Both are centred
+    // on the knob strip's middle line, so the three read as one row; INPUT's box lines up
+    // with the palette's left edge and OUTPUT's with the inspector's right, where they
+    // stand whether those are showing or not, so the band never moves. The stacked box is
+    // taller than the strip and stands proud of it, top and bottom alike.
+    constexpr int fieldWidth = Strip::cellWidth - Strip::cellGap;
+    constexpr int pad = Strip::padding;
+    constexpr int stack = Strip::labelBand + Strip::fieldHeight;
+    constexpr int boxWidth = fieldWidth + 2 * pad;
+    const int middle = row.getCentreY();
+
+    const auto boxAt = [middle] (int x, int stacks)
     {
-        knob.setBounds (Strip::layOutCell (cell, &label, Strip::knobSize + Strip::valueHeight)
-                            .withSizeKeepingCentre (Strip::cellWidth - 4, Strip::knobSize + Strip::valueHeight));
+        const int height = stacks * stack + (stacks + 1) * pad;
+        return juce::Rectangle<int> (x, middle - height / 2, boxWidth, height);
     };
 
-    // INPUT on a bar at the left, ending where the folded palette ends; OUTPUT and the
-    // channel picker on a bar at the right, starting under the inspector. Never narrower
-    // than their contents, which sit against the inner edge at the strip's padding;
-    // spare width goes to the window edge.
-    const int inputContent = Strip::cellWidth + 2 * Strip::padding;
-    // The folded palette's edge (not its tab), folded or not, so opening the palette
-    // doesn't move the band.
-    const int paletteEdge = paletteHome.getX() + Celine::ElementPalette::getFoldedBodyWidth();
-    const int inputRight = juce::jmax (row.getX() + inputContent, paletteEdge);
-    const auto inputArea = row.removeFromLeft (juce::jmin (row.getWidth(), inputRight - row.getX()));
-    inputBar.setBounds (inputArea.withLeft (area.getX()));
-    placeKnob (inputArea.withTrimmedLeft (inputArea.getWidth() - inputContent).reduced (Strip::padding, 4),
-               inputSlider, inputLabel);
+    // A heading over a field, as ControlStrip::layOutCell does; takes the pair off the top.
+    const auto placeField = [] (juce::Rectangle<int>& content, juce::Component& field, juce::Label& label)
+    {
+        field.setBounds (Strip::layOutCell (content.removeFromTop (stack), &label, Strip::fieldHeight));
+        content.removeFromTop (pad);
+    };
 
-    constexpr int channelsWidth = Strip::comboWidth + 12;
-    const int outputContent = Strip::cellWidth + channelsWidth + 2 * Strip::padding;
-    // The inspector's left edge, whether or not it is showing, so the bar never moves.
-    const int outputLeft = juce::jmin (row.getRight() - outputContent, inspectorHome.getX());
-    const auto outputArea = row.removeFromRight (juce::jlimit (0, row.getWidth(), row.getRight() - outputLeft));
-    outputBar.setBounds (outputArea.withRight (area.getRight()));
-    auto fixed = outputArea.withWidth (outputContent).reduced (Strip::padding, 4);
+    const auto inputBox = boxAt (paletteHome.getX(), 1);
+    inputBar.setBounds (inputBox);
+    auto inputContent = inputBox.reduced (pad);
+    placeField (inputContent, inputSlider, inputLabel);
 
-    channelModeBox.setBounds (
-        Strip::layOutCell (fixed.removeFromRight (channelsWidth), &channelModeLabel,
-                           Strip::comboHeight)
-            .withSizeKeepingCentre (Strip::comboWidth, Strip::comboHeight));
+    const auto outputBox = boxAt (inspectorHome.getRight() - boxWidth, 2);
+    outputBar.setBounds (outputBox);
+    auto outputContent = outputBox.reduced (pad);
+    placeField (outputContent, outputSlider, outputLabel);
+    placeField (outputContent, channelModeBox, channelModeLabel);
 
-    placeKnob (fixed, outputSlider, outputLabel);
+    row.setLeft (inputBox.getRight());
+    row.setRight (outputBox.getX());
 
     // The circuit's controls: a bar as wide as they are, centred on the window if there
     // is room, else between the ends; it scrolls when full. None if there are no
