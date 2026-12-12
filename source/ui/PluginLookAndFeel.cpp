@@ -54,6 +54,27 @@ void PluginLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int wi
                                          float sliderPos, float minSliderPos, float maxSliderPos,
                                          juce::Slider::SliderStyle style, juce::Slider& slider)
 {
+    if (slider.getProperties().contains(faderProperty))
+    {
+        // Play's fader: a 4 px track, the accent at a little under half from the bottom up to
+        // the thumb, and the thumb a pill in the accent.
+        const auto bounds = juce::Rectangle<float>((float) x, (float) y, (float) width, (float) height);
+        const bool hovered = slider.isEnabled() && slider.isMouseOverOrDragging();
+        const float cx = bounds.getCentreX();
+        const auto track = juce::Rectangle<float>(cx - 2.0f, bounds.getY(), 4.0f, bounds.getHeight());
+
+        g.setColour(Theme::phControl());
+        g.fillRect(track);
+
+        g.setColour(Theme::accent().withAlpha(0.45f));
+        g.fillRect(track.withTop(sliderPos));
+
+        g.setColour(Theme::underPointer(Theme::accent(), hovered, slider.isMouseButtonDown()));
+        g.fillRoundedRectangle(juce::Rectangle<float>(cx - 8.0f, sliderPos - 7.0f, 16.0f, 14.0f), 7.0f);
+        juce::ignoreUnused(minSliderPos, maxSliderPos, style);
+        return;
+    }
+
     if (! slider.isBar())
     {
         Celine::Lean::LeanLookAndFeel::drawLinearSlider(g, x, y, width, height, sliderPos,
@@ -138,7 +159,9 @@ juce::Label* PluginLookAndFeel::createSliderTextBox(juce::Slider& slider)
         // Over the field, so nothing behind the words: the field and its fill show through.
         label->setColour(juce::Label::backgroundColourId, juce::Colours::transparentBlack);
         label->setColour(juce::Label::outlineColourId, juce::Colours::transparentBlack);
-        label->setColour(juce::Label::textColourId, Theme::phInk());
+        // A knob's value is in the accent, under its white name; a field's is white.
+        const bool isKnob = slider.isRotary();
+        label->setColour(juce::Label::textColourId, isKnob ? Theme::accent() : Theme::phInk());
         label->setColour(juce::Label::textWhenEditingColourId, Theme::phInk());
         label->setColour(juce::Label::backgroundWhenEditingColourId, Theme::phWell());
         label->setColour(juce::Label::outlineWhenEditingColourId, Theme::accent());

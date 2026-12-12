@@ -1,0 +1,103 @@
+#pragma once
+
+#include "../PluginProcessor.h"
+#include "ControlStrip.h"
+
+#include <functional>
+#include <memory>
+#include <vector>
+
+namespace Celine
+{
+    //==========================================================================
+    /** PLAY: the sheet as an amp to play, the way an amp plugin is played. An amp head in the
+        middle wears the circuit's own controls, the knobs the strip has, larger; INPUT and
+        OUTPUT stand beside it as faders, CHANNELS under INPUT; under the head, the cabinet:
+        the impulse response the sheet's Output terminal names, switched on and off, stepped
+        through its folder, and its response drawn.
+
+        Everything here is the plugin's own state, the same parameters and the same Output
+        terminal the DESIGN page edits; nothing is kept twice. */
+    class PlayPage : public juce::Component
+    {
+       public:
+        explicit PlayPage(PluginProcessor&);
+        ~PlayPage() override;
+
+        /** The circuit's controls changed (a rebuild, a preset): rebuild the knobs. */
+        void refreshControls();
+
+        /** Re-reads the cabinet from the sheet and redraws its response. */
+        void refreshCabinet();
+
+        /** Updates the knobs' switches from their parameters; from the editor's timer. */
+        void syncToggles() { strip.syncToggles(); }
+
+        /** Pushes a part's position to its knob, as the band's strip does. */
+        void pushPositionFor(int elementId) { strip.pushPositionFor(elementId); }
+
+        /** The name on the head's plate, and what it is. */
+        void setSheetName(const juce::String& name, const juce::String& kind);
+
+        /** A knob moved: the parts it works, and where to. */
+        std::function<void(const std::vector<int>& elementIds, float position)> onControlMoved;
+
+        /** The Output terminal's cabinet changed here (switched, or another file). */
+        std::function<void()> onCabinetChanged;
+
+        void paint(juce::Graphics&) override;
+        void resized() override;
+
+       private:
+        /** STANDBY: a field reading PLAY, lit, while the amp plays, STANDBY while bypassed. */
+        struct StandbySwitch : juce::Button
+        {
+            StandbySwitch() : juce::Button("Standby") { setClickingTogglesState(true); }
+            void paintButton(juce::Graphics&, bool highlighted, bool down) override;
+        };
+
+        /** The cabinet's response: the impulse response's magnitude on a log axis. */
+        struct ResponsePlot : juce::Component
+        {
+            std::vector<float> levels; // dB, one per point of `frequencies`
+            std::vector<float> frequencies;
+            void paint(juce::Graphics&) override;
+        };
+
+        SchematicModel::Element* outputTerminal() const;
+        void stepCabinet(int direction);
+        void chooseCabinet();
+        juce::File cabinetFile() const;
+
+        PluginProcessor& processorRef;
+
+        ControlStrip strip;
+
+        juce::Slider inputFader, outputFader;
+        juce::ComboBox channelsBox;
+        HeadingLabel inputHeading { {}, "INPUT" }, outputHeading { {}, "OUTPUT" }, channelsHeading { {}, "CHANNELS" },
+            standbyHeading { {}, "STANDBY" }, powerHeading { {}, "POWER" }, irHeading { {}, "IMPULSE RESPONSE" },
+            responseHeading { {}, "RESPONSE" };
+
+        StandbySwitch standby;
+        juce::ToggleButton cabinetOn;
+        juce::TextButton previousIr { juce::String::fromUTF8("\xe2\x80\xb9") }, nextIr { juce::String::fromUTF8("\xe2\x80\xba") },
+            irName, loadIr { "LOAD" };
+        ResponsePlot response;
+
+        using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
+        std::unique_ptr<SliderAttachment> inputAttachment, outputAttachment;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> channelsAttachment;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> standbyAttachment;
+
+        std::unique_ptr<juce::FileChooser> chooser;
+
+        juce::String sheetName, sheetKind;
+
+        // Layout, worked out in resized() and drawn in paint().
+        juce::Rectangle<int> inputColumn, channelsColumn, outputColumn, head, grille, plate, panel, jack, foot,
+            cabinet, lamp;
+
+        JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PlayPage)
+    };
+} // namespace Celine

@@ -29,6 +29,10 @@ inline constexpr const char* inspectorFieldProperty = "celineInspectorField";
     word set in bold. */
 inline constexpr const char* primaryButtonProperty = "celinePrimaryButton";
 
+/** Marks a vertical fader (Play's INPUT and OUTPUT): a thin track, filled in the accent
+    from the bottom up to a pill-shaped thumb. */
+inline constexpr const char* faderProperty = "celineFader";
+
 class PluginLookAndFeel : public Celine::Lean::LeanLookAndFeel
 {
 public:

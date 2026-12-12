@@ -12,13 +12,22 @@ namespace Celine
         // the page's ink rather than the label grey, over a rule in the accent rather than
         // the page's rule, so the band's captions carry the house purple.
         const auto area = getLocalBounds().toFloat();
-        Ui::textOnCaps(g, getText(), area.withTrimmedBottom(1.0f), Ui::spaced(Ui::medium(8.0f), 1.2f), Theme::phInk());
+        Ui::textOnCaps(g, getText(), area.withTrimmedBottom(1.0f), Ui::spaced(Ui::medium(8.0f), 1.2f), Theme::phInk(),
+                       wordsJustification);
 
         g.setColour(Theme::accent().withAlpha(0.55f));
         g.fillRect(juce::Rectangle<float>(area.getX(), area.getBottom() - 1.0f, area.getWidth(), 1.0f));
     }
 
-    ControlStrip::ControlStrip(PluginProcessor& processor) : processorRef(processor)
+    void KnobCaption::paint(juce::Graphics& g)
+    {
+        // White small capitals, centred over the knob, no rule: the design's caption. A name
+        // too long for the cell is cut, never squeezed.
+        Ui::textOnCaps(g, getText(), getLocalBounds().toFloat(), Ui::spaced(Ui::medium(7.4f), 1.2f), Theme::phInk(),
+                       juce::Justification::centred);
+    }
+
+    ControlStrip::ControlStrip(PluginProcessor& processor, Style s) : processorRef(processor), style(s)
     {
         // Horizontal scrolling only; never take keyboard focus from the sheet.
         viewport.setViewedComponent(&content, false);
@@ -52,9 +61,18 @@ namespace Celine
             widget.parameter = processorRef.apvts.getParameter(parameterId);
             widget.elementIds = control.elementIds;
 
-            // Captions are upper case.
-            widget.label = std::make_unique<HeadingLabel>(juce::String{},
-                                                         control.name.toUpperCase());
+            // Captions are upper case: a name over the knob in the band, a heading over a
+            // rule on the amp head.
+            if (style == Style::band)
+            {
+                widget.label = std::make_unique<KnobCaption>(juce::String{}, control.name.toUpperCase());
+            }
+            else
+            {
+                auto heading = std::make_unique<HeadingLabel>(juce::String{}, control.name.toUpperCase());
+                heading->wordsJustification = juce::Justification::centred;
+                widget.label = std::move(heading);
+            }
             content.addAndMakeVisible(widget.label.get());
 
             if (control.kind == SchematicModel::LiveControl::Kind::Switch && control.positions == 3)
@@ -283,9 +301,12 @@ namespace Celine
 
     void ControlStrip::paint(juce::Graphics& g)
     {
-        // The strip's ground, square, as every LEAN panel is.
-        g.setColour(Theme::panel());
-        g.fillRect(getLocalBounds());
+        // The band's ground, square, as every LEAN panel is. The amp head's panel is its own.
+        if (style == Style::band)
+        {
+            g.setColour(Theme::panel());
+            g.fillRect(getLocalBounds());
+        }
     }
 
     void ControlStrip::lookAndFeelChanged()
@@ -309,12 +330,14 @@ namespace Celine
 
     void ControlStrip::resized()
     {
-        viewport.setBounds(getLocalBounds().reduced(padding));
+        const auto& m = metrics();
+        viewport.setBounds(getLocalBounds().reduced(m.padding));
 
-        // Fixed-width cells, each a heading over a field the cell's width less the gap;
-        // the content shrinks by the scrollbar's height when it scrolls.
+        // Fixed-width cells, each a name over a knob and its value, or over a field, the
+        // cell's width less the gap; the content shrinks by the scrollbar's height when it
+        // scrolls.
         const int count = static_cast<int>(widgets.size());
-        const int contentWidth = count * cellWidth - cellGap;
+        const int contentWidth = count * m.cell - m.gap;
         const bool scrolling = contentWidth > viewport.getWidth();
 
         content.setSize(juce::jmax(viewport.getWidth(), contentWidth),
@@ -324,16 +347,21 @@ namespace Celine
 
         for (auto& widget : widgets)
         {
-            auto cell = row.removeFromLeft(cellWidth).withTrimmedRight(cellGap);
+            auto cell = row.removeFromLeft(m.cell).withTrimmedRight(m.gap);
 
-            // Every cell is a knob's height, so all the captions share a line; a switch's
-            // field sits level with the knob's cap.
-            const auto area = layOutCell(cell, widget.label.get(), knobSize + valueHeight);
+            // Every cell is a knob's height, so all the names share a line; a switch's field
+            // sits level with the knob's cap.
+            widget.label->setBounds(cell.removeFromTop(m.caption));
+            cell.removeFromTop(m.captionGap);
+            const auto area = cell.withHeight(juce::jmin(cell.getHeight(), m.knob + m.value));
 
             if (widget.slider != nullptr)
+            {
+                widget.slider->setTextBoxStyle(juce::Slider::TextBoxBelow, false, area.getWidth(), m.value);
                 widget.slider->setBounds(area);
+            }
 
-            const auto field = area.withTrimmedBottom(valueHeight).withSizeKeepingCentre(area.getWidth(), fieldHeight);
+            const auto field = area.withHeight(m.knob).withSizeKeepingCentre(area.getWidth(), fieldHeight);
 
             for (auto* control : { (juce::Component*) widget.toggle.get(),
                                    (juce::Component*) widget.lever.get() })
