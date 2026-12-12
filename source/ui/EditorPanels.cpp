@@ -26,9 +26,9 @@ namespace Celine
             ElementType::Jfet,          ElementType::Mosfet,
             ElementType::OpAmp,         ElementType::PowerAmp,
             ElementType::Triode,        ElementType::Pentode,
-            ElementType::Transformer,   ElementType::Speaker,
             ElementType::Scope,         ElementType::Probe,
             ElementType::Rectangle,     ElementType::Text,
+            ElementType::Transformer,
         };
 
         /** Types with no entry of their own, reached from another's in the inspector: the

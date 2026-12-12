@@ -73,13 +73,9 @@ namespace SchematicModel
         /** A probe: one pin, read against ground. Stamps nothing; every probe on the sheet
             shares one display, each in its own colour. */
         Probe,
-
-        /** A loudspeaker as a load: its voice coil and the cone's resonance, from the
-            maker's Thiele-Small parameters (see SchematicBuilder's speaker models). */
-        Speaker,
     };
 
-    inline constexpr int numElementTypes = 27;
+    inline constexpr int numElementTypes = 26;
 
     /** Most probes and scopes, together, a sheet shows: the processor captures this many
         traces, and the palette greys both parts once a sheet has them all. Twelve is half
@@ -296,12 +292,6 @@ namespace SchematicModel
 
             // One pin, at the tip; the reference is ground.
             {"Probe", 1, {{0, 2}}, "", "", 0.0, ""},
-
-            // Pin 0 is the + terminal. No value: the model is the whole of what a speaker is.
-            {"Speaker", 2, {{0, -2}, {0, 2}}, "", "", 0.0,
-             "celine:speaker-jensen-p12q-8|P12Q|12 in alnico, 8 ohms, fs 90 Hz|Jensen;"
-             "celine:speaker-jensen-p12r-8|P12R|12 in alnico, 8 ohms, fs 80 Hz|Jensen;"
-             "celine:speaker-jensen-c12n-8|C12N|12 in ceramic, 8 ohms, fs 113 Hz|Jensen"},
         };
 
         return table[static_cast<int>(type)];

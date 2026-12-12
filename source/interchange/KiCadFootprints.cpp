@@ -121,7 +121,6 @@ namespace Interchange
             case ElementType::VacuumDiode:
             case ElementType::Transformer:
             case ElementType::CenterTapTransformer:
-            case ElementType::Speaker:
 
             // Not parts at all.
             case ElementType::Ground:

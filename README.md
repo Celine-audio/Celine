@@ -78,7 +78,7 @@
   </tr>
 </table>
 
-Also included: vacuum rectifier diodes, LM386 power amp, speaker loads, switches (SPST, SPDT, SP3T), centre-tapped transformers, scopes, probes, named nodes, voltage sources, group boxes, and text notes.
+Also included: vacuum rectifier diodes, LM386 power amp, switches (SPST, SPDT, SP3T), centre-tapped transformers, scopes, probes, named nodes, voltage sources, group boxes, and text notes.
 
 Every non-linear part is fitted to its maker's datasheet. Valves follow the equations of
 [Norman Koren](https://www.normankoren.com/Audio/index.html) and

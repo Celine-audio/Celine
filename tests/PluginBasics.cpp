@@ -456,7 +456,7 @@ TEST_CASE ("The palette is two to a row, with every name fitted to its column", 
     }
 
     for (auto pair : { std::pair { "Switch", "BJ Transistor" }, std::pair { "JFE Transistor", "MOSFE Transistor" },
-                       std::pair { "Transformer", "Speaker" }, std::pair { "Probe", "Scope" } })
+                       std::pair { "Probe", "Scope" } })
     {
         INFO (pair.first << " | " << pair.second);
         REQUIRE (parts.entryNamed (pair.first) != nullptr);

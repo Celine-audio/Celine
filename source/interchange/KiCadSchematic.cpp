@@ -869,7 +869,6 @@ namespace Interchange
                     case ElementType::Triode:
                     case ElementType::Pentode:
                     case ElementType::VacuumDiode: return valveName(e);
-                    case ElementType::Speaker: return modelName(e) + " 8 ohm";
                     case ElementType::OpAmp:
                         return modelId(e) == "celine:opamp-ideal" ? juce::String("TL072") : modelName(e).upToFirstOccurrenceOf("/", false, false);
                     case ElementType::Ground:
@@ -1204,10 +1203,6 @@ namespace Interchange
                             newPackage(transformerSymbol(e), "T", e).units.push_back(drawnUnit(i, 1, numbers));
                             break;
                         }
-
-                        case ElementType::Speaker:
-                            newPackage(use("Device:Speaker").id, "LS", e).units.push_back(drawnUnit(i, 1, {"1", "2"}));
-                            break;
 
                         case ElementType::Input:
                         case ElementType::Output:
@@ -2091,7 +2086,6 @@ namespace Interchange
                         case ElementType::Spdt:
                         case ElementType::Mosfet:
                         case ElementType::PowerAmp:
-                        case ElementType::Speaker:
                             break;
                     }
                 }
@@ -2309,7 +2303,7 @@ namespace Interchange
                         withoutFootprint.add(package.reference);
 
                 if (! withoutFootprint.isEmpty())
-                    result.warnings.add(withoutFootprint.joinIntoString(", ") + " have no footprint: valves, transformers and speakers "
+                    result.warnings.add(withoutFootprint.joinIntoString(", ") + " have no footprint: valves and transformers "
                                         "are not parts of a pedal board.");
 
                 for (const auto& package : packages)

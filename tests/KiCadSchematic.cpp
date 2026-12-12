@@ -271,8 +271,7 @@ TEST_CASE("The footprints are a pedal board's", "[kicad]")
 
                     const auto id = footprintFor(e);
                     const bool notOnAPedalBoard = type == ElementType::Triode || type == ElementType::Pentode || type == ElementType::VacuumDiode
-                                                  || type == ElementType::Transformer || type == ElementType::CenterTapTransformer
-                                                  || type == ElementType::Speaker;
+                                                  || type == ElementType::Transformer || type == ElementType::CenterTapTransformer;
                     const bool notAPart = type == ElementType::Ground || type == ElementType::VoltageSource || type == ElementType::Node
                                           || type == ElementType::Text || type == ElementType::Rectangle;
 

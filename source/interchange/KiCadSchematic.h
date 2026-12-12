@@ -32,7 +32,7 @@ namespace Interchange
           are drawn rectangles;
         - the LM308 gets the 30 pF compensation capacitor its datasheet and Céline's model
           assume.
-        Valves, transformers and speakers are drawn and wired but get no footprint: they are
+        Valves and transformers are drawn and wired but get no footprint: they are
         not parts of a pedal board. Anything else is done in KiCad. */
     struct KiCadProject
     {

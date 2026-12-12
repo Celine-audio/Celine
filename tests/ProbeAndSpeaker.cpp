@@ -6,131 +6,29 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
-// The two parts that read and load a circuit: the probe, one pin against ground on a
-// shared screen, and the speaker, a real driver's impedance.
+// The probe: one pin against ground on a shared screen.
 
 using namespace SchematicModel;
 
 namespace
 {
-    using Complex = std::complex<double>;
-
-    /** Input, 1k, then the speaker to ground, the output across it: the divider reads the
-        speaker's impedance, H = Z / (Z + 1k). */
-    Schematic divider (int speakerModel)
+    Schematic resistiveDivider()
     {
         Schematic sheet;
-        sheet.addElement (ElementType::Input, -6, 0);                   // pin (-4, 0)
-        const auto r = sheet.addElement (ElementType::Resistor, -4, 2); // (-4, 0) - (-4, 4)
-        const auto s = sheet.addElement (ElementType::Speaker, -4, 6);  // (-4, 4) - (-4, 8)
-        sheet.addElement (ElementType::Ground, -4, 10);                 // pin (-4, 8)
-        sheet.addElement (ElementType::Output, -2, 4);                  // pin (-4, 4)
-        sheet.findElement (r)->value = 1000.0;
-        sheet.findElement (s)->modelIndex = speakerModel;
+        sheet.addElement (ElementType::Input, -6, 0);                    // pin (-4, 0)
+        const auto r1 = sheet.addElement (ElementType::Resistor, -4, 2); // (-4, 0) - (-4, 4)
+        const auto r2 = sheet.addElement (ElementType::Resistor, -4, 6); // (-4, 4) - (-4, 8)
+        sheet.addElement (ElementType::Ground, -4, 10);                  // pin (-4, 8)
+        sheet.addElement (ElementType::Output, -2, 4);                   // pin (-4, 4)
+        sheet.findElement (r1)->value = 1000.0;
+        sheet.findElement (r2)->value = 1000.0;
         return sheet;
-    }
-
-    struct Published
-    {
-        double re, le, fs, qms, qts;
-    };
-
-    /** The 8 ohm columns of Jensen's pages, as printed (Qes is derived; see the builder). */
-    Published published (int model)
-    {
-        switch (model)
-        {
-            case 1: return { 6.05, 0.5e-3, 80.0, 13.07, 2.1 };   // P12R
-            case 2: return { 6.05, 0.9e-3, 113.0, 7.52, 1.02 };  // C12N
-            default: return { 5.6, 0.67e-3, 90.5, 11.57, 2.03 }; // P12Q
-        }
-    }
-
-    constexpr double rate = 48000.0;
-
-    /** The Thiele-Small impedance, at the frequency the engine's trapezoidal rule puts a
-        reactance at: it warps every inductor and capacitor alike. */
-    Complex impedance (const Published& p, double hz)
-    {
-        const double w = 2.0 * rate * std::tan (juce::MathConstants<double>::pi * hz / rate);
-        const double qes = p.qms * p.qts / (p.qms - p.qts);
-        const double ws = juce::MathConstants<double>::twoPi * p.fs;
-        const double cmes = qes / (ws * p.re), lces = 1.0 / (ws * ws * cmes), res = p.re * p.qms / qes;
-
-        const Complex j (0.0, 1.0);
-        const Complex motional = 1.0 / (1.0 / res + 1.0 / (j * w * lces) + j * w * cmes);
-        return p.re + j * w * p.le + motional;
-    }
-    /** The divider's impedance at about `hz`, driven with a steady sine: a whole number of
-        cycles to the block, so one DFT bin reads it exactly. `hz` comes back as the
-        frequency actually run. */
-    Complex measuredImpedance (Circuit& circuit, double& hz)
-    {
-        const int cycles = std::max (4, static_cast<int> (std::ceil (0.05 * hz)));
-        const auto length = static_cast<int> (std::round (cycles * rate / hz));
-        hz = cycles * rate / length;
-
-        circuit.reset();
-        const double step = juce::MathConstants<double>::twoPi * hz / rate;
-
-        // Half a second to settle (the cone rings for a few tens of milliseconds), then a
-        // block read.
-        const int settle = static_cast<int> (0.5 * rate);
-        Complex in, out;
-
-        for (int n = 0; n < settle + length; ++n)
-        {
-            const double x = 0.1 * std::sin (step * n);
-            const double y = circuit.process (static_cast<float> (x));
-
-            if (n >= settle)
-            {
-                const Complex turn = std::polar (1.0, -step * (n - settle));
-                in += x * turn;
-                out += y * turn;
-            }
-        }
-
-        const auto h = out / in;
-        return 1000.0 * h / (1.0 - h);
     }
 } // namespace
 
-TEST_CASE ("A speaker loads the circuit with its maker's impedance", "[speaker]")
-{
-    for (int model = 0; model < 3; ++model)
-    {
-        INFO ("speaker model " << model);
-        const auto sheet = divider (model);
-
-        auto built = buildCircuits (sheet, rate, 1);
-        INFO (built.error);
-        REQUIRE (built.isValid());
-        auto& circuit = *built.circuits.front();
-
-        const auto p = published (model);
-
-        for (const double target : { 30.0, p.fs, 300.0, 1000.0, 5000.0 })
-        {
-            double hz = target;
-            const auto measured = measuredImpedance (circuit, hz);
-            INFO (hz << " Hz");
-            CHECK (std::abs (measured) == Catch::Approx (std::abs (impedance (p, hz))).epsilon (0.01));
-        }
-
-        // The resonance: the impedance peaks at Fs, higher there than a sixth either side.
-        // (Above a kilohertz the coil's inductance takes it higher still: 84 ohms at 20 kHz
-        // for the P12Q.)
-        double below = p.fs * 0.85, at = p.fs, above = p.fs * 1.15;
-        const double peak = std::abs (measuredImpedance (circuit, at));
-        CHECK (peak > std::abs (measuredImpedance (circuit, below)));
-        CHECK (peak > std::abs (measuredImpedance (circuit, above)));
-    }
-}
-
 TEST_CASE ("A probe is read against ground and shares the probes' screen", "[probe]")
 {
-    Schematic sheet = divider (0);
+    Schematic sheet = resistiveDivider();
     const auto probe = sheet.addElement (ElementType::Probe, -6, 2); // pin (-6, 4)
     sheet.addWire ({ -6, 4 }, { -4, 4 });
 

@@ -117,7 +117,6 @@ namespace Celine
                 case ElementType::Rectangle:
                 case ElementType::Node:
                 case ElementType::Probe:
-                case ElementType::Speaker:
                     break;
             }
 

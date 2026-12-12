@@ -16,7 +16,7 @@ namespace Interchange
         exported project. Anything else is changed in KiCad: Céline is not a CAD program. */
 
     /** The footprint of a part, or empty for one a pedal board has no place for (valves,
-        transformers, the speaker) and for what is not a part (terminals, nodes, notes). */
+        transformers) and for what is not a part (terminals, nodes, notes). */
     juce::String footprintFor(const SchematicModel::Element& element);
 
     /** Two pots on one shaft (one label): a dual 16 mm pot. */
