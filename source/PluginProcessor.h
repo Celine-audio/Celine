@@ -310,6 +310,12 @@ private:
         restoreDocument(). */
     std::mutex schematicReplacedLock;
 
+    /** Guards `schematic`, `presetName`, `presetFile`, `buildOptions`, `oversamplingFactor`
+        and `messageControls` against concurrent host-thread getStateInformation /
+        setStateInformation calls. Recursive because state entry points call createDocument
+        / restoreDocument / rebuildAt. */
+    mutable std::recursive_mutex documentLock;
+
     PreparedOversampler makeOversampler (int factor) const;
 
     /** Installs `fresh` immediately, without a fade. For prepareToPlay, or a factor whose
@@ -416,10 +422,14 @@ private:
     {
         ChannelMode mode = ChannelMode::Stereo;
         bool bypassed = false;
-        float inputGain = 1.0f, outputGain = 1.0f;
         float controls[maxLiveControls] {};
         int controlCount = 0;
     };
+
+    /** Smooths input and output gains at the host rate so automation or fast knob turns
+        never zipper-noise, while keeping stereo channels locked to the same gain. */
+    static void applySmoothedGain (juce::AudioBuffer<float>& buffer,
+                                   juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative>& smoother) noexcept;
 
     /** One circuit per channel. `set` is the live circuits or the fading ones; only live
         ones apply the controls and feed the scopes and current readout. */
@@ -487,6 +497,12 @@ private:
     void sampleInspectedCurrent (Circuit& circuit, const SchematicModel::CurrentProbe& probe) noexcept;
 
     double currentSampleRate = 44100.0;
+    std::atomic<double> atomicSampleRate { 44100.0 };
+
+    /** Host-rate gain smoothers (10 ms multiplicative ramp), reset in prepareToPlay(). */
+    static constexpr double gainSmoothSeconds = 0.01;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> inputGainSmoother { 1.0f };
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> outputGainSmoother { 1.0f };
 
     juce::AudioParameterBool* bypassParameter = nullptr;
     juce::AudioParameterChoice* channelModeParameter = nullptr;

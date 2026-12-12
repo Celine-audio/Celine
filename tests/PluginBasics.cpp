@@ -4872,3 +4872,72 @@ TEST_CASE ("The editor opens at the size it was left at", "[ui]")
     CHECK (editor->getWidth() == 1280);
     CHECK (editor->getHeight() == 820);
 }
+
+TEST_CASE ("Host setStateInformation preserves preset metadata while an editor is open", "[plugin][ui]")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+
+    PluginProcessor source;
+    source.presetName = "My Custom Drive";
+    source.presetIsFactory = false;
+    source.presetModified = true;
+
+    juce::MemoryBlock state;
+    source.getStateInformation (state);
+    REQUIRE (state.getSize() > 0);
+
+    PluginProcessor target;
+    std::unique_ptr<juce::AudioProcessorEditor> editor (target.createEditor());
+    REQUIRE (editor != nullptr);
+
+    target.setStateInformation (state.getData(), static_cast<int> (state.getSize()));
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
+    CHECK (target.presetName == "My Custom Drive");
+    CHECK (target.presetIsFactory == false);
+    CHECK (target.presetModified == true);
+}
+
+TEST_CASE ("getTailLengthSeconds reports the active cabinet length", "[plugin][cabinet]")
+{
+    PluginProcessor plugin;
+    plugin.prepareToPlay (48000.0, 256);
+
+    CHECK (plugin.getTailLengthSeconds() == 0.0);
+
+    const auto irFile = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                            .getNonexistentChildFile ("celine-tail-test", ".wav");
+
+    {
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> stream (irFile.createOutputStream());
+        REQUIRE (stream != nullptr);
+
+        const auto options = juce::AudioFormatWriterOptions {}
+                                 .withSampleRate (48000.0)
+                                 .withNumChannels (1)
+                                 .withBitsPerSample (24);
+        auto writer = wav.createWriterFor (stream, options);
+        REQUIRE (writer != nullptr);
+
+        juce::AudioBuffer<float> impulse (1, 1024);
+        impulse.clear();
+        impulse.setSample (0, 0, 1.0f);
+        REQUIRE (writer->writeFromAudioSampleBuffer (impulse, 0, 1024));
+    }
+
+    for (auto& element : plugin.getSchematic().getElements())
+    {
+        if (element.type == SchematicModel::ElementType::Output)
+        {
+            element.cabEnabled = true;
+            element.cabFile = irFile.getFullPathName();
+            break;
+        }
+    }
+
+    REQUIRE (plugin.refreshCabinet().isEmpty());
+    CHECK (plugin.getTailLengthSeconds() == Catch::Approx (1024.0 / 48000.0));
+
+    irFile.deleteFile();
+}

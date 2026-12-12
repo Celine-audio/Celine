@@ -510,3 +510,16 @@ TEST_CASE("Real sheets export cleanly", "[kicad][.sheets]")
         checkAgainstCeline(sheet, file.getFileNameWithoutExtension().retainCharacters("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"));
     }
 }
+
+TEST_CASE("SExpr::parse rejects excessive nesting and leading top-level atoms", "[kicad]")
+{
+    CHECK_FALSE(Interchange::SExpr::parse("stray (a b)").has_value());
+    CHECK_FALSE(Interchange::SExpr::parse("\"stray\" (a b)").has_value());
+
+    const juce::String deep = juce::String::repeatedString("(", 300) + juce::String::repeatedString(")", 300);
+    CHECK_FALSE(Interchange::SExpr::parse(deep).has_value());
+
+    const auto ok = Interchange::SExpr::parse("(kicad_sch (version 20231120))");
+    REQUIRE(ok.has_value());
+    CHECK(ok->head() == "kicad_sch");
+}

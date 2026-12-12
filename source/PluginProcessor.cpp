@@ -151,7 +151,12 @@ bool PluginProcessor::isMidiEffect() const
 
 double PluginProcessor::getTailLengthSeconds() const
 {
-    return 0.0;
+    if (! cabinetActive.load (std::memory_order_relaxed))
+        return 0.0;
+
+    const auto rate = atomicSampleRate.load (std::memory_order_relaxed);
+    const auto length = cabinetLength.load (std::memory_order_relaxed);
+    return rate > 0.0 && length > 0 ? static_cast<double> (length) / rate : 0.0;
 }
 
 int PluginProcessor::getNumPrograms()
@@ -257,6 +262,7 @@ void PluginProcessor::cancelRebuildFade()
 
 SchematicModel::BuildResult PluginProcessor::rebuildAt (int factor, PreparedOversampler* fresh)
 {
+    const std::scoped_lock docLock (documentLock);
     const auto channelCount = juce::jmax (1, getTotalNumOutputChannels());
 
     // The expensive work (stamping, factorising, bias solve) happens here, off-lock, with
@@ -483,7 +489,16 @@ void PluginProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
         return;
 
     currentSampleRate = sampleRate;
+    atomicSampleRate.store (sampleRate, std::memory_order_relaxed);
     preparedBlockSize = juce::jmax (1, samplesPerBlock);
+
+    inputGainSmoother.reset (sampleRate, gainSmoothSeconds);
+    inputGainSmoother.setCurrentAndTargetValue (
+        juce::Decibels::decibelsToGain (inputGainValue->load (std::memory_order_relaxed)));
+
+    outputGainSmoother.reset (sampleRate, gainSmoothSeconds);
+    outputGainSmoother.setCurrentAndTargetValue (
+        juce::Decibels::decibelsToGain (outputGainValue->load (std::memory_order_relaxed)));
 
     // At the host rate, sized for the longest response at the highest rate. Allocates,
     // so only here.
@@ -983,7 +998,7 @@ void PluginProcessor::runStereo (std::vector<std::unique_ptr<Circuit>>& set, boo
         for (int s = 0; s < count; ++s)
         {
             const float dry = samples[s];
-            const float wet = circuit.process (dry * state.inputGain) * state.outputGain;
+            const float wet = circuit.process (dry);
 
             if (probed)
                 sampleScopes (circuit);
@@ -1028,7 +1043,7 @@ void PluginProcessor::runMono (std::vector<std::unique_ptr<Circuit>>& set, bool 
                            : state.mode == ChannelMode::MonoRight ? dryRight
                                                                   : 0.5f * (dryLeft + dryRight);
 
-        const float wet = circuit.process (source * state.inputGain) * state.outputGain;
+        const float wet = circuit.process (source);
 
         if (probed)
             sampleScopes (circuit);
@@ -1085,6 +1100,37 @@ void PluginProcessor::applyRebuildFade (juce::AudioBuffer<float>& piece, bool ou
     }
 }
 
+void PluginProcessor::applySmoothedGain (
+    juce::AudioBuffer<float>& buffer,
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative>& smoother) noexcept
+{
+    const auto numSamples = buffer.getNumSamples();
+    const auto numChannels = buffer.getNumChannels();
+
+    if (numSamples <= 0 || numChannels <= 0)
+        return;
+
+    if (! smoother.isSmoothing())
+    {
+        const auto gain = smoother.getCurrentValue();
+
+        if (! juce::exactlyEqual (gain, 1.0f))
+            buffer.applyGain (gain);
+
+        return;
+    }
+
+    auto* const* ptrs = buffer.getArrayOfWritePointers();
+
+    for (int i = 0; i < numSamples; ++i)
+    {
+        const auto gain = smoother.getNextValue();
+
+        for (int c = 0; c < numChannels; ++c)
+            ptrs[c][i] *= gain;
+    }
+}
+
 void PluginProcessor::applyControls (Circuit& circuit, const BlockState& state)
 {
     for (int i = 0; i < state.controlCount; ++i)
@@ -1101,7 +1147,7 @@ void PluginProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     const auto totalNumOutputChannels = getTotalNumOutputChannels();
     const auto numSamples = buffer.getNumSamples();
 
-    if (buffer.getNumChannels() == 0 || numSamples == 0)
+    if (buffer.getNumChannels() <= 0 || numSamples <= 0)
         return;
 
     for (auto i = totalNumInputChannels; i < totalNumOutputChannels; ++i)
@@ -1123,8 +1169,10 @@ void PluginProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     if (circuitReady)
     {
         state.mode = static_cast<ChannelMode> (channelModeParameter->getIndex());
-        state.inputGain = juce::Decibels::decibelsToGain (inputGainValue->load (std::memory_order_relaxed));
-        state.outputGain = juce::Decibels::decibelsToGain (outputGainValue->load (std::memory_order_relaxed));
+        inputGainSmoother.setTargetValue (
+            juce::Decibels::decibelsToGain (inputGainValue->load (std::memory_order_relaxed)));
+        outputGainSmoother.setTargetValue (
+            juce::Decibels::decibelsToGain (outputGainValue->load (std::memory_order_relaxed)));
 
         // Applied once per block; the circuit only re-factorises when a value changes.
         // Only the controls the running circuit actually has are read.
@@ -1134,7 +1182,8 @@ void PluginProcessor::processBlock (juce::AudioBuffer<float>& buffer,
             state.controls[i] = controlValues[(size_t) i]->load (std::memory_order_relaxed);
 
         // Back to stereo: bring the idle right circuit(s) to current control settings and
-        // reset their stale capacitor charge.
+        // restore their cached DC operating point in O(N) without running Newton on the
+        // audio thread.
         if (state.mode != lastChannelMode)
         {
             if (state.mode == ChannelMode::Stereo)
@@ -1142,11 +1191,11 @@ void PluginProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                 for (size_t c = 1; c < circuits.size(); ++c)
                 {
                     applyControls (*circuits[c], state);
-                    circuits[c]->reset();
+                    circuits[c]->resetToOperatingPoint();
                 }
 
                 for (size_t c = 1; c < fadingCircuits.size(); ++c)
-                    fadingCircuits[c]->reset();
+                    fadingCircuits[c]->resetToOperatingPoint();
             }
 
             lastChannelMode = state.mode;
@@ -1190,6 +1239,9 @@ void PluginProcessor::processBlock (juce::AudioBuffer<float>& buffer,
             continue;
         }
 
+        // Smooth input gain at the host rate before oversampling and circuit processing.
+        applySmoothedGain (view, inputGainSmoother);
+
         auto& set = outgoing ? fadingCircuits : circuits;
         const bool useFadingFilters = outgoing && fadingOwnOversampler;
         auto* filters = useFadingFilters ? fadingOversampler.get() : oversampler.get();
@@ -1219,6 +1271,9 @@ void PluginProcessor::processBlock (juce::AudioBuffer<float>& buffer,
             filters->processSamplesDown (osBlock);
         }
 
+        // Smooth output gain at the host rate after downsampling and before rebuild fade / cabinet.
+        applySmoothedGain (view, outputGainSmoother);
+
         // Before the cabinet, so its tail continues smoothly through the dip.
         if (outgoing || fadeInRemaining > 0)
             applyRebuildFade (view, outgoing);
@@ -1247,6 +1302,8 @@ juce::AudioProcessorEditor* PluginProcessor::createEditor()
 //==============================================================================
 juce::ValueTree PluginProcessor::createDocument()
 {
+    const std::scoped_lock docLock (documentLock);
+
     // Parameters and drawing together.
     juce::ValueTree document (documentType);
     document.appendChild (apvts.copyState(), nullptr);
@@ -1266,48 +1323,53 @@ juce::ValueTree PluginProcessor::createDocument()
 
 bool PluginProcessor::restoreDocument (const juce::ValueTree& document)
 {
-    // Every load route goes through here; anything that isn't ours is refused.
-    if (! document.hasType (documentType))
-        return false;
+    {
+        const std::scoped_lock docLock (documentLock);
 
-    const auto drawing = document.getChildWithName ("SCHEMATIC");
+        // Every load route goes through here; anything that isn't ours is refused.
+        if (! document.hasType (documentType))
+            return false;
 
-    if (! drawing.isValid())
-        return false;
+        const auto drawing = document.getChildWithName ("SCHEMATIC");
 
-    // Older sheets may carry removed options (capacitance, Early effect, Newton
-    // prediction switches); they are ignored.
-    buildOptions.fastMath = document.getProperty ("fastMath", false);
+        if (! drawing.isValid())
+            return false;
 
-    // Set before rebuilding, so the circuits are built at the right rate.
-    const int documentFactor = normaliseOversamplingFactor (static_cast<int> (document.getProperty ("oversampling", 1)));
-    auto documentFilters = makeOversampler (documentFactor);
+        // Older sheets may carry removed options (capacitance, Early effect, Newton
+        // prediction switches); they are ignored.
+        buildOptions.fastMath = document.getProperty ("fastMath", false);
 
-    if (const auto parameters = document.getChildWithName (apvts.state.getType()); parameters.isValid())
-        apvts.replaceState (parameters);
+        // Set before rebuilding, so the circuits are built at the right rate.
+        const int documentFactor = normaliseOversamplingFactor (static_cast<int> (document.getProperty ("oversampling", 1)));
+        auto documentFilters = makeOversampler (documentFactor);
 
-    schematic.restoreFromValueTree (drawing);
+        if (const auto parameters = document.getChildWithName (apvts.state.getType()); parameters.isValid())
+            apvts.replaceState (parameters);
 
-    // Kept aside and restored after this rebuild, so the editor's next rebuild still
-    // reports them.
-    auto pending = schematic.takeLoadWarnings();
+        schematic.restoreFromValueTree (drawing);
 
-    // Only a document from a newer build is flagged; the editor reports it (see
-    // PluginEditor::schematicChangedExternally()).
-    const auto saved = document.getProperty (documentVersionProperty, "").toString();
-    documentFromNewerBuild = saved.isNotEmpty() && compareVersions (saved, getBuildVersion()) > 0;
+        // Kept aside and restored after this rebuild, so the editor's next rebuild still
+        // reports them.
+        auto pending = schematic.takeLoadWarnings();
 
-    // Through the rebuild fade, so restoring while playing doesn't pop.
-    rebuildAt (documentFactor, &documentFilters);
+        // Only a document from a newer build is flagged; the editor reports it (see
+        // PluginEditor::schematicChangedExternally()).
+        const auto saved = document.getProperty (documentVersionProperty, "").toString();
+        documentFromNewerBuild = saved.isNotEmpty() && compareVersions (saved, getBuildVersion()) > 0;
 
-    for (const auto& warning : pending)
-        schematic.addLoadWarning (warning);
+        // Through the rebuild fade, so restoring while playing doesn't pop.
+        rebuildAt (documentFactor, &documentFilters);
 
-    // The restored parameters are the truth; make the parts agree.
-    adoptControlPositions();
+        for (const auto& warning : pending)
+            schematic.addLoadWarning (warning);
 
-    // Tell an open editor to reload. Copied under lock so ~PluginEditor() cannot clear
-    // the std::function concurrently with a host-thread restore.
+        // The restored parameters are the truth; make the parts agree.
+        adoptControlPositions();
+    }
+
+    // Tell an open editor to reload, outside documentLock so the callback cannot deadlock.
+    // Copied under lock so ~PluginEditor() cannot clear the std::function concurrently with
+    // a host-thread restore.
     std::function<void()> callback;
     {
         const std::scoped_lock lock (schematicReplacedLock);
@@ -1322,6 +1384,7 @@ bool PluginProcessor::restoreDocument (const juce::ValueTree& document)
 
 void PluginProcessor::adoptControlPositions()
 {
+    const std::scoped_lock docLock (documentLock);
     const auto count = juce::jmin (static_cast<int> (messageControls.size()), maxLiveControls);
 
     for (int i = 0; i < count; ++i)
@@ -1341,14 +1404,18 @@ void PluginProcessor::adoptControlPositions()
 //==============================================================================
 void PluginProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
-    auto document = createDocument();
-    document.setProperty ("editorWidth", editorWidth.load(), nullptr);
-    document.setProperty ("editorHeight", editorHeight.load(), nullptr);
+    juce::ValueTree document;
+    {
+        const std::scoped_lock docLock (documentLock);
+        document = createDocument();
+        document.setProperty ("editorWidth", editorWidth.load(), nullptr);
+        document.setProperty ("editorHeight", editorHeight.load(), nullptr);
 
-    document.setProperty ("presetName", presetName, nullptr);
-    document.setProperty ("presetIsFactory", presetIsFactory, nullptr);
-    document.setProperty ("presetModified", presetModified, nullptr);
-    document.setProperty ("presetFile", presetFile.getFullPathName(), nullptr);
+        document.setProperty ("presetName", presetName, nullptr);
+        document.setProperty ("presetIsFactory", presetIsFactory, nullptr);
+        document.setProperty ("presetModified", presetModified, nullptr);
+        document.setProperty ("presetFile", presetFile.getFullPathName(), nullptr);
+    }
 
     if (auto xml = document.createXml())
         copyXmlToBinary (*xml, destData);
@@ -1363,20 +1430,24 @@ void PluginProcessor::setStateInformation (const void* data, int sizeInBytes)
         if (! document.hasType (documentType))
             return;
 
-        if (document.hasProperty ("editorWidth"))
         {
-            editorWidth = juce::jlimit (640, 4096, static_cast<int> (document["editorWidth"]));
-            editorHeight = juce::jlimit (480, 2160, static_cast<int> (document["editorHeight"]));
-        }
+            const std::scoped_lock docLock (documentLock);
 
-        if (document.hasProperty ("presetName"))
-        {
-            presetName = document["presetName"].toString();
-            presetIsFactory = static_cast<bool> (document["presetIsFactory"]);
-            presetModified = static_cast<bool> (document["presetModified"]);
+            if (document.hasProperty ("editorWidth"))
+            {
+                editorWidth = juce::jlimit (640, 4096, static_cast<int> (document["editorWidth"]));
+                editorHeight = juce::jlimit (480, 2160, static_cast<int> (document["editorHeight"]));
+            }
 
-            const auto path = document["presetFile"].toString();
-            presetFile = path.isEmpty() ? juce::File{} : juce::File (path);
+            if (document.hasProperty ("presetName"))
+            {
+                presetName = document["presetName"].toString();
+                presetIsFactory = static_cast<bool> (document["presetIsFactory"]);
+                presetModified = static_cast<bool> (document["presetModified"]);
+
+                const auto path = document["presetFile"].toString();
+                presetFile = path.isEmpty() ? juce::File{} : juce::File (path);
+            }
         }
 
         restoreDocument (document);

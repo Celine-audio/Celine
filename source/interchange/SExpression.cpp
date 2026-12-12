@@ -137,6 +137,7 @@ namespace Interchange
 
     std::optional<SExpr> SExpr::parse(const juce::String& text)
     {
+        constexpr size_t maxDepth = 256;
         std::vector<SExpr> stack;
         stack.push_back({});
 
@@ -152,6 +153,9 @@ namespace Interchange
             }
             else if (c == '(')
             {
+                if (stack.size() >= maxDepth)
+                    return std::nullopt;
+
                 stack.push_back({});
                 ++p;
             }
@@ -170,6 +174,9 @@ namespace Interchange
             }
             else if (c == '"')
             {
+                if (stack.size() < 2)
+                    return std::nullopt;
+
                 ++p;
                 juce::MemoryOutputStream bytes;
 
@@ -203,6 +210,9 @@ namespace Interchange
             }
             else
             {
+                if (stack.size() < 2)
+                    return std::nullopt;
+
                 auto start = p;
                 while (! p.isEmpty() && ! juce::CharacterFunctions::isWhitespace(*p)
                        && *p != '(' && *p != ')' && *p != '"')

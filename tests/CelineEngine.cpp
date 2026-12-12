@@ -3312,3 +3312,62 @@ TEST_CASE("The Newton elimination is the same whichever way it keeps its pivots"
             }
         }
 }
+
+TEST_CASE("Non-finite input does not wipe the DC operating point", "[circuit][safety]")
+{
+    auto booster = Circuits::makeTransistorBooster();
+    booster.prepare(sampleRate);
+    booster.setOutputOffsetToOperatingPoint();
+
+    // Feed a NaN and an Inf; the output must remain finite and the collector bias intact.
+    const double biasBefore = booster.getNodeVoltage("collector");
+    REQUIRE(biasBefore > 1.0);
+
+    CHECK(std::isfinite(booster.process(std::numeric_limits<float>::quiet_NaN())));
+    CHECK(std::isfinite(booster.process(std::numeric_limits<float>::infinity())));
+    CHECK(std::isfinite(booster.process(-std::numeric_limits<float>::infinity())));
+
+    const double biasAfter = booster.getNodeVoltage("collector");
+    CHECK(std::abs(biasAfter - biasBefore) < 0.05);
+}
+
+TEST_CASE("resetToOperatingPoint restores resting bias without allocating", "[circuit][realtime]")
+{
+    auto booster = Circuits::makeTransistorBooster();
+    booster.prepare(sampleRate);
+
+    const double restingCollector = booster.getNodeVoltage("collector");
+
+    // Drive the circuit hard so reactive state moves away from rest.
+    for (int i = 0; i < 256; ++i)
+        booster.process(1.5f);
+
+    RealtimeGuard guard;
+    booster.resetToOperatingPoint();
+
+    CHECK(guard.allocations() == 0);
+    CHECK(booster.getNodeVoltage("collector") == Catch::Approx(restingCollector).margin(1.0e-12));
+}
+
+TEST_CASE("Per-circuit FastMath does not clobber the global flag", "[circuit]")
+{
+    CircuitComponents::FastMath::setEnabled(false);
+
+    auto a = makeClipperWithDiode(Circuit::DiodeModel::silicon(), 1, 1);
+    auto b = makeClipperWithDiode(Circuit::DiodeModel::silicon(), 1, 1);
+    a.setFastMath(true);
+    b.setFastMath(false);
+
+    a.prepare(sampleRate);
+    b.prepare(sampleRate);
+
+    CHECK_FALSE(CircuitComponents::FastMath::isEnabled());
+
+    for (int i = 0; i < 64; ++i)
+    {
+        const float in = 0.5f * std::sin(0.1f * static_cast<float>(i));
+        CHECK(std::abs(a.process(in) - b.process(in)) < 1.0e-5f);
+    }
+
+    CHECK_FALSE(CircuitComponents::FastMath::isEnabled());
+}

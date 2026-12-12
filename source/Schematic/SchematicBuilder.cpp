@@ -881,9 +881,6 @@ namespace SchematicModel
             return result;
         }
 
-        // Process-wide, so set once here.
-        CircuitComponents::FastMath::setEnabled(options.fastMath);
-
         const auto nets = schematic.extractNets();
         result.error = validate(schematic, nets, result);
 
@@ -904,6 +901,7 @@ namespace SchematicModel
         // Build and solve channel 0 once; additional channels are identical clones of the
         // prepared circuit (same topology, factorisation, DK matrices, and DC operating point).
         auto primary = std::make_unique<Circuit>();
+        primary->setFastMath(options.fastMath);
         std::vector<LiveControl> controls;
         int potOrdinal = 1, switchOrdinal = 1;
 

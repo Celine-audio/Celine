@@ -87,9 +87,10 @@ PluginEditor::PluginEditor (PluginProcessor& p)
     // The baseline: undo stops here.
     history.reset (processorRef.getSchematic().toValueTree());
 
-    // Samples held before this window opened were never in front of anyone; report only
-    // new ones.
+    // Samples held and file loads before this window opened were never in front of anyone;
+    // report only new ones.
     reportedHeldSamples = processorRef.getHeldSampleTotal();
+    reportedInputFileLoads = processorRef.getInputFilePlayer().getStatus().loadsFinished;
     updateActionButtons();
 
     setResizable (true, true);
@@ -452,6 +453,7 @@ void PluginEditor::buildBottomBand()
 
 PluginEditor::~PluginEditor()
 {
+    stopTimer();
     processorRef.setOnSchematicReplaced (nullptr);
     removeMouseListener (&actionDismisser);
 
@@ -488,8 +490,19 @@ void PluginEditor::schematicChangedExternally()
     // The file set by loadPresetFile(), or none (e.g. a host restoring its session).
     // Consumed either way.
     const auto loadedFile = presetBeingLoaded;
-    setLoadedPreset (loadedFile);
     presetBeingLoaded = juce::File{};
+
+    if (loadedFile != juce::File{})
+    {
+        setLoadedPreset (loadedFile);
+    }
+    else
+    {
+        // A host session restore already populated the preset metadata on the processor;
+        // mirror it into the toolbar instead of wiping it.
+        lastCircuitFile = processorRef.presetFile;
+        showPresetFromProcessor();
+    }
 
     // A new document: reset the history.
     history.reset (processorRef.getSchematic().toValueTree());
@@ -593,12 +606,14 @@ void PluginEditor::undo()
     // Undo restores the drawing, not the knobs: re-seed the positions from the parameters.
     processorRef.adoptControlPositions();
 
-    // Undo is an edit: it lights Rebuild rather than rebuilding.
+    // Undo is an edit: it lights Rebuild rather than rebuilding. The cabinet is outside the
+    // matrix, so refresh it immediately to match the restored Output terminal.
+    const auto cabProblem = processorRef.refreshCabinet();
     canvas.refresh();
     inspector.setElement (canvas.getSelectedElement());
     markPending();
     updateActionButtons();
-    setStatus ("Undo", false);
+    setStatus (cabProblem.isNotEmpty() ? cabProblem : juce::String ("Undo"), false);
 }
 
 void PluginEditor::redo()
@@ -614,11 +629,12 @@ void PluginEditor::redo()
     // As in undo: the knobs stay put.
     processorRef.adoptControlPositions();
 
+    const auto cabProblem = processorRef.refreshCabinet();
     canvas.refresh();
     inspector.setElement (canvas.getSelectedElement());
     markPending();
     updateActionButtons();
-    setStatus ("Redo", false);
+    setStatus (cabProblem.isNotEmpty() ? cabProblem : juce::String ("Redo"), false);
 }
 
 void PluginEditor::updateActionButtons()
