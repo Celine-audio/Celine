@@ -346,7 +346,21 @@ namespace Celine
         juce::ToggleButton cabButton{"Speaker cabinet"};
         juce::Label cabFileCaption;
         juce::TextButton cabFileButton;
-        juce::Label hintLabel;
+        /** The shortcut list shown with nothing selected. A Label for its text and font,
+            but it paints each line's key ("S", "Ctrl/Cmd-R", "Delete", the text before the
+            line's double space) in bold, in the page's ink, and the rest in the grey. */
+        struct ShortcutList : juce::Label
+        {
+            /** The key of `line` and what follows it; no key when the line has none. */
+            static std::pair<juce::String, juce::String> split(const juce::String& line);
+
+            /** How wide `line` is drawn, the key in bold. */
+            float lineWidth(const juce::String& line) const;
+
+            void paint(juce::Graphics&) override;
+        };
+
+        ShortcutList hintLabel;
 
         /** The card's heading: the part type and its model, painted beside its symbol. */
         juce::String headerTitle, headerSubtitle;

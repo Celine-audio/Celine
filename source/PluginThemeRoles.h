@@ -1,11 +1,22 @@
 #pragma once
 
+#include <CelineUI/Lean/LeanThemeRoles.h>
+
 /* Céline's own themeable colours, added to the shared list in `CelineUI/ThemeRoles.h`.
    Named for their job, not their colour.
 
-   The identifier is the key in a `.celthm` file: renaming one breaks saved themes.
+   Two families. The first is LEAN's (`CelineUI/Lean/LeanThemeRoles.h`): the neutral greys
+   the page and its panels are drawn in, listed in the theme editor under Page. Every LEAN
+   plugin has the same ones, so a theme written in AURA, PHONICS or GALLERY loads here and
+   moves the same greys. The second is what only Céline draws: the sheet, its captions and
+   group boxes, the messages, and the traces.
+
+   The identifier is the key in a `.celthm` file: renaming one breaks saved themes, while
+   removing one is free (the light-panel roles went with VITALO; the panels are greys now).
    Entries under a group must stay together (`tests/ThemeTests.cpp` checks). */
 #define CELINE_PLUGIN_THEME_ROLES(X)                                                    \
+    CELINE_LEAN_THEME_ROLES (X, "Page")                                                 \
+                                                                                        \
     X (wire,         "Wire",                "Schematic",   0xff9761dc)                  \
     X (element,      "Part",                "Schematic",   0xffd9d9d9)                  \
     X (selected,     "Selected",            "Schematic",   0xfffd971f)                  \
@@ -26,10 +37,6 @@
     X (boxRed,       "Red",                 "Group boxes", 0xffd06666)                  \
     X (boxViolet,    "Violet",              "Group boxes", 0xffa77fd0)                  \
                                                                                         \
-    X (panel,        "Panel background",    "Parts panel", 0xfff9fbff)                  \
-    X (textOnPanel,  "Text",                "Parts panel", 0xff28262e)                  \
-    X (pill,         "Element background",  "Parts panel", 0xffdcdee4)                  \
-                                                                                        \
     X (notice,       "Notice",              "Messages",    0xff888791)                  \
     X (warning,      "Warning",             "Messages",    0xffe6db74)                  \
                                                                                         \
@@ -43,3 +50,6 @@
     X (traceSixth,   "Trace 6",             "Traces",      0xff008300)                  \
     X (traceSeventh, "Trace 7",             "Traces",      0xff6250d6)                  \
     X (traceEighth,  "Trace 8",             "Traces",      0xffe34948)
+
+/** LEAN's values for the house's shared roles, so the kit's drawing wears the page's greys. */
+#define CELINE_PLUGIN_SHARED_ROLE_VALUES(X) CELINE_LEAN_SHARED_ROLE_VALUES (X)

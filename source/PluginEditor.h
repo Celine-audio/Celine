@@ -10,7 +10,7 @@
 #include <CelineUI/Theme.h>
 #include "ui/UiScale.h"
 #include <CelineUI/UpdatePrompts.h>
-#include <CelineUI/Vitalo/Windows.h>
+#include "ui/Lean.h"
 #include "ui/ToolbarWidgets.h"
 #include "ui/PresetLibraryPanel.h"
 #include "ui/TraceWindow.h"
@@ -80,6 +80,16 @@ private:
     /** The top toolbar; takes its height off `area`. */
     void layOutToolbar (juce::Rectangle<int>& area);
 
+    /** LEAN's masthead, reading "CÉLINE | DESIGNER". */
+    void paintMasthead (juce::Graphics&);
+
+    /** How far the masthead's mark and name reach from the window's left edge. */
+    static int mastheadWidth();
+
+    /** LEAN's page under the toolbar, inset from the window; the sheet fills it. */
+    juce::Rectangle<int> page;
+    static constexpr int pageInset = 10;
+
     /** The bottom band, then the sheet, then the floating panels. */
     void layOutPanels (juce::Rectangle<int> area);
 
@@ -126,13 +136,12 @@ private:
         level when the dBu setting is on (see PluginProcessor::inputGainToDbu). */
     void applyLevelReadouts();
 
-    /** The smallest window size. resized() won't store a size below it. 1024 x 752 fits
-        the undo card, the whole palette and the zoom card under it without scrolling (a
-        palette row more needs 35 px more, Theme::paletteRowHeight); the width may grow,
-        see narrowestWindow(). */
+    /** The smallest window size. resized() won't store a size below it. 1024 x 768 fits
+        the whole palette and the zoom card under it without scrolling (a palette row more
+        needs 35 px more, Theme::paletteRowHeight); the width may grow, see narrowestWindow(). */
     int minimumWidth = 0;
     static constexpr int smallestWidth = 1024;
-    static constexpr int minimumHeight = 752;
+    static constexpr int minimumHeight = 768;
 
     /** The zoom card's gap under the palette. */
     static constexpr int zoomGap = 8;
@@ -239,13 +248,13 @@ private:
     juce::TextButton rebuildButton { "Rebuild" };
 
     /** Save and Load. */
-    std::unique_ptr<Celine::Vitalo::IconButton> saveButton, loadButton;
+    std::unique_ptr<Celine::IconButton> saveButton, loadButton;
 
     /** Adds another sheet to this one. */
-    std::unique_ptr<Celine::Vitalo::IconButton> importButton;
+    std::unique_ptr<Celine::IconButton> importButton;
 
     /** The preset folder icon at the right end of the preset field. Always clickable. */
-    std::unique_ptr<Celine::Vitalo::IconButton> presetFolderButton;
+    std::unique_ptr<Celine::IconButton> presetFolderButton;
 
     /** The undo/redo card sitting directly above the palette, styled like ZoomStrip. */
     class UndoBar : public juce::Component
@@ -332,10 +341,10 @@ private:
 
     /** The selection actions, placed inside undoBar above the palette. */
     enum class Action { Undo, Redo, count };
-    std::array<std::unique_ptr<Celine::Vitalo::IconButton>,
+    std::array<std::unique_ptr<Celine::IconButton>,
                static_cast<size_t> (Action::count)> actionButtons;
 
-    Celine::Vitalo::IconButton& actionButton (Action a)
+    Celine::IconButton& actionButton (Action a)
     {
         return *actionButtons[static_cast<size_t> (a)];
     }
@@ -356,42 +365,25 @@ private:
     LibraryDismisser libraryDismisser;
 
     /** Built in the constructor, since it needs the icon artwork. */
-    std::unique_ptr<Celine::Vitalo::IconButton> settingsButton;
+    std::unique_ptr<Celine::IconButton> settingsButton;
 
-    /** The wordmark in the top-right corner. Decorative. */
+    /** The house mark, at the masthead's left (Ui::drawMasthead). */
     std::unique_ptr<juce::Drawable> logo;
 
-    /** Set in resized(), used in paint(). */
-    juce::Rectangle<int> logoBounds;
 
-    /** The product's name as artwork ("designer"), at the toolbar's left. */
-    std::unique_ptr<juce::Drawable> wordmark;
-    juce::Rectangle<int> wordmarkBounds;
-
-
-    /** The INPUT and OUTPUT bars at the ends of the bottom band: square at the window
-        edge, rounded on the inside. The ControlStrip sits between them. */
+    /** The INPUT and OUTPUT bars at the ends of the bottom band, square as every LEAN
+        panel is. The ControlStrip sits between them. */
     class BandBar : public juce::Component
     {
        public:
-        explicit BandBar (bool roundedOnLeft) : roundedLeft (roundedOnLeft) {}
-
         void paint (juce::Graphics& g) override
         {
-            const auto r = getLocalBounds().toFloat();
-            const float corner = Celine::Theme::bandCornerRadius;
-            juce::Path shape;
-            shape.addRoundedRectangle (r.getX(), r.getY(), r.getWidth(), r.getHeight(), corner, corner,
-                                       roundedLeft, ! roundedLeft, roundedLeft, ! roundedLeft);
             g.setColour (Celine::Theme::panel());
-            g.fillPath (shape);
+            g.fillRect (getLocalBounds());
         }
-
-       private:
-        const bool roundedLeft;
     };
 
-    BandBar inputBar { false }, outputBar { true };
+    BandBar inputBar, outputBar;
 
     /** Top of the bottom band. */
     int bandTop = 0;
@@ -475,10 +467,10 @@ private:
     // The plugin's own controls.
     juce::Slider inputSlider, outputSlider;
     /** Input and output gain at the ends of the band. */
-    juce::Label inputLabel { {}, "INPUT" }, outputLabel { {}, "OUTPUT" };
+    Celine::HeadingLabel inputLabel { {}, "INPUT" }, outputLabel { {}, "OUTPUT" };
     std::unique_ptr<Celine::PowerButton> bypassButton;
     juce::ComboBox channelModeBox;
-    juce::Label channelModeLabel { {}, "CHANNELS" };
+    Celine::HeadingLabel channelModeLabel { {}, "CHANNELS" };
 
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
     std::unique_ptr<SliderAttachment> inputAttachment, outputAttachment;
@@ -494,7 +486,7 @@ private:
     juce::Component::SafePointer<juce::DocumentWindow> openPrompt;
 
     /** The update check's questions (CelineUI/UpdatePrompts.h), asked after the preset one. */
-    Celine::UpdatePrompts updates { *this, Celine::Vitalo::skin };
+    Celine::UpdatePrompts updates { *this, Ui::skin };
 
     bool nativeTitleBarChecked = false;
 

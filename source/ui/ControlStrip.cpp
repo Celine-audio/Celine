@@ -1,11 +1,23 @@
 #include "ControlStrip.h"
 
 #include "PluginLookAndFeel.h"
-#include <CelineUI/Fonts.h>
+#include "Lean.h"
 #include <CelineUI/Theme.h>
 
 namespace Celine
 {
+    void HeadingLabel::paint(juce::Graphics& g)
+    {
+        // LEAN's sheet heading (Ui::Sheet::drawHeading), with Céline's accents: the words in
+        // the page's ink rather than the label grey, over a rule in the accent rather than
+        // the page's rule, so the band's captions carry the house purple.
+        const auto area = getLocalBounds().toFloat();
+        Ui::textOnCaps(g, getText(), area.withTrimmedBottom(1.0f), Ui::spaced(Ui::medium(8.0f), 1.2f), Theme::phInk());
+
+        g.setColour(Theme::accent().withAlpha(0.55f));
+        g.fillRect(juce::Rectangle<float>(area.getX(), area.getBottom() - 1.0f, area.getWidth(), 1.0f));
+    }
+
     ControlStrip::ControlStrip(PluginProcessor& processor) : processorRef(processor)
     {
         // Horizontal scrolling only; never take keyboard focus from the sheet.
@@ -41,11 +53,8 @@ namespace Celine
             widget.elementIds = control.elementIds;
 
             // Captions are upper case.
-            widget.label = std::make_unique<juce::Label>(juce::String{},
-                                                        control.name.toUpperCase());
-            widget.label->setFont(Fonts::light(Theme::bandCaptionFontHeight));
-            widget.label->setJustificationType(juce::Justification::centred);
-            widget.label->setColour(juce::Label::textColourId, Theme::textOnPanel());
+            widget.label = std::make_unique<HeadingLabel>(juce::String{},
+                                                         control.name.toUpperCase());
             content.addAndMakeVisible(widget.label.get());
 
             if (control.kind == SchematicModel::LiveControl::Kind::Switch && control.positions == 3)
@@ -84,7 +93,6 @@ namespace Celine
                 widget.toggle->setTitle(control.name);
                 widget.toggle->setWantsKeyboardFocus(false);
                 widget.toggle->getProperties().set(pillSwitchProperty, true);
-                widget.toggle->setColour(juce::ToggleButton::textColourId, Theme::textOnPanel());
 
                 auto* parameter = widget.parameter;
                 auto* button = widget.toggle.get();
@@ -240,16 +248,18 @@ namespace Celine
         }
     }
 
-    void ControlStrip::showValueBelow(juce::Slider& knob, std::function<juce::String(double)> format,
+    void ControlStrip::showValueBelow(juce::Slider& slider, std::function<juce::String(double)> format,
                                       std::function<double(const juce::String&)> parse)
     {
-        knob.getProperties().set(panelReadoutProperty, true);
-        knob.textFromValueFunction = std::move(format);
-        knob.valueFromTextFunction = std::move(parse);
+        // A bar (INPUT, OUTPUT): JUCE lays its text box over the whole of it, which is
+        // LEAN's value field with its number in it. A knob (a pot): the value under the cap.
+        slider.getProperties().set(panelReadoutProperty, true);
+        slider.textFromValueFunction = std::move(format);
+        slider.valueFromTextFunction = std::move(parse);
 
-        // As wide as the cell, so "-12.5 dB" fits.
-        knob.setTextBoxStyle(juce::Slider::TextBoxBelow, false, cellWidth - 4, valueHeight);
-        knob.updateText();
+        slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, cellWidth,
+                               slider.isBar() ? fieldHeight : valueHeight);
+        slider.updateText();
     }
 
     juce::String ControlStrip::formatPosition(double position)
@@ -273,31 +283,22 @@ namespace Celine
 
     void ControlStrip::paint(juce::Graphics& g)
     {
-        // The strip's light background, a rounded bar.
+        // The strip's ground, square, as every LEAN panel is.
         g.setColour(Theme::panel());
-        g.fillRoundedRectangle(getLocalBounds().toFloat(), Theme::bandCornerRadius);
+        g.fillRect(getLocalBounds());
     }
 
     void ControlStrip::lookAndFeelChanged()
     {
-        for (auto& widget : widgets)
-        {
-            if (widget.label != nullptr)
-                widget.label->setColour(juce::Label::textColourId, Theme::textOnPanel());
-
-            if (widget.toggle != nullptr)
-                widget.toggle->setColour(juce::ToggleButton::textColourId, Theme::textOnPanel());
-        }
-
         repaint();
     }
 
     juce::Rectangle<int> ControlStrip::layOutCell(juce::Rectangle<int> cell, juce::Label* label,
                                                   int controlHeight)
     {
+        // From the top, so every caption's rule and every field in the band share a line.
         const int stack = labelHeight + labelGap + controlHeight;
-        auto content = cell.withSizeKeepingCentre(cell.getWidth(),
-                                                  juce::jmin(cell.getHeight(), stack));
+        auto content = cell.withHeight(juce::jmin(cell.getHeight(), stack));
 
         if (label != nullptr)
             label->setBounds(content.removeFromTop(labelHeight));
@@ -308,39 +309,36 @@ namespace Celine
 
     void ControlStrip::resized()
     {
-        viewport.setBounds(getLocalBounds().reduced(padding, 4));
+        viewport.setBounds(getLocalBounds().reduced(padding));
 
-        // Fixed-width cells; the content shrinks by the scrollbar's height when it scrolls.
+        // Fixed-width cells, each a heading over a field the cell's width less the gap;
+        // the content shrinks by the scrollbar's height when it scrolls.
         const int count = static_cast<int>(widgets.size());
-        const bool scrolling = count * cellWidth > viewport.getWidth();
+        const int contentWidth = count * cellWidth - cellGap;
+        const bool scrolling = contentWidth > viewport.getWidth();
 
-        content.setSize(juce::jmax(viewport.getWidth(), count * cellWidth),
+        content.setSize(juce::jmax(viewport.getWidth(), contentWidth),
                         scrolling ? viewport.getMaximumVisibleHeight() : viewport.getHeight());
 
         auto row = content.getLocalBounds();
 
         for (auto& widget : widgets)
         {
-            auto cell = row.removeFromLeft(cellWidth);
+            auto cell = row.removeFromLeft(cellWidth).withTrimmedRight(cellGap);
+
+            // Every cell is a knob's height, so all the captions share a line; a switch's
+            // field sits level with the knob's cap.
+            const auto area = layOutCell(cell, widget.label.get(), knobSize + valueHeight);
 
             if (widget.slider != nullptr)
-            {
-                // Knob cap above its value box.
-                const auto face = layOutCell(cell, widget.label.get(), knobSize + valueHeight);
-                widget.slider->setBounds(face.withSizeKeepingCentre(cellWidth - 4, knobSize + valueHeight));
-            }
-            else if (widget.toggle != nullptr)
-            {
-                const auto pill = layOutCell(cell, widget.label.get(), toggleHeight);
-                widget.toggle->setBounds(
-                    pill.withSizeKeepingCentre(juce::jmin(toggleWidth, cell.getWidth() - 4), toggleHeight));
-            }
-            else if (widget.lever != nullptr)
-            {
-                const auto pill = layOutCell(cell, widget.label.get(), toggleHeight);
-                widget.lever->setBounds(
-                    pill.withSizeKeepingCentre(juce::jmin(toggleWidth + 20, cell.getWidth() - 4), toggleHeight));
-            }
+                widget.slider->setBounds(area);
+
+            const auto field = area.withTrimmedBottom(valueHeight).withSizeKeepingCentre(area.getWidth(), fieldHeight);
+
+            for (auto* control : { (juce::Component*) widget.toggle.get(),
+                                   (juce::Component*) widget.lever.get() })
+                if (control != nullptr)
+                    control->setBounds(field);
         }
     }
 
@@ -361,10 +359,8 @@ namespace Celine
 
     juce::Rectangle<float> LeverSwitch::trackBounds() const
     {
-        // The toggle's height, one stop wider.
-        const auto bounds = getLocalBounds().toFloat();
-        const float h = juce::jmin(bounds.getHeight(), 20.0f);
-        return bounds.withSizeKeepingCentre(juce::jmin(bounds.getWidth(), h * 2.8f), h);
+        // The whole field.
+        return getLocalBounds().toFloat();
     }
 
     int LeverSwitch::stopAt(float x) const
@@ -379,28 +375,46 @@ namespace Celine
 
     void LeverSwitch::paint(juce::Graphics& g)
     {
+        // LEAN's Segments: three square stops side by side, the one the lever is on in the
+        // accent -- or, on the stop that connects nothing, in the field's grey with OFF in
+        // it, since nothing is lit there.
         const auto track = trackBounds();
-        const float h = track.getHeight();
-        const bool lit = position != offPosition;
-        const float alpha = isEnabled() ? 1.0f : 0.45f;
 
-        g.setColour((lit ? Theme::accent() : Theme::pill().darker(0.18f)).withMultipliedAlpha(alpha));
-        g.fillRoundedRectangle(track, h * 0.5f);
-
-        const float inset = 2.0f, dot = h - 2.0f * inset;
-        const float travel = track.getWidth() - dot - 2.0f * inset;
-        const auto stopX = [&](int k)
-        { return track.getX() + inset + travel * static_cast<float>(k) / static_cast<float>(positions - 1); };
-
-        // A dot at each stop the lever is not on.
-        g.setColour(Theme::panel().withMultipliedAlpha(0.55f * alpha));
+        if (! isEnabled())
+            g.beginTransparencyLayer(0.45f);
 
         for (int k = 0; k < positions; ++k)
-            if (k != position)
-                g.fillEllipse(juce::Rectangle<float>(4.0f, 4.0f).withCentre({stopX(k) + dot * 0.5f, track.getCentreY()}));
+        {
+            const auto stop = track.withWidth(track.getWidth() / (float) positions)
+                                  .withX(track.getX() + track.getWidth() * (float) k / (float) positions)
+                                  .reduced(0.5f, 0.0f);
+            const bool on = k == position;
+            const bool lit = on && position != offPosition;
 
-        g.setColour(Theme::panel().withMultipliedAlpha(alpha));
-        g.fillEllipse(stopX(position), track.getY() + inset, dot, dot);
+            Ui::drawField(g, stop, false, false);
+
+            if (lit)
+            {
+                g.setColour(Theme::accent());
+                g.fillRect(stop);
+            }
+
+            // The throws lettered from the right, A first, as the drawings letter them; the
+            // stop that connects nothing is not a throw.
+            int throwsToTheRight = 0;
+            for (int j = k + 1; j < positions; ++j)
+                if (j != offPosition)
+                    ++throwsToTheRight;
+
+            const juce::String word = k == offPosition ? juce::String("OFF")
+                                                       : juce::String::charToString((juce::juce_wchar) ('A' + throwsToTheRight));
+            Ui::text(g, word, stop, on ? Ui::bold(9.0f) : Ui::medium(9.0f),
+                     lit ? juce::Colours::white : on ? Theme::phInk() : Theme::phDim(),
+                     juce::Justification::centred);
+        }
+
+        if (! isEnabled())
+            g.endTransparencyLayer();
     }
 
     void LeverSwitch::mouseDown(const juce::MouseEvent& event)

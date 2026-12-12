@@ -8,6 +8,18 @@
 namespace Celine
 {
     //==========================================================================
+    /** A control's caption in the band, drawn as LEAN's sheet heading (small spaced
+        capitals over a rule, `Ui::Sheet::drawHeading`) in Céline's accents: white words
+        over a purple rule. A Label still, so it keeps its text and accessible name, but
+        it paints itself. */
+    class HeadingLabel : public juce::Label
+    {
+       public:
+        using juce::Label::Label;
+        void paint(juce::Graphics&) override;
+    };
+
+    //==========================================================================
     /** A three-position lever for ON-OFF-ON and ON-ON-ON switches (two-position switches
         use a toggle). Click or drag to a stop. Unlit on the position that connects nothing. */
     class LeverSwitch : public juce::Component
@@ -63,16 +75,17 @@ namespace Celine
         /** A control moved to `position`; these are the drawn parts it works. */
         std::function<void(const std::vector<int>& elementIds, float position)> onControlMoved;
 
-        /** Height of the strip: caption, knob and value, plus room for the scrollbar. */
-        static constexpr int preferredHeight = 92;
+        /** Height of the strip: caption, knob and value, padding, and room for the
+            scrollbar. */
+        static constexpr int preferredHeight = 102;
 
-        /** Space between the bar's edge and its controls. */
-        static constexpr int padding = 6;
+        /** Space between the bar's edge and its controls (LEAN's Space::inner). */
+        static constexpr int padding = 8;
 
         /** Width needed to show every control without scrolling. */
         int getPreferredWidth() const noexcept
         {
-            return static_cast<int>(widgets.size()) * cellWidth + 2 * padding;
+            return static_cast<int>(widgets.size()) * cellWidth + 2 * padding - cellGap;
         }
 
         /** True when the circuit has no controls. */
@@ -82,17 +95,28 @@ namespace Celine
         std::function<void()> onContentChanged;
 
         /** Fixed cell width; the strip scrolls instead of squeezing. */
-        static constexpr int cellWidth = 69;
+        static constexpr int cellWidth = 92;
 
-        /** Knob cap size. */
-        static constexpr int knobSize = 42;
+        /** Height of a value field: a switch, the lever, INPUT and OUTPUT. */
+        static constexpr int fieldHeight = 24;
 
-        /** Height of the value under each knob. */
-        static constexpr int valueHeight = 15;
+        /** Caption band (LEAN's Space::sectionHeader), the gap under its rule, and the two
+            together: what a heading takes off the top of a cell. */
+        static constexpr int labelHeight = 18;
+        static constexpr int labelGap = 4;
+        static constexpr int labelBand = labelHeight + labelGap;
 
-        /** Shows an editable value under `knob`, written by `format` and read by `parse`.
-            Call after attaching the parameter, which would otherwise replace these. */
-        static void showValueBelow(juce::Slider& knob, std::function<juce::String(double)> format,
+        /** A pot's knob cap, and the value under it. */
+        static constexpr int knobSize = 40;
+        static constexpr int valueHeight = 16;
+
+        /** Gap between two cells, so two fields are this far apart. */
+        static constexpr int cellGap = 8;
+
+        /** Shows `slider`'s value, written by `format` and read back by `parse`: over it for a
+            bar (INPUT, OUTPUT), under it for a knob. Set the style first; call after
+            attaching the parameter, which would otherwise replace these. */
+        static void showValueBelow(juce::Slider& slider, std::function<juce::String(double)> format,
                                    std::function<double(const juce::String&)> parse);
 
         /** A pot's position as a percentage (the same as the inspector shows). */
@@ -105,8 +129,8 @@ namespace Celine
         static juce::String formatDbu(double dbu);
 
         /** Width of the channel picker. */
-        static constexpr int comboWidth = 97;
-        static constexpr int comboHeight = 27;
+        static constexpr int comboWidth = 104;
+        static constexpr int comboHeight = fieldHeight;
 
         //======================================================================
         /** Lays out a caption over a control, centred in `cell`, and returns the control's
@@ -126,7 +150,7 @@ namespace Celine
             std::unique_ptr<juce::Slider> slider;
             std::unique_ptr<juce::ToggleButton> toggle;
             std::unique_ptr<LeverSwitch> lever;
-            std::unique_ptr<juce::Label> label;
+            std::unique_ptr<HeadingLabel> label;
             std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
             juce::RangedAudioParameter* parameter = nullptr;
             std::vector<int> elementIds;
@@ -140,13 +164,6 @@ namespace Celine
         juce::Component content;
         std::vector<Widget> widgets;
 
-        /** Caption height. */
-        static constexpr int labelHeight = 15;
-        static constexpr int labelGap = 2;
-
-        /** Height of a switch. */
-        static constexpr int toggleHeight = 18;
-        static constexpr int toggleWidth = 53;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ControlStrip)
     };

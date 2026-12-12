@@ -1,7 +1,9 @@
 #include "PluginLookAndFeel.h"
 
+#include <CelineUI/Lean/Controls.h>
+#include <CelineUI/Lean/Style.h>
 #include <CelineUI/EmbeddedAssets.h>
-#include <CelineUI/Fonts.h>
+#include <CelineUI/Theme.h>
 
 using namespace Celine;
 
@@ -14,71 +16,139 @@ PluginLookAndFeel::~PluginLookAndFeel() = default;
 
 void PluginLookAndFeel::applyPalette()
 {
-    LookAndFeelBase::applyPalette();
+    Celine::Lean::LeanLookAndFeel::applyPalette();
 
-    // Knob artwork, tinted once per theme change. Re-read from the binary each time
-    // because tinting modifies the drawable.
+    // Re-read from the binary each time: tinting modifies the drawable.
     knob = Assets::drawable("knob.svg");
-    ioKnob = Assets::drawable("knob_io.svg");
 
-    for (auto* face : { knob.get(), ioKnob.get() })
-        if (face != nullptr)
-            Assets::tint(*face, Theme::textOnPanel());
-
-    // The switches sit on the light panels.
-    setColour(pillSwitchTrackColourId, Theme::pill().darker(0.18f));
-    setColour(pillSwitchDotColourId, Theme::panel());
+    if (knob != nullptr)
+        Assets::tint(*knob, Theme::phDim());
 }
 
-//==============================================================================
 void PluginLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int width, int height,
                                          float sliderPosProportional, float rotaryStartAngle,
                                          float rotaryEndAngle, juce::Slider& slider)
 {
-    // The plugin's own gains get the smooth cap, circuit knobs the fluted one.
-    const auto* cap = slider.getProperties().contains(digitalGainProperty) ? ioKnob.get()
-                                                                          : knob.get();
-
-    if (cap == nullptr)
+    if (knob == nullptr)
     {
-        // No artwork: fall back to JUCE's rotary.
-        LookAndFeel_V4::drawRotarySlider(g, x, y, width, height, sliderPosProportional,
-                                         rotaryStartAngle, rotaryEndAngle, slider);
+        Celine::Lean::LeanLookAndFeel::drawRotarySlider(g, x, y, width, height, sliderPosProportional,
+                                                        rotaryStartAngle, rotaryEndAngle, slider);
         return;
     }
 
     const auto area = juce::Rectangle<int>(x, y, width, height).toFloat();
+    const auto side = juce::jmin(area.getWidth(), area.getHeight());
+    const auto face = area.withSizeKeepingCentre(side, side);
 
-    // Square, like the cap.
-    const auto face = area.withSizeKeepingCentre(juce::jmin(area.getWidth(), area.getHeight()),
-                                                 juce::jmin(area.getWidth(), area.getHeight()));
-
-    const auto angle = rotaryStartAngle
-                     + sliderPosProportional * (rotaryEndAngle - rotaryStartAngle);
+    const auto angle = rotaryStartAngle + sliderPosProportional * (rotaryEndAngle - rotaryStartAngle);
 
     juce::Graphics::ScopedSaveState state(g);
 
-    // The pointer is drawn pointing up, so rotating the cap shows the value.
+    // The pointer is drawn pointing up, so turning the cap shows the value.
     g.addTransform(juce::AffineTransform::rotation(angle, face.getCentreX(), face.getCentreY()));
-    cap->drawWithin(g, face, juce::RectanglePlacement::centred, 1.0f);
+    knob->drawWithin(g, face, juce::RectanglePlacement::centred, slider.isEnabled() ? 1.0f : 0.45f);
+}
+
+//==============================================================================
+void PluginLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int width, int height,
+                                         float sliderPos, float minSliderPos, float maxSliderPos,
+                                         juce::Slider::SliderStyle style, juce::Slider& slider)
+{
+    if (! slider.isBar())
+    {
+        Celine::Lean::LeanLookAndFeel::drawLinearSlider(g, x, y, width, height, sliderPos,
+                                                        minSliderPos, maxSliderPos, style, slider);
+        return;
+    }
+
+    // LEAN's ParameterBox: a field, filled from the left up to the value -- or from zero
+    // where the range runs either side of it. Céline fills it in the accent, at a little
+    // under half, where LEAN uses the value grey: the house purple marks what moves. The
+    // value itself is the slider's text box, laid over the field by JUCE for a bar.
+    const auto bounds = slider.getLocalBounds().toFloat();
+    const bool hovered = slider.isEnabled() && slider.isMouseOverOrDragging();
+    const bool dragging = slider.isMouseButtonDown();
+
+    if (! slider.isEnabled())
+        g.beginTransparencyLayer(0.45f);
+
+    Lean::drawField(g, bounds, hovered, dragging);
+
+    const auto range = slider.getRange();
+    const auto proportion = [&slider](double v) { return (float) slider.valueToProportionOfLength(v); };
+    const float origin = range.getStart() < 0.0 && range.getEnd() > 0.0 ? proportion(0.0) : 0.0f;
+    const float value = proportion(slider.getValue());
+
+    const auto inner = bounds.reduced(1.0f);
+    const float x0 = inner.getX() + inner.getWidth() * juce::jmin(origin, value);
+    const float x1 = inner.getX() + inner.getWidth() * juce::jmax(origin, value);
+
+    g.setColour(Theme::underPointer(Theme::accent().withAlpha(0.45f), hovered, dragging));
+    g.fillRect(juce::Rectangle<float>::leftTopRightBottom(x0, inner.getY(), x1, inner.getBottom()));
+
+    if (! slider.isEnabled())
+        g.endTransparencyLayer();
+}
+
+void PluginLookAndFeel::drawToggleButton(juce::Graphics& g, juce::ToggleButton& button,
+                                         bool shouldDrawButtonAsHighlighted,
+                                         bool shouldDrawButtonAsDown)
+{
+    if (! button.getProperties().contains(pillSwitchProperty))
+    {
+        Celine::Lean::LeanLookAndFeel::drawToggleButton(g, button, shouldDrawButtonAsHighlighted,
+                                                        shouldDrawButtonAsDown);
+        return;
+    }
+
+    // LEAN's Toggle: a cell like the value fields beside it, ON or OFF in it, its rule and
+    // its word lit in the accent while on. Labelled, the name sits left in the label grey
+    // and the field takes the right-hand end.
+    auto bounds = button.getLocalBounds().toFloat();
+    const bool labelled = button.getButtonText().isNotEmpty();
+    const bool on = button.getToggleState();
+    const bool hovered = button.isEnabled() && shouldDrawButtonAsHighlighted;
+
+    if (! button.isEnabled())
+        g.beginTransparencyLayer(0.45f);
+
+    auto field = bounds;
+
+    if (labelled)
+    {
+        field = bounds.removeFromRight(juce::jmin(bounds.getWidth(), 44.0f));
+        Lean::text(g, Lean::upper(button.getButtonText()), bounds.withTrimmedRight(8.0f),
+                   Lean::medium(8.5f), Theme::phLabel());
+    }
+
+    Lean::drawField(g, field, hovered, on);
+    Lean::text(g, on ? "ON" : "OFF", field, Lean::medium(9.0f), on ? Theme::accent() : Theme::phDim(),
+               juce::Justification::centred);
+
+    if (! button.isEnabled())
+        g.endTransparencyLayer();
 }
 
 juce::Label* PluginLookAndFeel::createSliderTextBox(juce::Slider& slider)
 {
-    auto* label = LookAndFeelBase::createSliderTextBox(slider);
+    auto* label = Celine::Lean::LeanLookAndFeel::createSliderTextBox(slider);
 
     if (slider.getProperties().contains(panelReadoutProperty))
     {
-        label->setColour(juce::Label::textColourId, Theme::textOnPanel());
-
-        // Editing colours for the light panel; the label passes them to its editor.
-        label->setColour(juce::Label::textWhenEditingColourId, Theme::textOnPanel());
-        label->setColour(juce::CaretComponent::caretColourId, Theme::textOnPanel());
+        // Over the field, so nothing behind the words: the field and its fill show through.
+        label->setColour(juce::Label::backgroundColourId, juce::Colours::transparentBlack);
+        label->setColour(juce::Label::outlineColourId, juce::Colours::transparentBlack);
+        label->setColour(juce::Label::textColourId, Theme::phInk());
+        label->setColour(juce::Label::textWhenEditingColourId, Theme::phInk());
+        label->setColour(juce::Label::backgroundWhenEditingColourId, Theme::phWell());
+        label->setColour(juce::Label::outlineWhenEditingColourId, Theme::accent());
+        label->setColour(juce::CaretComponent::caretColourId, Theme::phInk());
         label->setColour(juce::TextEditor::highlightColourId, Theme::accent().withAlpha(0.35f));
-        label->setColour(juce::TextEditor::highlightedTextColourId, Theme::textOnPanel());
-        label->setFont(Fonts::light(Theme::bandValueFontHeight));
+        label->setColour(juce::TextEditor::highlightedTextColourId, Theme::phInk());
+        label->setFont(Lean::mono(9.5f));
+        label->setJustificationType(juce::Justification::centred);
 
-        // Keep the text centred while editing.
+        // Centred while editing too.
         label->onEditorShow = [label]
         {
             if (auto* editor = label->getCurrentTextEditor())
@@ -89,17 +159,33 @@ juce::Label* PluginLookAndFeel::createSliderTextBox(juce::Slider& slider)
     return label;
 }
 
+juce::Font PluginLookAndFeel::getTextButtonFont(juce::TextButton& button, int buttonHeight)
+{
+    if (button.getProperties().contains(primaryButtonProperty))
+        return Lean::spaced(Lean::bold(9.0f), 1.0f);
+
+    return Celine::Lean::LeanLookAndFeel::getTextButtonFont(button, buttonHeight);
+}
+
+juce::Font PluginLookAndFeel::getComboBoxFont(juce::ComboBox& box)
+{
+    if (box.getProperties().contains(inspectorFieldProperty))
+        return Celine::Lean::LeanLookAndFeel::getComboBoxFont(box);
+
+    return Lean::medium(10.0f);
+}
+
 void PluginLookAndFeel::positionComboBoxText(juce::ComboBox& box, juce::Label& label)
 {
     if (! box.getProperties().contains(inspectorFieldProperty))
     {
-        LookAndFeelBase::positionComboBoxText(box, label);
+        Celine::Lean::LeanLookAndFeel::positionComboBoxText(box, label);
         return;
     }
 
     // Left-aligned at the text fields' indent; the chevron keeps the right end.
     label.setBorderSize(juce::BorderSize<int>(0));
-    label.setBounds(10, 0, juce::jmax(0, box.getWidth() - 10 - 30), box.getHeight());
-    label.setFont(Fonts::light(14.0f));
+    label.setBounds(8, 0, juce::jmax(0, box.getWidth() - 8 - 24), box.getHeight());
+    label.setFont(Lean::medium(9.5f));
     label.setJustificationType(juce::Justification::centredLeft);
 }
