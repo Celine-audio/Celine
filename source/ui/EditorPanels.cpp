@@ -3,6 +3,7 @@
 #include <numeric>
 
 #include "PluginLookAndFeel.h"
+#include "Lean.h"
 #include <CelineUI/EmbeddedAssets.h>
 #include <CelineUI/Fonts.h>
 #include <CelineUI/Theme.h>
@@ -1710,36 +1711,201 @@ namespace Celine
              + juce::GlyphArrangement::getStringWidth(Fonts::light(height), rest);
     }
 
-    void ElementInspector::ShortcutList::paint(juce::Graphics& g)
+    namespace
     {
-        const auto height = getFont().getHeight();
-        const auto keyFont = Fonts::bold(height);
-        const auto restFont = Fonts::light(height);
-        const auto inset = getBorderSize();
-        auto row = getLocalBounds().toFloat().withTrimmedLeft((float) inset.getLeft())
-                                            .withTrimmedTop((float) inset.getTop())
-                                            .withHeight(height);
+        /** The list's measures, as the design draws them. */
+        constexpr float listHeaderHeight = 14.0f, headerGap = 4.0f, rowHeight = 18.0f, sectionGap = 10.0f;
 
-        // The keys in the page's ink, what they do in the grey: the keys are what you read
-        // down the list for.
-        for (const auto& line : juce::StringArray::fromLines(getText()))
+        /** A key, as a keycap: its letters in bold mono on a control tile with a rule round it. */
+        float drawKeycap(juce::Graphics& g, const juce::String& key, juce::Point<float> at)
         {
-            const auto [key, rest] = split(line);
-            auto area = row;
+            const auto font = Fonts::font(Fonts::Weight::MonoBold, 11.2f);
+            const float width = juce::jmax(16.0f, juce::GlyphArrangement::getStringWidth(font, key) + 7.0f);
+            const auto cap = juce::Rectangle<float>(at.x, at.y - 7.0f, width, 14.0f);
 
-            if (key.isNotEmpty())
+            g.setColour(Theme::phControl());
+            g.fillRect(cap);
+            g.setColour(Theme::phFaint());
+            g.drawRect(cap, 1.0f);
+            Ui::text(g, key, cap, font, Theme::phInk(), juce::Justification::centred);
+            return width;
+        }
+
+        /** An icon from the design's 12 by 12 drawings, stroked from the point on its left, centred on it. */
+        void drawIcon(juce::Graphics& g, const juce::String& svgPath, juce::Point<float> at, juce::Colour colour)
+        {
+            auto path = juce::Drawable::parseSVGPath(svgPath);
+            path.applyTransform(juce::AffineTransform::translation(at.x, at.y - 6.0f));
+            g.setColour(colour);
+            g.strokePath(path, juce::PathStrokeType(1.1f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+
+        /** A mouse, its buttons and wheel drawn in grey and the one that does the thing in the
+            accent; or a trackpad with the fingers on it. */
+        enum class Gesture { rightDrag, wheel, rightClick, middleClick, twoFingers, pinch };
+
+        void drawGesture(juce::Graphics& g, Gesture gesture, juce::Point<float> at)
+        {
+            const auto grey = Theme::phDim();
+            const auto accent = Theme::accent();
+            const float x = at.x, y = at.y;
+
+            if (gesture == Gesture::twoFingers || gesture == Gesture::pinch)
             {
-                g.setFont(keyFont);
-                g.setColour(Theme::phInk());
-                const auto keyWidth = juce::GlyphArrangement::getStringWidth(keyFont, key);
-                g.drawText(key, area.removeFromLeft(keyWidth + 1.0f), juce::Justification::centredLeft, false);
+                g.setColour(grey);
+                g.drawRoundedRectangle(x + 1.0f, y - 5.0f, 12.0f, 10.0f, 1.5f, 1.0f);
+                g.setColour(accent);
+
+                if (gesture == Gesture::twoFingers)
+                {
+                    g.fillEllipse(x + 4.2f, y - 1.3f, 2.6f, 2.6f);
+                    g.fillEllipse(x + 7.2f, y - 1.3f, 2.6f, 2.6f);
+                }
+                else
+                {
+                    g.drawLine(x + 4.0f, y + 2.5f, x + 6.0f, y + 0.5f, 1.2f);
+                    g.drawLine(x + 10.0f, y - 2.5f, x + 8.0f, y - 0.5f, 1.2f);
+                    g.fillEllipse(x + 2.5f, y + 1.8f, 2.2f, 2.2f);
+                    g.fillEllipse(x + 9.3f, y - 4.0f, 2.2f, 2.2f);
+                }
+                return;
             }
 
-            g.setFont(restFont);
-            g.setColour(Theme::phDim());
-            g.drawText(rest, area, juce::Justification::centredLeft, false);
+            // The mouse: a body, a line across under the buttons, one down between them.
+            const auto body = juce::Rectangle<float>(x + 1.0f, y - 7.0f, 10.0f, 14.0f);
+            g.setColour(grey);
+            g.drawRoundedRectangle(body, 5.0f, 1.0f);
+            g.fillRect(body.getX(), y - 1.5f, body.getWidth(), 1.0f);
 
-            row.translate(0.0f, height);
+            const bool wheel = gesture == Gesture::wheel || gesture == Gesture::middleClick;
+
+            if (! wheel)
+                g.fillRect(x + 5.5f, body.getY(), 1.0f, 5.5f);
+
+            g.setColour(accent);
+
+            if (wheel)
+                g.fillRoundedRectangle(x + 5.0f, y - 5.5f, 2.0f, 3.2f, 1.0f);
+            else
+            {
+                juce::Path button;
+                button.startNewSubPath(x + 6.5f, y - 6.4f);
+                button.addCentredArc(x + 6.5f, y - 2.0f, 3.9f, 4.4f, 0.0f, 0.0f, juce::MathConstants<float>::halfPi, false);
+                button.lineTo(x + 6.5f, y - 2.0f);
+                button.closeSubPath();
+                g.fillPath(button);
+            }
+
+            // A click: a dot under the mouse.
+            if (gesture == Gesture::rightClick || gesture == Gesture::middleClick)
+                g.fillEllipse(x + 7.8f, y + 3.8f, 4.4f, 4.4f);
+        }
+    } // namespace
+
+    int ElementInspector::ShortcutList::preferredHeight()
+    {
+        // Tools (3 rows), the parts (5 rows of two), editing (1), the mouse (3 rows of two).
+        const float sections = 4.0f * (listHeaderHeight + headerGap) + 3.0f * sectionGap;
+        return (int) std::ceil(sections + (3.0f + 5.0f + 1.0f + 3.0f) * rowHeight) + 4;
+    }
+
+    void ElementInspector::ShortcutList::paint(juce::Graphics& g)
+    {
+        // Grouped by what the keys do, each group a small heading over a purple rule; keys as
+        // keycaps, the tools and the mouse with a small drawing each, what they do in grey.
+        const auto body = Ui::medium(8.3f);
+        const auto header = Ui::spaced(Ui::medium(7.4f), 1.2f);
+        const auto width = (float) getWidth();
+        float y = 0.0f;
+
+        const auto section = [&](const juce::String& title)
+        {
+            Ui::textOnCaps(g, title, { 0.0f, y, width, listHeaderHeight - 1.0f }, header, Theme::phInk());
+            g.setColour(Theme::accent().withAlpha(0.55f));
+            g.fillRect(0.0f, y + listHeaderHeight - 1.0f, width, 1.0f);
+            y += listHeaderHeight + headerGap;
+        };
+
+        const auto words = [&](const juce::String& text, float x, float rowY, float right)
+        {
+            Ui::text(g, text, { x, rowY - rowHeight * 0.5f, right - x, rowHeight }, body, Theme::phDim());
+        };
+
+        // Tools.
+        section("TOOLS");
+        {
+            struct Tool { const char* key; const char* icon; const char* name; };
+            const Tool tools[] = {
+                { "S", "M2 1 L2 10 L4.6 7.6 L6.4 11 L7.8 10.3 L6 7 L9.5 7 Z", "Select" },
+                { "X", "M2 3 H10 M4.5 3 V1.6 H7.5 V3 M3 3 L3.6 10.5 H8.4 L9 3 M5 5 V9 M7 5 V9", "Delete tool" },
+                { "F", "M1 4 V1 H4 M8 1 H11 V4 M11 8 V11 H8 M4 11 H1 V8 M4 5 H8 V7 H4 Z", "Fit to screen" },
+            };
+
+            for (const auto& tool : tools)
+            {
+                const float mid = y + rowHeight * 0.5f;
+                const float cap = drawKeycap(g, tool.key, { 0.0f, mid });
+                drawIcon(g, tool.icon, { cap + 8.0f, mid }, Theme::accent());
+                words(tool.name, cap + 28.0f, mid, width);
+                y += rowHeight;
+            }
+        }
+
+        y += sectionGap;
+        section("PLACE A PART");
+        {
+            const char* parts[][2] = { { "W", "Wire" }, { "G", "Ground" }, { "I", "Input" }, { "O", "Output" },
+                                       { "R", "Resistor" }, { "C", "Capacitor" }, { "L", "Inductor" }, { "D", "Diode" },
+                                       { "T", "Transistor" }, { "B", "Box" } };
+
+            for (int i = 0; i < 10; ++i)
+            {
+                const float x = (i % 2) * width * 0.5f;
+                const float mid = y + (float) (i / 2) * rowHeight + rowHeight * 0.5f;
+                const float cap = drawKeycap(g, parts[i][0], { x, mid });
+                words(parts[i][1], x + cap + 8.0f, mid, x + width * 0.5f);
+            }
+
+            y += 5.0f * rowHeight;
+        }
+
+        y += sectionGap;
+        section("EDIT");
+        {
+           #if JUCE_MAC
+            const juce::String modifier = juce::String::fromUTF8("\xe2\x8c\x98");
+           #else
+            const juce::String modifier = "CTRL ";
+           #endif
+            const juce::String keys[] = { modifier + "R", modifier + "F", "DEL" };
+            const char* names[] = { "Rotate", "Flip", "Remove" };
+            const float mid = y + rowHeight * 0.5f;
+
+            for (int i = 0; i < 3; ++i)
+            {
+                const float x = (float) i * width / 3.0f;
+                const float cap = drawKeycap(g, keys[i], { x, mid });
+                words(names[i], x + cap + 5.0f, mid, x + width / 3.0f);
+            }
+
+            y += rowHeight;
+        }
+
+        y += sectionGap;
+        section("MOUSE AND TRACKPAD");
+        {
+            struct Row { Gesture gesture; const char* name; };
+            const Row rows[] = { { Gesture::rightDrag, "Right-drag pans" },        { Gesture::wheel, "Wheel zooms" },
+                                 { Gesture::rightClick, "Right-click: actions" },  { Gesture::middleClick, "Middle-click: copy" },
+                                 { Gesture::twoFingers, "Two fingers pan" },       { Gesture::pinch, "Pinch zooms" } };
+
+            for (int i = 0; i < 6; ++i)
+            {
+                const float x = (i % 2) * width * 0.5f;
+                const float mid = y + (float) (i / 2) * rowHeight + rowHeight * 0.5f;
+                drawGesture(g, rows[i].gesture, { x, mid });
+                words(rows[i].name, x + 21.0f, mid, x + width * 0.5f);
+            }
         }
     }
 
@@ -1755,10 +1921,8 @@ namespace Celine
 
     int ElementInspector::hintHeight() const
     {
-        // One row per line; the card is sized so nothing wraps.
-        const auto lines = juce::StringArray::fromLines(hintLabel.getText()).size();
-        return juce::roundToInt(std::ceil(static_cast<float>(lines) * hintLabel.getFont().getHeight()))
-               + 2 * labelBorderY + 2;
+        // The grouped list draws at one size; the card is sized so all of it shows.
+        return ShortcutList::preferredHeight();
     }
 
     int ElementInspector::contentWidth() const

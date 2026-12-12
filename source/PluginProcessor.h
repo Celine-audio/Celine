@@ -204,6 +204,10 @@ public:
         thread. */
     bool paletteCollapsed = false;
 
+    /** Which page the window shows: 0 DESIGN, 1 PLAY, 2 TEST (Celine::Workflow). Kept across
+        editor rebuilds, not saved. Message thread. */
+    int workflow = 0;
+
     /** Whether the probes' and scopes' window is folded to its button, and how each kind is
         shown (AC, triggered: probes first). Kept across editor rebuilds, not saved. Message
         thread. */

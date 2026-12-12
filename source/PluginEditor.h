@@ -17,6 +17,9 @@
 #include "ui/Motion.h"
 #include "ui/ZoomStrip.h"
 #include "ui/ActionBar.h"
+#include "ui/WorkflowTabs.h"
+#include "ui/PlayPage.h"
+#include "ui/TestPage.h"
 
 // Forward-declared: only the standalone build has the definition.
 namespace juce
@@ -80,7 +83,7 @@ private:
     /** The top toolbar; takes its height off `area`. */
     void layOutToolbar (juce::Rectangle<int>& area);
 
-    /** LEAN's masthead, reading "CÉLINE | DESIGNER". */
+    /** LEAN's masthead, reading "CÉLINE | DESIGNER 2". */
     void paintMasthead (juce::Graphics&);
 
     /** How far the masthead's mark and name reach from the window's left edge. */
@@ -122,6 +125,15 @@ private:
     /** The trace window and its button, where the band's layout has put the strip, opened
         as far as tracesOpen has got. */
     void placeTraces();
+
+    /** Shows DESIGN, PLAY or TEST: the sheet and its panels, the amp, or the bench. */
+    void showWorkflow (Celine::Workflow);
+
+    /** The circuit's controls changed: both strips, the band's and the amp head's. */
+    void refreshControls();
+
+    /** What the amp head's plate says: the preset's name and what it is. */
+    void refreshPlayName();
 
     void rebuildCircuit();
     void markPending();
@@ -383,7 +395,7 @@ private:
         }
     };
 
-    BandBar inputBar, outputBar;
+    BandBar inputBar, channelsBar, outputBar;
 
     /** Top of the bottom band. */
     int bandTop = 0;
@@ -444,6 +456,16 @@ private:
     //==========================================================================
     /** The circuit's controls (see ControlStrip). */
     Celine::ControlStrip controlStrip;
+
+    /** DESIGN | PLAY | TEST beside the masthead, and the two pages besides the sheet. Each
+        page covers the page area while it is in front. */
+    Celine::WorkflowTabs workflowTabs;
+    Celine::PlayPage playPage;
+    Celine::TestPage testPage;
+    Celine::Workflow workflow = Celine::Workflow::design;
+
+    /** Whether the inspector and the console were up when DESIGN was left, to put them back. */
+    bool inspectorWasShowing = false, consoleWasShowing = false;
 
     /** The probes' and scopes' live traces, and the button they fold to; both only while
         the sheet has one. `traceHome` is where the window sits open. */

@@ -358,6 +358,10 @@ namespace Celine
             float lineWidth(const juce::String& line) const;
 
             void paint(juce::Graphics&) override;
+
+            /** The height the grouped list is drawn at: tools, the parts' letters, editing, and
+                the mouse and trackpad. */
+            static int preferredHeight();
         };
 
         ShortcutList hintLabel;

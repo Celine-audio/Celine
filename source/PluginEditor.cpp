@@ -21,7 +21,7 @@ namespace
 
 //==============================================================================
 PluginEditor::PluginEditor (PluginProcessor& p)
-    : AudioProcessorEditor (&p), processorRef (p), canvas (p.getSchematic()), controlStrip (p)
+    : AudioProcessorEditor (&p), processorRef (p), canvas (p.getSchematic()), controlStrip (p), playPage (p), testPage (p)
 {
     setLookAndFeel (&lookAndFeel);
 
@@ -47,6 +47,23 @@ PluginEditor::PluginEditor (PluginProcessor& p)
     buildToolbar();
     buildPanels();
     buildBottomBand();
+
+    // PLAY and TEST, each over the page while it is in front (see showWorkflow).
+    addChildComponent (playPage);
+    addChildComponent (testPage);
+
+    playPage.onControlMoved = [this] (const std::vector<int>& ids, float position)
+    { writeControlPositionToSchematic (ids, position); };
+
+    // The cabinet edited on PLAY is the Output terminal's, as the inspector edits it.
+    playPage.onCabinetChanged = [this]
+    {
+        applyCabinetChange();
+        inspector.setElement (canvas.getSelectedElement());
+    };
+
+    workflowTabs.onChange = [this] (Celine::Workflow w) { showWorkflow (w); };
+    addAndMakeVisible (workflowTabs);
 
     // Turning update checks on or off, from the menu or a question, is reported on the status line.
     updates.onChecksChanged = [safe = juce::Component::SafePointer<PluginEditor> (this)] (bool enabled)
@@ -83,7 +100,7 @@ PluginEditor::PluginEditor (PluginProcessor& p)
     // building the strip.
     processorRef.adoptControlPositions();
 
-    controlStrip.refresh();
+    refreshControls();
     updateToolButtons();
     refreshTraces();
     applyMouseHints();
@@ -113,6 +130,9 @@ PluginEditor::PluginEditor (PluginProcessor& p)
         if (safe != nullptr)
             safe->canvas.zoomToFit();
     });
+
+    // The page the last window showed.
+    showWorkflow (static_cast<Celine::Workflow> (juce::jlimit (0, 2, processorRef.workflow)));
 
     // The first-run question is asked from the timer (see offerPresetFolderOnFirstRun).
     startTimerHz (15);
@@ -384,7 +404,10 @@ void PluginEditor::buildPanels()
     inspector.onControlEdited = [this]
     {
         if (const auto* element = canvas.getSelectedElement())
+        {
             controlStrip.pushPositionFor (element->id);
+            playPage.pushPositionFor (element->id);
+        }
 
         markPresetModified();
         canvas.repaint();
@@ -402,6 +425,7 @@ void PluginEditor::buildBottomBand()
 {
     // First, so the knobs and captions are in front of their bars.
     root.addAndMakeVisible (inputBar);
+    root.addAndMakeVisible (channelsBar);
     root.addAndMakeVisible (outputBar);
 
     // Tooltips are set with the readouts (see applyLevelReadouts).
@@ -483,7 +507,11 @@ void PluginEditor::schematicChangedExternally()
     canvas.refresh();
     canvas.zoomToFit();
     inspector.setElement (nullptr);
-    controlStrip.refresh();
+    refreshControls();
+
+    // What the bench measured is another sheet's; the cabinet may be another file.
+    testPage.sheetChanged();
+    playPage.refreshCabinet();
 
     // Mirror whatever preset metadata the processor now holds (set by loadPresetFile()
     // or setStateInformation(), or cleared by a bare restoreDocument()).
@@ -667,7 +695,7 @@ void PluginEditor::rebuildCircuit()
     pendingRebuild = false;
     refreshRebuildButtonColour();
 
-    controlStrip.refresh();
+    refreshControls();
 
     const auto parts = juce::String (processorRef.getSchematic().getElements().size());
     const auto issues = static_cast<int> (result.diagnostics.size());
@@ -763,6 +791,8 @@ void PluginEditor::timerCallback()
 
     // Switch buttons have no attachment; keep them in step with the parameter.
     controlStrip.syncToggles();
+    playPage.syncToggles();
+    refreshPlayName();
 
     // Free the circuit the last Rebuild faded out (the audio thread can't).
     processorRef.releaseFadedCircuits();
@@ -1036,6 +1066,7 @@ void PluginEditor::applyCabinetChange()
     markPresetModified();
 
     const auto problem = processorRef.refreshCabinet();
+    playPage.refreshCabinet();
 
     // Not an error: the setting is kept and the signal passes without it.
     if (problem.isNotEmpty())
@@ -1526,7 +1557,7 @@ void PluginEditor::showSettingsMenu()
                 return;
 
             const auto result = safe->processorRef.setOversamplingFactor (factor);
-            safe->controlStrip.refresh();
+            safe->refreshControls();
 
             if (! result.isValid())
             {
@@ -1879,53 +1910,56 @@ void PluginEditor::layOutToolbar (juce::Rectangle<int>& area)
     toolbar.setRight (rebuildButton.getX());
 
     // --------------------------------------------------------------------------
-    // The masthead's mark and name are painted (Ui::drawMasthead); undo and redo stand
-    // a group's gap after the name, abutting in one housing.
+    // Left to right after the masthead's mark and name (painted, Ui::drawMasthead), each a
+    // group's gap from the last: DESIGN | PLAY | TEST; the library, Save, Load, the preset
+    // field as wide as the room leaves it, and Import; undo and redo in their housing; then
+    // Rebuild. Import, undo, redo and Rebuild act on the drawing, so only DESIGN has them.
+    const bool designing = workflow == Celine::Workflow::design;
+
+    rebuildButton.setVisible (designing);
+    importButton->setVisible (designing);
+    actionButton (Action::Undo).setVisible (designing);
+    actionButton (Action::Redo).setVisible (designing);
+
+    if (! designing)
+        toolbar.setRight (bypassButton->getX() - groupGap);
+
     toolbar.removeFromLeft (juce::jmin (toolbar.getWidth(), mastheadWidth() + groupGap));
 
-    undoRedoHousing = toolbar.removeFromLeft (size * 2).withSizeKeepingCentre (size * 2, size);
-    actionButton (Action::Undo).setBounds (undoRedoHousing.withWidth (size));
-    actionButton (Action::Redo).setBounds (undoRedoHousing.withTrimmedLeft (size));
+    workflowTabs.setBounds (toolbar.removeFromLeft (Celine::WorkflowTabs::preferredWidth).withSizeKeepingCentre (Celine::WorkflowTabs::preferredWidth, size));
+    toolbar.removeFromLeft (groupGap);
 
-    // --------------------------------------------------------------------------
-    // Save, Load, the preset field and Import, centred on the window rather than on the
-    // room between the end groups, which are not the same width; kept clear of both where
-    // the window is too narrow for that.
+    undoRedoHousing = {};
+
+    if (designing)
     {
-        const int sideMargin = groupGap - gap;
+        undoRedoHousing = toolbar.removeFromRight (size * 2).withSizeKeepingCentre (size * 2, size);
+        actionButton (Action::Undo).setBounds (undoRedoHousing.withWidth (size));
+        actionButton (Action::Redo).setBounds (undoRedoHousing.withTrimmedLeft (size));
+        toolbar.removeFromRight (groupGap);
 
-        constexpr int buttonsInGroup = 3;
-        const int available = toolbar.getWidth() - buttonsInGroup * (size + gap) - 2 * sideMargin;
-        const int fieldWidth = juce::jlimit (0, Celine::Theme::presetWidth, available);
-        const int groupWidth = buttonsInGroup * (size + gap) + fieldWidth;
+        importButton->setBounds (toolbar.removeFromRight (size).withSizeKeepingCentre (size, size));
+        toolbar.removeFromRight (gap);
+    }
 
-        // Hide the field when too narrow to read; the buttons stay.
-        presetsButton.setVisible (fieldWidth >= 56);
+    place (*saveButton);
+    place (*loadButton);
 
-        const int lowest = toolbar.getX() + sideMargin;
-        const int highest = juce::jmax (lowest, toolbar.getRight() - sideMargin - groupWidth);
-        const int left = juce::jlimit (lowest, highest, root.getWidth() / 2 - groupWidth / 2);
-        toolbar.removeFromLeft (left - toolbar.getX());
+    // The preset field takes the rest; hidden when too narrow to read, the buttons stay.
+    const int fieldWidth = juce::jmax (0, toolbar.getWidth());
+    presetsButton.setVisible (fieldWidth >= 56);
+    presetsButton.setBounds (toolbar.withSizeKeepingCentre (fieldWidth, size));
 
-        place (*saveButton);
-        place (*loadButton);
-        presetsButton.setBounds (toolbar.removeFromLeft (fieldWidth)
-                                     .withSizeKeepingCentre (fieldWidth, size));
+    // The folder icon at the field's right end; the field keeps that space clear.
+    {
+        constexpr int inset = 3;
+        const auto end = presetsButton.getBounds().reduced (inset);
+        const int icon = end.getHeight();
 
-        // The folder icon at the field's right end; the field keeps that space clear.
-        {
-            constexpr int inset = 3;
-            const auto end = presetsButton.getBounds().reduced (inset);
-            const int icon = end.getHeight();
-
-            presetFolderButton->setBounds (end.withLeft (end.getRight() - icon));
-            presetFolderButton->setVisible (presetsButton.isVisible());
-            presetsButton.setTrailingSpace (icon + inset);
-            presetLibrary.setFieldTrailingSpace (icon + 2 * inset);
-        }
-
-        toolbar.removeFromLeft (gap);
-        place (*importButton);
+        presetFolderButton->setBounds (end.withLeft (end.getRight() - icon));
+        presetFolderButton->setVisible (presetsButton.isVisible());
+        presetsButton.setTrailingSpace (icon + inset);
+        presetLibrary.setFieldTrailingSpace (icon + 2 * inset);
     }
 }
 
@@ -1933,8 +1967,8 @@ namespace
 {
     /** What the masthead calls the plugin after the house mark. The mark already says
         CÉLINE, and the product name is Celine, so LEAN's masthead would read "CÉLINE |
-        CELINE"; this one reads "CÉLINE | DESIGNER", as the old wordmark did. */
-    const juce::String mastheadName { "DESIGNER" };
+        CELINE"; this one reads "CÉLINE | DESIGNER 2", the old wordmark's name and the version. */
+    const juce::String mastheadName { "DESIGNER 2" };
 
     juce::Font mastheadFont() { return Ui::spaced (Ui::heavy (15.0f), 3.0f); }
 }
@@ -2005,12 +2039,11 @@ void PluginEditor::layOutBand()
     if (area.isEmpty() || row.isEmpty())
         return;
 
-    // INPUT, and OUTPUT over CHANNELS, each in a box just big enough for it: a heading
-    // over a field, padded all round, the field as wide as a knob's cell. Both are centred
-    // on the knob strip's middle line, so the three read as one row; INPUT's box lines up
-    // with the palette's left edge and OUTPUT's with the inspector's right, where they
-    // stand whether those are showing or not, so the band never moves. The stacked box is
-    // taller than the strip and stands proud of it, top and bottom alike.
+    // INPUT, CHANNELS and OUTPUT, each in a box of one size: a heading over a field, padded
+    // all round, the field as wide as a knob's cell. All three are centred on the knob
+    // strip's middle line, so the band reads as one row; INPUT's box lines up with the
+    // palette's left edge, CHANNELS beside it, and OUTPUT's with the inspector's right,
+    // where they stand whether those are showing or not, so the band never moves.
     constexpr int fieldWidth = Strip::cellWidth - Strip::cellGap;
     constexpr int pad = Strip::padding;
     constexpr int stack = Strip::labelBand + Strip::fieldHeight;
@@ -2035,13 +2068,17 @@ void PluginEditor::layOutBand()
     auto inputContent = inputBox.reduced (pad);
     placeField (inputContent, inputSlider, inputLabel);
 
-    const auto outputBox = boxAt (inspectorHome.getRight() - boxWidth, 2);
+    const auto channelsBox = boxAt (inputBox.getRight() + pad, 1);
+    channelsBar.setBounds (channelsBox);
+    auto channelsContent = channelsBox.reduced (pad);
+    placeField (channelsContent, channelModeBox, channelModeLabel);
+
+    const auto outputBox = boxAt (inspectorHome.getRight() - boxWidth, 1);
     outputBar.setBounds (outputBox);
     auto outputContent = outputBox.reduced (pad);
     placeField (outputContent, outputSlider, outputLabel);
-    placeField (outputContent, channelModeBox, channelModeLabel);
 
-    row.setLeft (inputBox.getRight());
+    row.setLeft (channelsBox.getRight());
     row.setRight (outputBox.getX());
 
     // The circuit's controls: a bar as wide as they are, centred on the window if there
@@ -2237,7 +2274,91 @@ void PluginEditor::resized()
     layOutToolbar (area);
     layOutPanels (area);
 
+    // PLAY and TEST fill LEAN's page, as the sheet does.
+    playPage.setBounds (page);
+    testPage.setBounds (page);
+
     // Kept under the field.
     if (isPresetLibraryShowing())
         placePresetLibrary();
+}
+
+//==============================================================================
+void PluginEditor::refreshControls()
+{
+    controlStrip.refresh();
+    playPage.refreshControls();
+}
+
+void PluginEditor::refreshPlayName()
+{
+    const auto name = processorRef.presetName;
+    const auto kind = processorRef.presetIsFactory ? juce::String ("FACTORY PRESET")
+                    : name.isNotEmpty()            ? juce::String ("PRESET")
+                                                   : juce::String ("UNSAVED SHEET");
+
+    playPage.setSheetName (name, processorRef.presetModified ? kind + juce::String::fromUTF8 (" \xc2\xb7 MODIFIED") : kind);
+}
+
+void PluginEditor::showWorkflow (Celine::Workflow w)
+{
+    const bool leavingDesign = workflow == Celine::Workflow::design && w != Celine::Workflow::design;
+    const bool returning = workflow != Celine::Workflow::design && w == Celine::Workflow::design;
+
+    workflow = w;
+    processorRef.workflow = static_cast<int> (w);
+    workflowTabs.setWorkflow (w, juce::dontSendNotification);
+
+    if (isPresetLibraryShowing())
+        closePresetLibrary();
+
+    // The sheet and everything over it are DESIGN's. Hidden, not just covered, so the sheet
+    // takes no keys and the traces stop reading while another page is in front.
+    if (leavingDesign)
+    {
+        inspectorWasShowing = inspector.isVisible();
+        consoleWasShowing = console.isVisible();
+        hideActions();
+    }
+
+    const bool designing = w == Celine::Workflow::design;
+
+    for (auto* c : std::initializer_list<juce::Component*> { &canvas, &palette, &zoomStrip, &inputBar, &channelsBar, &outputBar,
+                                                             &inputSlider, &outputSlider, &channelModeBox, &inputLabel,
+                                                             &outputLabel, &channelModeLabel })
+        c->setVisible (designing);
+
+    if (! designing)
+    {
+        for (auto* c : std::initializer_list<juce::Component*> { &inspector, &console, &traceWindow, &traceButton,
+                                                                 &controlStrip })
+            c->setVisible (false);
+    }
+    else if (returning)
+    {
+        inspector.setVisible (inspectorWasShowing);
+        console.setVisible (consoleWasShowing);
+    }
+
+    playPage.setVisible (w == Celine::Workflow::play);
+    testPage.setVisible (w == Celine::Workflow::test);
+
+    if (w == Celine::Workflow::play)
+    {
+        refreshPlayName();
+        playPage.refreshCabinet();
+        playPage.toFront (false);
+    }
+    else if (w == Celine::Workflow::test)
+    {
+        testPage.toFront (false);
+    }
+
+    // The toolbar changes with the page; the band and the traces come back with DESIGN.
+    resized();
+
+    if (designing && canvas.isShowing())
+        canvas.grabKeyboardFocus();
+
+    repaint();
 }
