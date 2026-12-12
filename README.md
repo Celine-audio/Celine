@@ -29,7 +29,7 @@
 </p>
 
 <p align="center">
-  <img alt="Céline's editor with a diode clipper on the sheet: the parts palette and zoom card on the left, the circuit in the centre (input through a 10k resistor into two antiparallel 1N4148 diodes to ground, then a 100k Volume pot to the output), the shortcuts card on the right, and Input, Volume, Output and Channels along the bottom." src="docs/screenshots/interface.png" width="900">
+  <img alt="Céline's editor sliding a resistor, placing two antiparallel 1N4148 diodes and rebuilding the schematic, then sweeping input gain and volume while watching the live scope clip." src="docs/screenshots/interface.gif" width="900">
 </p>
 
 > [!WARNING]
