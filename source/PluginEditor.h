@@ -325,10 +325,6 @@ private:
         report an old load. */
     int reportedInputFileLoads = 0;
 
-    /** The preset being loaded, so schematicChangedExternally(), which runs later on the
-        message thread, knows it was a preset load and keeps the name. */
-    juce::File presetBeingLoaded;
-
     /** Updates the preset field. Called wherever the loaded preset changes. */
     void setLoadedPreset (const juce::File& file);
     void setLoadedFactoryPreset (const juce::String& name);

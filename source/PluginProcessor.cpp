@@ -1365,6 +1365,16 @@ bool PluginProcessor::restoreDocument (const juce::ValueTree& document)
 
         // The restored parameters are the truth; make the parts agree.
         adoptControlPositions();
+
+        // A bare document (without host-state preset metadata) clears the loaded preset
+        // fields; setStateInformation() passes a document with "presetName" set.
+        if (! document.hasProperty ("presetName"))
+        {
+            presetName.clear();
+            presetIsFactory = false;
+            presetModified = false;
+            presetFile = juce::File{};
+        }
     }
 
     // Tell an open editor to reload, outside documentLock so the callback cannot deadlock.

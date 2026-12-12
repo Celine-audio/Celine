@@ -487,22 +487,10 @@ void PluginEditor::schematicChangedExternally()
     inspector.setElement (nullptr);
     controlStrip.refresh();
 
-    // The file set by loadPresetFile(), or none (e.g. a host restoring its session).
-    // Consumed either way.
-    const auto loadedFile = presetBeingLoaded;
-    presetBeingLoaded = juce::File{};
-
-    if (loadedFile != juce::File{})
-    {
-        setLoadedPreset (loadedFile);
-    }
-    else
-    {
-        // A host session restore already populated the preset metadata on the processor;
-        // mirror it into the toolbar instead of wiping it.
-        lastCircuitFile = processorRef.presetFile;
-        showPresetFromProcessor();
-    }
+    // Mirror whatever preset metadata the processor now holds (set by loadPresetFile()
+    // or setStateInformation(), or cleared by a bare restoreDocument()).
+    lastCircuitFile = processorRef.presetFile;
+    showPresetFromProcessor();
 
     // A new document: reset the history.
     history.reset (processorRef.getSchematic().toValueTree());
@@ -510,7 +498,10 @@ void PluginEditor::schematicChangedExternally()
 
     pendingRebuild = false;
     refreshRebuildButtonColour();
-    setStatus (loadedFile != juce::File{} ? "Loaded " + loadedFile.getFileName() : "Loaded.", false);
+    setStatus (processorRef.presetFile != juce::File{}
+                   ? "Loaded " + processorRef.presetFile.getFileName()
+                   : juce::String ("Loaded."),
+               false);
 
     // Every load route passes through here, so this fires once per document.
     if (processorRef.wasDocumentFromNewerBuild())
@@ -1105,19 +1096,15 @@ bool PluginEditor::loadPresetFile (const juce::File& file)
 {
     const auto xml = juce::XmlDocument::parse (file);
 
-    // Set before restoreDocument, which queues the callback that reads it.
-    presetBeingLoaded = file;
-
     // A foreign file leaves the running circuit alone, whichever route it came by.
     if (xml == nullptr || ! processorRef.restoreDocument (juce::ValueTree::fromXml (*xml)))
     {
-        // Nothing was replaced, so no callback will consume this.
-        presetBeingLoaded = juce::File{};
         setStatus (file.getFileName() + " isn't a circuit file.", true);
         return false;
     }
 
-    // After restoreDocument: schematicChangedExternally() clears the name, so put it back.
+    // Set after restoreDocument() (which clears preset metadata for bare documents);
+    // the queued schematicChangedExternally() mirrors this from the processor.
     setLoadedPreset (file);
 
     // restoreDocument() has already updated the canvas and the strip.

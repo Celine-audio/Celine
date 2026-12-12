@@ -4875,8 +4875,6 @@ TEST_CASE ("The editor opens at the size it was left at", "[ui]")
 
 TEST_CASE ("Host setStateInformation preserves preset metadata while an editor is open", "[plugin][ui]")
 {
-    juce::ScopedJuceInitialiser_GUI gui;
-
     PluginProcessor source;
     source.presetName = "My Custom Drive";
     source.presetIsFactory = false;
