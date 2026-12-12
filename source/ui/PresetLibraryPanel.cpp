@@ -231,7 +231,7 @@ namespace Celine
     void PresetLibraryPanel::applyFilter()
     {
         const auto wanted = search.getText().trim();
-        const auto previousCount = shown.size();
+        const auto previousHeight = getPreferredHeight();
 
         shown.clear();
 
@@ -349,7 +349,7 @@ namespace Celine
 
         repaint();
 
-        if (shown.size() != previousCount && onPreferredHeightChanged)
+        if (getPreferredHeight() != previousHeight && onPreferredHeightChanged)
             onPreferredHeightChanged();
     }
 
@@ -543,7 +543,7 @@ namespace Celine
         if (lit && clickable)
         {
             g.setColour (Theme::accent().withAlpha (0.75f));
-            g.fillRoundedRectangle (bounds, Theme::cornerRadius - 2.0f);
+            g.fillRoundedRectangle (bounds, juce::jmax (0.0f, Theme::cornerRadius - 2.0f));
         }
 
         // The loaded preset: a dot at the row's end.
@@ -761,16 +761,29 @@ namespace Celine
         list.setLitRow (list.getRowAt (event.y));
     }
 
+    void PresetLibraryPanel::RowList::Content::mouseExit (const juce::MouseEvent&)
+    {
+        list.setLitRow (-1);
+    }
+
+    void PresetLibraryPanel::RowList::Content::mouseDown (const juce::MouseEvent& event)
+    {
+        pressedRow = list.getRowAt (event.y);
+    }
+
     void PresetLibraryPanel::RowList::Content::mouseUp (const juce::MouseEvent& event)
     {
+        const int downRow = pressedRow;
+        pressedRow = -1;
+
         if (! contains (event.getPosition()))
             return;
 
         const int row = list.getRowAt (event.y);
 
-        if (row >= 0)
+        if (row >= 0 && (row == downRow || event.mods.isPopupMenu()))
             list.panel.listBoxItemClicked (row, event);
-        else
+        else if (row < 0 && (downRow < 0 || event.mods.isPopupMenu()))
             list.panel.backgroundClicked (event);
     }
 } // namespace Celine

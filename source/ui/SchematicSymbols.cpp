@@ -116,6 +116,7 @@ namespace Celine
                 case ElementType::Text:
                 case ElementType::Rectangle:
                 case ElementType::Node:
+                case ElementType::Probe:
                     break;
             }
 
@@ -281,6 +282,7 @@ namespace Celine
         }
 
         // Auto-scale by default; a fixed range is for comparing levels.
+        const int n = juce::jlimit (2, ScopeReading::columns, reading.count);
         float centre = 0.0f;
         float span = 1.0f;
 
@@ -288,7 +290,7 @@ namespace Celine
         {
             float lowest = reading.minimum[0], highest = reading.maximum[0];
 
-            for (int c = 1; c < ScopeReading::columns; ++c)
+            for (int c = 1; c < n; ++c)
             {
                 lowest = juce::jmin (lowest, reading.minimum[c]);
                 highest = juce::jmax (highest, reading.maximum[c]);
@@ -324,14 +326,14 @@ namespace Celine
         }
 
         // Oldest to newest, left to right, starting after the column being written.
-        const float step = area.getWidth() / static_cast<float> (ScopeReading::columns);
+        const float step = area.getWidth() / static_cast<float> (n);
 
         juce::Path envelope;
         bool started = false;
 
-        for (int i = 0; i < ScopeReading::columns; ++i)
+        for (int i = 0; i < n; ++i)
         {
-            const int c = (reading.writeColumn + 1 + i) % ScopeReading::columns;
+            const int c = (reading.writeColumn + 1 + i) % n;
             const float x = area.getX() + static_cast<float> (i) * step;
 
             const auto top = juce::jlimit (area.getY(), area.getBottom(), yFor (reading.maximum[c]));
@@ -865,7 +867,7 @@ namespace Celine
                 const double scaled = value / prefix.scale;
 
                 // At most two decimals, no trailing zeros: "4.7k".
-                juce::String text(scaled, scaled < 10.0 ? 2 : 1);
+                juce::String text(scaled, std::abs(scaled) < 10.0 ? 2 : 1);
 
                 while (text.contains(".") && (text.endsWithChar('0')))
                     text = text.dropLastCharacters(1);
@@ -922,6 +924,12 @@ namespace Celine
     {
         auto source = text.trim();
 
+        // Accept common Unicode micro and ohm signs pasted from datasheets or schematics.
+        source = source.replace(juce::String::fromUTF8("\xc2\xb5"), "u")
+                       .replace(juce::String::fromUTF8("\xce\xbc"), "u")
+                       .replace(juce::String::fromUTF8("\xce\xa9"), "ohm")
+                       .replace(juce::String::fromUTF8("\xe2\x84\xa6"), "ohm");
+
         // Upper-case M is mega and lower-case m is milli: handle M before lower-casing.
         if (! source.containsIgnoreCase("meg"))
             source = source.replace("M", "meg", false);
@@ -969,17 +977,27 @@ namespace Celine
             // "4k7" means 4.7k.
             const auto digits = after.isEmpty() ? before : before + "." + after;
 
-            if (! digits.containsOnly("0123456789.-+"))
+            if (! digits.containsOnly("0123456789.-+") || ! digits.containsAnyOf("0123456789"))
                 continue;
 
-            valueOut = digits.getDoubleValue() * suffix.scale;
+            const double parsed = digits.getDoubleValue() * suffix.scale;
+
+            if (! std::isfinite(parsed))
+                return false;
+
+            valueOut = parsed;
             return true;
         }
 
-        if (! trimmed.containsOnly("0123456789.-+e"))
+        if (! trimmed.containsOnly("0123456789.-+e") || ! trimmed.containsAnyOf("0123456789"))
             return false;
 
-        valueOut = trimmed.getDoubleValue();
+        const double parsed = trimmed.getDoubleValue();
+
+        if (! std::isfinite(parsed))
+            return false;
+
+        valueOut = parsed;
         return true;
     }
 } // namespace Celine

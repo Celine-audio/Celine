@@ -6,97 +6,16 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <juce_audio_plugin_client/Standalone/juce_StandaloneFilterWindow.h>
 #include "Schematic/ExampleSchematics.h"
-#include "UpdateCheck.h"
+#include "interchange/KiCadSchematic.h"
+#include "ProductInfo.h"
 
 #include <CelineUI/EmbeddedAssets.h>
-#include <CelineUI/AboutPanel.h>
-#include <CelineUI/ThemePanel.h>
+#include <CelineUI/Vitalo/Windows.h>
 
 namespace
 {
     /** A single ellipsis character, not three full stops. */
     const juce::String ellipsis = juce::String::fromUTF8 ("\xe2\x80\xa6");
-
-    /** A themed message with a row of buttons (juce::AlertWindow ignores the palette). The
-        first button is the accented choice. Each reports its index through onChoice; the
-        caller closes the window. */
-    class ChoicePrompt : public juce::Component
-    {
-       public:
-        ChoicePrompt (PluginLookAndFeel& lnf, const juce::String& text, const juce::StringArray& choices)
-        {
-            setLookAndFeel (&lnf);
-
-            message.setText (text, juce::dontSendNotification);
-            message.setFont (Celine::Fonts::light (14.0f));
-            message.setColour (juce::Label::textColourId, Celine::Theme::text());
-            message.setJustificationType (juce::Justification::topLeft);
-            addAndMakeVisible (message);
-
-            for (int i = 0; i < choices.size(); ++i)
-            {
-                auto* button = buttons.add (new juce::TextButton (choices[i]));
-
-                if (i == 0)
-                {
-                    button->setColour (juce::TextButton::buttonColourId, Celine::Theme::accent());
-                    button->setColour (juce::TextButton::textColourOffId, Celine::Theme::text());
-                }
-
-                button->onClick = [this, i] { if (onChoice) onChoice (i); };
-                addAndMakeVisible (button);
-            }
-
-            // Wide enough for the buttons side by side, tall enough for the wrapped text.
-            int rowWidth = 0;
-
-            for (auto* button : buttons)
-            {
-                button->changeWidthToFitText (buttonHeight);
-                button->setSize (juce::jmax (button->getWidth() + 16, 96), buttonHeight);
-                rowWidth += button->getWidth() + buttonGap;
-            }
-
-            const int width = juce::jmax (360, rowWidth - buttonGap + 2 * margin);
-
-            juce::AttributedString wrapped;
-            wrapped.append (text, message.getFont());
-            juce::TextLayout layout;
-            layout.createLayout (wrapped, static_cast<float> (width - 2 * margin - 10));
-
-            setSize (width, 2 * margin + juce::roundToInt (layout.getHeight()) + 14 + 14 + buttonHeight);
-        }
-
-        ~ChoicePrompt() override { setLookAndFeel (nullptr); }
-
-        void paint (juce::Graphics& g) override { g.fillAll (Celine::Theme::chrome()); }
-
-        void resized() override
-        {
-            auto area = getLocalBounds().reduced (margin);
-            auto row = area.removeFromBottom (buttonHeight);
-
-            // Right to left, so the first choice sits leftmost.
-            for (int i = buttons.size(); --i >= 0;)
-            {
-                buttons[i]->setBounds (row.removeFromRight (buttons[i]->getWidth()));
-                row.removeFromRight (buttonGap);
-            }
-
-            area.removeFromBottom (14);
-            message.setBounds (area);
-        }
-
-        std::function<void (int choice)> onChoice;
-
-       private:
-        static constexpr int margin = 18;
-        static constexpr int buttonHeight = 32;
-        static constexpr int buttonGap = 8;
-
-        juce::Label message;
-        juce::OwnedArray<juce::TextButton> buttons;
-    };
 }
 
 
@@ -125,6 +44,18 @@ PluginEditor::PluginEditor (PluginProcessor& p)
     buildPanels();
     buildBottomBand();
 
+    // Turning update checks on or off, from the menu or a question, is reported on the status line.
+    updates.onChecksChanged = [safe = juce::Component::SafePointer<PluginEditor> (this)] (bool enabled)
+    {
+        if (safe == nullptr)
+            return;
+
+        safe->setStatus (enabled ? "Update checks on. " + PresetLibrary::getProductName()
+                                       + " will look for a newer version once each time it starts."
+                                 : juce::String ("Update checks off. Turn them back on from the Settings menu."),
+                         false);
+    };
+
     // After the children exist (applyColours reaches into them), before setSize triggers
     // resized().
     applyColours();
@@ -135,14 +66,14 @@ PluginEditor::PluginEditor (PluginProcessor& p)
 
     // A preset load or session restore replaces the drawing. Bounced to the message
     // thread, since some hosts restore state from another one.
-    processorRef.onSchematicReplaced = [safe = juce::Component::SafePointer<PluginEditor> (this)]
+    processorRef.setOnSchematicReplaced ([safe = juce::Component::SafePointer<PluginEditor> (this)]
     {
         juce::MessageManager::callAsync ([safe]
         {
             if (safe != nullptr)
                 safe->schematicChangedExternally();
         });
-    };
+    });
 
     // Parameters may have moved (automation) with no editor open; sync the drawing before
     // building the strip.
@@ -150,13 +81,16 @@ PluginEditor::PluginEditor (PluginProcessor& p)
 
     controlStrip.refresh();
     updateToolButtons();
+    refreshTraces();
+    applyMouseHints();
 
     // The baseline: undo stops here.
     history.reset (processorRef.getSchematic().toValueTree());
 
-    // Samples held before this window opened were never in front of anyone; report only
-    // new ones.
+    // Samples held and file loads before this window opened were never in front of anyone;
+    // report only new ones.
     reportedHeldSamples = processorRef.getHeldSampleTotal();
+    reportedInputFileLoads = processorRef.getInputFilePlayer().getStatus().loadsFinished;
     updateActionButtons();
 
     setResizable (true, true);
@@ -187,7 +121,7 @@ PluginEditor::PluginEditor (PluginProcessor& p)
 
 void PluginEditor::buildToolbar()
 {
-    settingsButton = std::make_unique<Celine::IconButton> (
+    settingsButton = std::make_unique<Celine::Vitalo::IconButton> (
         "Settings", Celine::Assets::drawable ("gear-solid-full.svg"));
 
     // Assets are looked up by filename, not the JUCE identifier (which drops hyphens). See
@@ -196,10 +130,6 @@ void PluginEditor::buildToolbar()
         struct Spec { Action action; const char* name; const char* file; std::function<void()> click; };
 
         const Spec specs[] = {
-            { Action::Mirror, "Mirror left to right", "mirror.svg", [this] { canvas.flip(); } },
-            { Action::Flip,   "Flip top to bottom",   "flip.svg",   [this] { canvas.flipVertical(); } },
-            { Action::Copy,   "Duplicate selection",  "copy.svg",   [this] { canvas.duplicateSelection(); } },
-            { Action::Rotate, "Rotate a quarter turn","rotate.svg", [this] { canvas.rotate(); } },
             { Action::Undo,   "Undo",                 "undo.svg",   [this] { undo(); } },
             { Action::Redo,   "Redo",                 "redo.svg",   [this] { redo(); } },
         };
@@ -207,7 +137,7 @@ void PluginEditor::buildToolbar()
         for (const auto& spec : specs)
         {
             auto& slot = actionButtons[static_cast<size_t> (spec.action)];
-            slot = std::make_unique<Celine::IconButton> (
+            slot = std::make_unique<Celine::Vitalo::IconButton> (
                 spec.name, Celine::Assets::drawable (spec.file));
             slot->onClick = spec.click;
             slot->setWantsKeyboardFocus (false);
@@ -216,11 +146,9 @@ void PluginEditor::buildToolbar()
     }
 
     {
-        struct Spec { std::unique_ptr<Celine::IconButton>* slot; const char* name; const char* file; };
+        struct Spec { std::unique_ptr<Celine::Vitalo::IconButton>* slot; const char* name; const char* file; };
 
         const Spec specs[] = {
-            { &selectToolButton, "Select (S)", "arrow-pointer-solid-full.svg" },
-            { &deleteToolButton, "Delete (X)", "trash-can-solid-full.svg" },
             { &saveButton,       "Save",       "floppy-disk-solid-full.svg" },
             { &loadButton,       "Load",       "file-import-solid-full.svg" },
             { &importButton,     "Import a circuit into this one", "plus-solid-full.svg" },
@@ -228,7 +156,7 @@ void PluginEditor::buildToolbar()
 
         for (const auto& spec : specs)
         {
-            *spec.slot = std::make_unique<Celine::IconButton> (
+            *spec.slot = std::make_unique<Celine::Vitalo::IconButton> (
                 spec.name, Celine::Assets::drawable (spec.file));
             (*spec.slot)->setWantsKeyboardFocus (false);
             addAndMakeVisible (**spec.slot);
@@ -247,18 +175,15 @@ void PluginEditor::buildToolbar()
         addAndMakeVisible (button);
     }
 
-    using Tool = Celine::SchematicCanvas::Tool;
-
-    selectToolButton->onClick = [this] { canvas.setTool (Tool::Select); };
-    deleteToolButton->onClick = [this] { canvas.setTool (Tool::Delete); };
-    saveButton->onClick       = [this] { browseForCircuit (true); };
+    saveButton->onClick       = [this] { showSaveMenu(); };
+    saveButton->setTooltip ("Save or export");
     loadButton->onClick       = [this] { browseForCircuit (false); };
     importButton->onClick     = [this] { browseForImport(); };
     presetsButton.setTooltip ("Preset selection list");
     presetsButton.onClick     = [this] { showPresetLibrary(); };
 
     // Made after the field, so it lies over it. Frameless, inside the field's fill.
-    presetFolderButton = std::make_unique<Celine::IconButton> (
+    presetFolderButton = std::make_unique<Celine::Vitalo::IconButton> (
         "Choose the preset folder", Celine::Assets::drawable ("folder-open-solid-full.svg"));
     presetFolderButton->setDrawsFrame (false);
     presetFolderButton->setWantsKeyboardFocus (false);
@@ -282,23 +207,115 @@ void PluginEditor::buildToolbar()
     addChildComponent (libraryDismisser);
     addChildComponent (presetLibrary);
     settingsButton->onClick   = [this] { showSettingsMenu(); };
+
     rebuildButton.setTooltip ("Sends the current schematic to the audio engine");
     rebuildButton.onClick     = [this] { rebuildCircuit(); };
 
     // The canvas changes tool on its own (placing returns to Select); the toolbar follows.
-    canvas.onToolChanged = [this] { updateToolButtons(); };
+    canvas.onToolChanged = [this]
+    {
+        updateToolButtons();
+
+        if (canvas.getTool() != Celine::SchematicCanvas::Tool::Select)
+            hideActions();
+    };
 }
 
 void PluginEditor::buildPanels()
 {
     // The sheet first, so the floating panels are in front. The console starts hidden.
     addAndMakeVisible (canvas);
+    addChildComponent (traceWindow);
+    addChildComponent (traceButton);
     addChildComponent (console);
+
+    traceWindow.reader = [this] (int elementId, Celine::ScopeReading& out) { return readScopeTrace (elementId, out); };
+    traceWindow.onWindowChanged = [this] (Celine::TraceWindow::Kind kind, double seconds)
+    {
+        // One time base for every part of the kind; saved with the sheet, live without a
+        // rebuild.
+        const auto type = kind == Celine::TraceWindow::Kind::probes ? SchematicModel::ElementType::Probe
+                                                                     : SchematicModel::ElementType::Scope;
+        for (auto& element : processorRef.getSchematic().getElements())
+            if (element.type == type)
+                element.scopeSeconds = seconds;
+
+        processorRef.refreshScopeTiming();
+        inspector.repaintReadouts();
+        markPresetModified();
+    };
+
+    // AC and trigger per kind, remembered while the plugin is open.
+    for (const auto k : { Celine::TraceWindow::Kind::probes, Celine::TraceWindow::Kind::scopes })
+    {
+        const auto i = static_cast<size_t> (k);
+        traceWindow.setOptions (k, { processorRef.tracesAcCoupled[i], processorRef.tracesTriggered[i] });
+    }
+
+    traceWindow.onOptionsChanged = [this] (Celine::TraceWindow::Kind k, Celine::TraceWindow::Options o)
+    {
+        processorRef.tracesAcCoupled[static_cast<size_t> (k)] = o.acCoupled;
+        processorRef.tracesTriggered[static_cast<size_t> (k)] = o.triggered;
+    };
+
+    // Folding and unfolding, remembered while the plugin is open.
+    tracesOpen.setTarget (processorRef.tracesCollapsed ? 0.0f : 1.0f, false);
+    traceWindow.onHideRequested = [this]
+    {
+        processorRef.tracesCollapsed = true;
+        tracesOpen.setTarget (0.0f, isShowing());
+        layOutFloatingPanels();
+    };
+    traceButton.onClick = [this]
+    {
+        processorRef.tracesCollapsed = false;
+        tracesOpen.setTarget (1.0f, isShowing());
+        layOutFloatingPanels();
+    };
     addAndMakeVisible (inspector);
     addAndMakeVisible (palette);
+    addAndMakeVisible (zoomStrip);
+    addChildComponent (actionBar);
+
+    // The floating actions: each acts on the selection, as the toolbar's did. Delete takes
+    // the selection with it, which puts the bar away (onSelectionChanged).
+    actionBar.onRotate = [this] { canvas.rotate(); };
+    actionBar.onMirror = [this] { canvas.flip(); };
+    actionBar.onFlip = [this] { canvas.flipVertical(); };
+    actionBar.onDuplicate = [this] { canvas.duplicateSelection(); };
+    actionBar.onDelete = [this] { canvas.deleteSelection(); hideActions(); };
+    canvas.onActionsRequested = [this] (juce::Point<int> at) { showActions (at); };
+
+    // Anything clicked that is not the bar puts it away; the right click that opens it
+    // again where it lands is left to do so.
+    actionDismisser.onMouseDown = [this] (const juce::MouseEvent& e)
+    {
+        if (! actionBar.isVisible() || e.eventComponent == &actionBar || actionBar.isParentOf (e.eventComponent))
+            return;
+
+        if (e.eventComponent == &canvas && e.mods.isPopupMenu())
+            return;
+
+        hideActions();
+    };
+    addMouseListener (&actionDismisser, true);
+
+    // The zoom card drives the sheet, and follows it when the wheel or a fit zooms.
+    zoomStrip.onZoomChosen = [this] (float proportion) { canvas.setZoomProportion (proportion); };
+    zoomStrip.onStep = [this] (bool closer) { canvas.zoomBy (closer ? 1.25f : 0.8f); };
+    canvas.onZoomChanged = [this] { zoomStrip.showZoom (canvas.getZoomProportion()); };
+
+    // The parts moved from under the floating actions: a pan or a zoom puts them away.
+    canvas.onViewMoved = [this] { hideActions(); };
 
     // Both size themselves to their contents.
-    inspector.onPreferredSizeChanged = [this] { layOutFloatingPanels(); };
+    inspector.onPreferredSizeChanged = [this]
+    {
+        // Its own content changed size: animate to it (see layOutFloatingPanels).
+        inspectorResizing = true;
+        layOutFloatingPanels();
+        inspectorResizing = false;
+    };
     inspector.setShortcutsShown (inspectorShortcutsShown());
     console.onPreferredSizeChanged = [this] { layOutFloatingPanels(); };
 
@@ -320,6 +337,9 @@ void PluginEditor::buildPanels()
         layOutFloatingPanels();
     };
 
+    // Each frame of the fold.
+    palette.onSizeChanging = [this] { layOutFloatingPanels(); };
+
     canvas.onSchematicChanged = [this]
     {
         recordUndoState();
@@ -339,19 +359,20 @@ void PluginEditor::buildPanels()
 
     canvas.onSelectionChanged = [this]
     {
+        if (canvas.getSelection().empty() && canvas.getSelectedWires().empty())
+            hideActions();
+
         inspector.setElement (canvas.getSelectedElement());
         updateActionButtons();
     };
+
+    inspector.setSchematic (&processorRef.getSchematic());
 
     inspector.currentReader = [this] (float& current, float& power, float& peak)
     { return processorRef.readInspectedCurrent (current, power, peak); };
 
     inspector.onInspectedElementChanged = [this] (int elementId)
     { processorRef.setInspectedElement (elementId); };
-
-    // No rebuild needed, but the audio thread's samples-per-column changes.
-    inspector.onScopeTimebaseChanged = [this] { processorRef.refreshScopeTiming(); };
-    inspector.scopeReader = canvas.scopeReader;
 
     inspector.onEdited = [this] { recordUndoState(); markPending(); canvas.repaint(); };
 
@@ -432,14 +453,18 @@ void PluginEditor::buildBottomBand()
 
 PluginEditor::~PluginEditor()
 {
-    processorRef.onSchematicReplaced = nullptr;
+    stopTimer();
+    processorRef.setOnSchematicReplaced (nullptr);
+    removeMouseListener (&actionDismisser);
+
+    // Dismiss any open popup menu before our lookAndFeel and callbacks go away.
+    juce::PopupMenu::dismissAllActiveMenus();
 
     Celine::Theme::palette().removeChangeListener (this);
 
-    // A first-run or update question still up goes with the window. It is a desktop
-    // window of its own, so nothing else would close it, and its contents draw with
-    // this editor's look and feel, which is about to be destroyed. The modal manager
-    // sees the deletion and does not delete it again.
+    // The preset question still up goes with the window: it is a desktop window of its own,
+    // so nothing else would close it. The modal manager sees the deletion and does not
+    // delete it again. (The update questions go with `updates`.)
     if (openPrompt != nullptr)
         delete openPrompt.getComponent();
 
@@ -454,15 +479,18 @@ PluginEditor::~PluginEditor()
 //==============================================================================
 void PluginEditor::schematicChangedExternally()
 {
+    refreshTraces();
+    hideActions();
+
     canvas.refresh();
     canvas.zoomToFit();
     inspector.setElement (nullptr);
     controlStrip.refresh();
 
-    // The file set by loadPresetFile(), or none (e.g. a host restoring its session).
-    // Consumed either way.
-    setLoadedPreset (presetBeingLoaded);
-    presetBeingLoaded = juce::File{};
+    // Mirror whatever preset metadata the processor now holds (set by loadPresetFile()
+    // or setStateInformation(), or cleared by a bare restoreDocument()).
+    lastCircuitFile = processorRef.presetFile;
+    showPresetFromProcessor();
 
     // A new document: reset the history.
     history.reset (processorRef.getSchematic().toValueTree());
@@ -470,21 +498,19 @@ void PluginEditor::schematicChangedExternally()
 
     pendingRebuild = false;
     refreshRebuildButtonColour();
-    setStatus ("Loaded.", false);
+    setStatus (processorRef.presetFile != juce::File{}
+                   ? "Loaded " + processorRef.presetFile.getFileName()
+                   : juce::String ("Loaded."),
+               false);
 
     // Every load route passes through here, so this fires once per document.
     if (processorRef.wasDocumentFromNewerBuild())
     {
-        juce::NativeMessageBox::showAsync (
-            juce::MessageBoxOptions()
-                .withIconType (juce::MessageBoxIconType::WarningIcon)
-                .withTitle ("Warning")
-                .withMessage (juce::String::fromUTF8 (
-                    "This schematic was made in a newer version of Céline. Some elements or"
-                    " models might not be available and might not work properly."))
-                .withButton ("I understand")
-                .withAssociatedComponent (this),
-            nullptr);
+        Celine::Vitalo::showPrompt (
+            this, PresetLibrary::getProductName(), "Made in a newer version",
+            juce::String::fromUTF8 ("This schematic was made in a newer version of Céline. Some elements or"
+                                    " models might not be available and might not work properly."),
+            { "I understand" });
     }
 }
 
@@ -493,9 +519,6 @@ void PluginEditor::updateToolButtons()
     using Tool = Celine::SchematicCanvas::Tool;
 
     const auto tool = canvas.getTool();
-
-    selectToolButton->setActive (tool == Tool::Select);
-    deleteToolButton->setActive (tool == Tool::Delete);
 
     // Both placing and wiring are shown by the palette; the canvas is the authority.
     const auto armed = canvas.getPendingType();
@@ -568,17 +591,20 @@ void PluginEditor::undo()
     if (! state.isValid())
         return;
 
+    hideActions();
     processorRef.getSchematic().restoreFromValueTree (state);
 
     // Undo restores the drawing, not the knobs: re-seed the positions from the parameters.
     processorRef.adoptControlPositions();
 
-    // Undo is an edit: it lights Rebuild rather than rebuilding.
+    // Undo is an edit: it lights Rebuild rather than rebuilding. The cabinet is outside the
+    // matrix, so refresh it immediately to match the restored Output terminal.
+    const auto cabProblem = processorRef.refreshCabinet();
     canvas.refresh();
     inspector.setElement (canvas.getSelectedElement());
     markPending();
     updateActionButtons();
-    setStatus ("Undo", false);
+    setStatus (cabProblem.isNotEmpty() ? cabProblem : juce::String ("Undo"), false);
 }
 
 void PluginEditor::redo()
@@ -588,16 +614,18 @@ void PluginEditor::redo()
     if (! state.isValid())
         return;
 
+    hideActions();
     processorRef.getSchematic().restoreFromValueTree (state);
 
     // As in undo: the knobs stay put.
     processorRef.adoptControlPositions();
 
+    const auto cabProblem = processorRef.refreshCabinet();
     canvas.refresh();
     inspector.setElement (canvas.getSelectedElement());
     markPending();
     updateActionButtons();
-    setStatus ("Redo", false);
+    setStatus (cabProblem.isNotEmpty() ? cabProblem : juce::String ("Redo"), false);
 }
 
 void PluginEditor::updateActionButtons()
@@ -605,21 +633,15 @@ void PluginEditor::updateActionButtons()
     actionButton (Action::Undo).setEnabled (history.canUndo());
     actionButton (Action::Redo).setEnabled (history.canRedo());
 
-    const bool hasSelection = ! canvas.getSelection().empty();
-    const bool placing = canvas.getTool() == Celine::SchematicCanvas::Tool::Place;
-
-    for (const auto action : { Action::Mirror, Action::Flip, Action::Rotate })
-        actionButton (action).setEnabled (hasSelection || placing);
-
-    // Duplicate also copies wires; the other three only act on parts.
-    actionButton (Action::Copy).setEnabled (hasSelection || ! canvas.getSelectedWires().empty() || placing);
-
     // The housing is painted by the editor, so repaint it too.
     repaint (undoRedoHousing);
 }
 
 void PluginEditor::markPending()
 {
+    // Any edit can add, remove or rename a probe.
+    refreshTraces();
+
     // The sheet no longer matches its file. Separate from pendingRebuild, which is about
     // what is heard.
     markPresetModified();
@@ -685,10 +707,11 @@ void PluginEditor::writeControlPositionToSchematic (const std::vector<int>& elem
     // Switches draw their state, so redraw the sheet.
     canvas.repaint();
 
-    // Update the inspector if it is showing one of these parts.
+    // Update the inspector in place if it is showing one of these parts, without
+    // rebuilding its layout on every drag tick.
     if (auto* selected = canvas.getSelectedElement(); selected != nullptr
         && std::find (elementIds.begin(), elementIds.end(), selected->id) != elementIds.end())
-        inspector.setElement (selected);
+        inspector.refreshControlPosition();
 }
 
 void PluginEditor::reportHeldSamples()
@@ -734,15 +757,9 @@ void PluginEditor::timerCallback()
             presetFolderChecked = true;
             offerPresetFolderOnFirstRun();
         }
-        else if (! updateQuestionChecked)
+        else
         {
-            updateQuestionChecked = true;
-            offerUpdateChecksOnFirstRun();
-            startUpdateCheckIfEnabled();
-        }
-        else if (const auto release = UpdateCheck::Session::takeUpdateToAnnounce())
-        {
-            announceUpdate (release->version);
+            updates.poll();
         }
     }
 
@@ -752,10 +769,7 @@ void PluginEditor::timerCallback()
     // Free the circuit the last Rebuild faded out (the audio thread can't).
     processorRef.releaseFadedCircuits();
 
-    // Repaint for live traces, only when there is a scope.
-    if (processorRef.getSchematic().countElementsOfType (SchematicModel::ElementType::Scope) > 0)
-        canvas.repaint();
-
+    // Live traces are the trace window's now, which repaints itself; the sheet has none.
     // Always: readouts are cheap and current is live without a scope.
     inspector.repaintReadouts();
     reportInputFileLoads();
@@ -778,8 +792,11 @@ bool PluginEditor::readScopeTrace (int elementId, Celine::ScopeReading& out) con
     // Copied, not pointed at, so the renderer sees consistent columns. The index is read
     // first with acquire ordering.
     out.writeColumn = trace->writeColumn.load (std::memory_order_acquire);
+    out.count = juce::jlimit (2, Celine::ScopeReading::columns, trace->columnCount.load (std::memory_order_relaxed));
+    out.writeColumn %= out.count;
+    out.filled = juce::jlimit (0, out.count, trace->filled.load (std::memory_order_relaxed));
 
-    for (int c = 0; c < Celine::ScopeReading::columns; ++c)
+    for (int c = 0; c < out.count; ++c)
     {
         out.minimum[c] = trace->minimum[c].load (std::memory_order_relaxed);
         out.maximum[c] = trace->maximum[c].load (std::memory_order_relaxed);
@@ -814,12 +831,15 @@ void PluginEditor::browseForImport()
 
     fileChooser->launchAsync (juce::FileBrowserComponent::openMode
                                   | juce::FileBrowserComponent::canSelectFiles,
-                              [this] (const juce::FileChooser& chooser)
+                              [safe = juce::Component::SafePointer<PluginEditor> (this)] (const juce::FileChooser& chooser)
     {
+        if (safe == nullptr)
+            return;
+
         const auto file = chooser.getResult();
 
         if (file != juce::File{})
-            importSchematicFile (file);
+            safe->importSchematicFile (file);
     });
 }
 
@@ -921,8 +941,11 @@ void PluginEditor::browseForCabinetFile()
 
     fileChooser->launchAsync (juce::FileBrowserComponent::openMode
                                   | juce::FileBrowserComponent::canSelectFiles,
-                              [this] (const juce::FileChooser& chooser)
+                              [safe = juce::Component::SafePointer<PluginEditor> (this)] (const juce::FileChooser& chooser)
     {
+        if (safe == nullptr)
+            return;
+
         const auto file = chooser.getResult();
 
         if (file == juce::File{})
@@ -930,19 +953,19 @@ void PluginEditor::browseForCabinetFile()
 
         // Looked up again: the dialog is asynchronous and the selection or sheet may have
         // changed.
-        auto* selected = canvas.getSelectedElement();
+        auto* selected = safe->canvas.getSelectedElement();
 
         if (selected == nullptr || selected->type != SchematicModel::ElementType::Output)
             return;
 
-        lastCabinetFile = file;
+        safe->lastCabinetFile = file;
         selected->cabFile = file.getFullPathName();
 
         // Choosing a file enables the cabinet.
         selected->cabEnabled = true;
 
-        inspector.setElement (selected);
-        applyCabinetChange();
+        safe->inspector.setElement (selected);
+        safe->applyCabinetChange();
     });
 }
 
@@ -962,17 +985,20 @@ void PluginEditor::browseForInputFile()
 
     inputFileChooser->launchAsync (juce::FileBrowserComponent::openMode
                                   | juce::FileBrowserComponent::canSelectFiles,
-                              [this] (const juce::FileChooser& chooser)
+                              [safe = juce::Component::SafePointer<PluginEditor> (this)] (const juce::FileChooser& chooser)
     {
+        if (safe == nullptr)
+            return;
+
         const auto file = chooser.getResult();
 
         if (file == juce::File{})
             return; // cancelled
 
         // Choosing a file arms file input once it has loaded; it plays when Play is pressed.
-        processorRef.getInputFilePlayer().load (file, true);
+        safe->processorRef.getInputFilePlayer().load (file, true);
 
-        setStatus ("Loading " + file.getFileName() + "...", false);
+        safe->setStatus ("Loading " + file.getFileName() + "...", false);
     });
 }
 
@@ -1014,7 +1040,8 @@ void PluginEditor::applyCabinetChange()
     const auto problem = processorRef.refreshCabinet();
 
     // Not an error: the setting is kept and the signal passes without it.
-    setStatus (problem, false);
+    if (problem.isNotEmpty())
+        setStatus (problem, false);
 }
 
 void PluginEditor::browseForCircuit (bool saving)
@@ -1031,8 +1058,11 @@ void PluginEditor::browseForCircuit (bool saving)
                                      | juce::FileBrowserComponent::warnAboutOverwriting
                                : juce::FileBrowserComponent::openMode);
 
-    fileChooser->launchAsync (chooserFlags, [this, saving] (const juce::FileChooser& chooser)
+    fileChooser->launchAsync (chooserFlags, [safe = juce::Component::SafePointer<PluginEditor> (this), saving] (const juce::FileChooser& chooser)
     {
+        if (safe == nullptr)
+            return;
+
         auto file = chooser.getResult();
 
         if (file == juce::File{})
@@ -1040,24 +1070,24 @@ void PluginEditor::browseForCircuit (bool saving)
 
         if (! saving)
         {
-            loadPresetFile (file);
+            safe->loadPresetFile (file);
             return;
         }
 
         if (file.getFileExtension().isEmpty())
             file = file.withFileExtension (PluginProcessor::circuitFileExtension);
 
-        const auto xml = processorRef.createDocument().createXml();
+        const auto xml = safe->processorRef.createDocument().createXml();
 
         if (xml != nullptr && xml->writeTo (file))
         {
             // Saving makes an edited sheet a preset again.
-            setLoadedPreset (file);
-            setStatus ("Saved to " + file.getFileName(), false);
+            safe->setLoadedPreset (file);
+            safe->setStatus ("Saved to " + file.getFileName(), false);
         }
         else
         {
-            setStatus ("Couldn't write " + file.getFullPathName(), true);
+            safe->setStatus ("Couldn't write " + file.getFullPathName(), true);
         }
     });
 }
@@ -1066,19 +1096,15 @@ bool PluginEditor::loadPresetFile (const juce::File& file)
 {
     const auto xml = juce::XmlDocument::parse (file);
 
-    // Set before restoreDocument, which queues the callback that reads it.
-    presetBeingLoaded = file;
-
     // A foreign file leaves the running circuit alone, whichever route it came by.
     if (xml == nullptr || ! processorRef.restoreDocument (juce::ValueTree::fromXml (*xml)))
     {
-        // Nothing was replaced, so no callback will consume this.
-        presetBeingLoaded = juce::File{};
         setStatus (file.getFileName() + " isn't a circuit file.", true);
         return false;
     }
 
-    // After restoreDocument: schematicChangedExternally() clears the name, so put it back.
+    // Set after restoreDocument() (which clears preset metadata for bare documents);
+    // the queued schematicChangedExternally() mirrors this from the processor.
     setLoadedPreset (file);
 
     // restoreDocument() has already updated the canvas and the strip.
@@ -1160,11 +1186,15 @@ void PluginEditor::refreshPresetLibrary()
 
 void PluginEditor::startNewSheet()
 {
+    hideActions();
     processorRef.getSchematic().clear();
     setLoadedPreset ({});
+    refreshTraces();
     canvas.refresh();
     canvas.zoomToFit();
     inspector.setElement (nullptr);
+    history.reset (processorRef.getSchematic().toValueTree());
+    updateActionButtons();
     rebuildCircuit();
 }
 
@@ -1175,11 +1205,14 @@ void PluginEditor::loadFactoryPreset (int index)
     if (! juce::isPositiveAndBelow (index, names.size()))
         return;
 
+    hideActions();
     SchematicModel::Examples::load (processorRef.getSchematic(), index);
-
+    refreshTraces();
     canvas.refresh();
     canvas.zoomToFit();
     inspector.setElement (nullptr);
+    history.reset (processorRef.getSchematic().toValueTree());
+    updateActionButtons();
     rebuildCircuit();
 
     // After rebuildCircuit and the canvas refresh; neither goes through restoreDocument,
@@ -1196,26 +1229,29 @@ void PluginEditor::choosePresetFolder()
 
     fileChooser->launchAsync (juce::FileBrowserComponent::openMode
                                   | juce::FileBrowserComponent::canSelectDirectories,
-        [this] (const juce::FileChooser& chooser)
+        [safe = juce::Component::SafePointer<PluginEditor> (this)] (const juce::FileChooser& chooser)
         {
+            if (safe == nullptr)
+                return;
+
             const auto folder = chooser.getResult();
 
             if (folder == juce::File{} || ! folder.isDirectory())
                 return; // cancelled, or the folder went away
 
-            presets.setDirectory (folder);
+            safe->presets.setDirectory (folder);
 
             // If the library is up, list the new folder now.
-            if (isPresetLibraryShowing())
+            if (safe->isPresetLibraryShowing())
             {
-                refreshPresetLibrary();
-                placePresetLibrary();
+                safe->refreshPresetLibrary();
+                safe->placePresetLibrary();
             }
 
-            const auto count = presets.getPresets().size();
-            setStatus ("Preset folder: " + folder.getFullPathName() + "  --  "
-                           + juce::String (count) + (count == 1 ? " preset" : " presets"),
-                       false);
+            const auto count = safe->presets.getPresets().size();
+            safe->setStatus ("Preset folder: " + folder.getFullPathName() + "  --  "
+                                 + juce::String (count) + (count == 1 ? " preset" : " presets"),
+                             false);
         });
 }
 
@@ -1280,198 +1316,18 @@ void PluginEditor::offerPresetFolderOnFirstRun()
     // Marked when asked: closing the dialog counts as an answer.
     presets.markOffered();
 
-    // Themed (juce::AlertWindow ignores the palette).
-    class FolderPrompt : public juce::Component
-    {
-       public:
-        explicit FolderPrompt (PluginLookAndFeel& lnf)
-        {
-            setLookAndFeel (&lnf);
-            setSize (360, 160);
-
-            message.setText ("Choose a folder to keep your circuits in, and they will "
-                             "show up in the Presets menu.\n\n"
-                             "You can change it later from that menu.",
-                             juce::dontSendNotification);
-            message.setFont (Celine::Fonts::light (14.0f));
-            message.setColour (juce::Label::textColourId, Celine::Theme::text());
-            message.setJustificationType (juce::Justification::topLeft);
-            addAndMakeVisible (message);
-
-            choose.setColour (juce::TextButton::buttonColourId, Celine::Theme::accent());
-            choose.setColour (juce::TextButton::textColourOffId, Celine::Theme::text());
-            addAndMakeVisible (choose);
-            addAndMakeVisible (later);
-        }
-
-        ~FolderPrompt() override { setLookAndFeel (nullptr); }
-
-        void paint (juce::Graphics& g) override { g.fillAll (Celine::Theme::chrome()); }
-
-        void resized() override
-        {
-            auto area = getLocalBounds().reduced (18);
-            auto row = area.removeFromBottom (32);
-
-            later.setBounds (row.removeFromRight (96));
-            row.removeFromRight (8);
-            choose.setBounds (row.removeFromRight (140));
-
-            area.removeFromBottom (14);
-            message.setBounds (area);
-        }
-
-        juce::TextButton choose { "Choose folder" }, later { "Not now" };
-
-       private:
-        juce::Label message;
-    };
-
-    auto prompt = std::make_unique<FolderPrompt> (lookAndFeel);
-
-    juce::DialogWindow::LaunchOptions options;
-    options.dialogTitle = PresetLibrary::getProductName() + " presets";
-    options.dialogBackgroundColour = Celine::Theme::chrome();
-    options.escapeKeyTriggersCloseButton = true;
-    options.useNativeTitleBar = true;
-    options.resizable = false;
-
-    auto* raw = prompt.get();
-    options.content.setOwned (prompt.release());
-
-    // Async: never run a modal loop inside a host.
-    auto* window = options.launchAsync();
-    openPrompt = window;
-
     const juce::Component::SafePointer<PluginEditor> safe (this);
 
-    // exitModalState only: the window deletes itself (deleteWhenDismissed). SafePointer,
-    // since it may be gone by the callback.
-    const juce::Component::SafePointer<juce::DialogWindow> dialog (window);
-
-    raw->choose.onClick = [safe, dialog]
-    {
-        if (dialog != nullptr)
-            dialog->exitModalState (0);
-
-        if (safe != nullptr)
-            safe->choosePresetFolder();
-    };
-
-    raw->later.onClick = [dialog]
-    {
-        if (dialog != nullptr)
-            dialog->exitModalState (0);
-    };
-}
-
-//==============================================================================
-juce::DialogWindow* PluginEditor::launchPrompt (const juce::String& title, std::unique_ptr<juce::Component> content)
-{
-    juce::DialogWindow::LaunchOptions options;
-    options.dialogTitle = title;
-    options.dialogBackgroundColour = Celine::Theme::chrome();
-    options.escapeKeyTriggersCloseButton = true;
-    options.useNativeTitleBar = true;
-    options.resizable = false;
-    options.content.setOwned (content.release());
-
-    // Async, and the window deletes itself, so close with exitModalState().
-    auto* window = options.launchAsync();
-    openPrompt = window;
-    return window;
-}
-
-void PluginEditor::offerUpdateChecksOnFirstRun()
-{
-    UpdateCheck::Preferences preferences;
-
-    if (preferences.hasBeenOffered())
-        return;
-
-    // Only with a window on screen, marked when asked (see the preset folder question).
-    // Closing it leaves the checks off.
-    jassert (isShowing());
-    preferences.markOffered();
-
-    const auto name = PresetLibrary::getProductName();
-
-    auto prompt = std::make_unique<ChoicePrompt> (
-        lookAndFeel,
-        "Check for a newer version of " + name + " when it starts?\n\n"
-            "Once per launch, " + name + " asks GitHub for its newest release and tells "
-            "you if it is newer than the one you have. Nothing about you or your "
-            "sessions is sent.\n\n"
-            "You can change this later in the Settings menu.",
-        juce::StringArray { "Check for updates", "No thanks" });
-
-    auto* raw = prompt.get();
-    const juce::Component::SafePointer<juce::DialogWindow> dialog (launchPrompt (name + " updates", std::move (prompt)));
-    const juce::Component::SafePointer<PluginEditor> safe (this);
-
-    raw->onChoice = [safe, dialog] (int choice)
-    {
-        if (dialog != nullptr)
-            dialog->exitModalState (0);
-
-        if (choice != 0)
-            return;
-
-        UpdateCheck::Preferences().setEnabled (true);
-
-        // Check this launch too.
-        if (safe != nullptr)
-            safe->startUpdateCheckIfEnabled();
-    };
-}
-
-void PluginEditor::startUpdateCheckIfEnabled()
-{
-    // Already checked this launch, or turned off.
-    if (UpdateCheck::Session::hasStarted() || ! UpdateCheck::Preferences().isEnabled())
-        return;
-
-    UpdateCheck::Session::startIfNeeded();
-}
-
-void PluginEditor::announceUpdate (const juce::String& version)
-{
-    // Turned off in another window meanwhile.
-    if (! UpdateCheck::Preferences().isEnabled())
-        return;
-
-    const auto name = PresetLibrary::getProductName();
-
-    auto prompt = std::make_unique<ChoicePrompt> (
-        lookAndFeel,
-        "A new update is available.\n\n"
-            + name + " " + version + " is out. You have " + UpdateCheck::installedVersion() + ".",
-        juce::StringArray { "Download", "Remind me later", "Turn off update checks" });
-
-    auto* raw = prompt.get();
-    const juce::Component::SafePointer<juce::DialogWindow> dialog (launchPrompt (name + " update", std::move (prompt)));
-    const juce::Component::SafePointer<PluginEditor> safe (this);
-
-    raw->onChoice = [safe, dialog] (int choice)
-    {
-        if (dialog != nullptr)
-            dialog->exitModalState (0);
-
-        if (choice == 0)
+    openPrompt = Celine::Vitalo::showPrompt (
+        this, PresetLibrary::getProductName() + " presets", "Presets",
+        "Choose a folder to keep your circuits in, and they will show up in the Presets menu.\n\n"
+        "You can change it later from that menu.",
+        { "Choose folder", "Not now" },
+        [safe] (int choice)
         {
-            // The releases page: the right download depends on the machine.
-            UpdateCheck::releasesPage().launchInDefaultBrowser();
-        }
-        else if (choice == 2)
-        {
-            UpdateCheck::Preferences().setEnabled (false);
-
-            if (safe != nullptr)
-                safe->setStatus ("Update checks turned off. Turn them back on from the Settings menu.", false);
-        }
-
-        // "Remind me later" does nothing: the next launch asks again.
-    };
+            if (choice == 0 && safe != nullptr)
+                safe->choosePresetFolder();
+        });
 }
 
 //==============================================================================
@@ -1484,6 +1340,64 @@ namespace
 {
     const juce::String levelsInDbuKey { "levelsInDbu" };
     const juce::String inspectorShortcutsKey { "inspectorShortcuts" };
+}
+
+void PluginEditor::applyMouseHints()
+{
+    // One set of controls, for everyone: the mouse lines at the foot of the shortcut list.
+    inspector.setMouseHints ("Right- or middle-drag to move the canvas.\n"
+                             "Two fingers on a trackpad move it too.\n"
+                             "Scroll, pinch, or Shift and two fingers to zoom.\n"
+                             "Right-click a part to rotate, flip, copy or delete it.\n"
+                             "Middle-click a part to place another like it.");
+}
+
+void PluginEditor::showActions (juce::Point<int> atOnCanvas)
+{
+    // Clear of what is selected, never on it: centred over its drawn outline, a gap above
+    // it, or below it when there is no room above; on the sheet either way. The click
+    // stands in for the outline if there is none.
+    const auto sheet = canvas.getBounds().withTrimmedTop (Celine::SchematicCanvas::topRulerThickness);
+    const auto selection = canvas.getSelectionArea();
+    const auto around = (selection.isEmpty() ? juce::Rectangle<float> (1.0f, 1.0f).withCentre (atOnCanvas.toFloat()) : selection)
+                            .translated ((float) canvas.getX(), (float) canvas.getY())
+                            .toNearestInt();
+
+    constexpr int clearance = 16;
+    using Bar = Celine::ActionBar;
+    const int w = actionBar.getPreferredWidth(), h = Bar::height;
+    const int above = around.getY() - clearance - Bar::buttonSize - Bar::shadow;
+    const int below = around.getBottom() + clearance - Bar::shadow;
+    const int y = above >= sheet.getY() ? above : juce::jmin (below, sheet.getBottom() - h);
+
+    actionsHome = juce::Rectangle<int> (w, h).withPosition (juce::jlimit (sheet.getX(), juce::jmax (sheet.getX(), sheet.getRight() - w),
+                                                                          around.getCentreX() - w / 2),
+                                                            y);
+    actionBar.toFront (false);
+    actionsOpen.setTarget (0.0f, false);
+    actionsOpen.setTarget (1.0f, isShowing());
+    placeActions();
+}
+
+void PluginEditor::hideActions()
+{
+    actionsOpen.setTarget (0.0f, isShowing() && actionBar.isVisible());
+    placeActions();
+}
+
+void PluginEditor::placeActions()
+{
+    const float open = actionsOpen.get();
+    actionBar.setVisible (open > 0.0f);
+
+    if (open <= 0.0f)
+        return;
+
+    actionBar.setBounds (actionsHome);
+
+    // Rises a few pixels into place as it fades in, the shared motion.
+    actionBar.setAlpha (open);
+    actionBar.setTransform (juce::AffineTransform::translation (0.0f, 6.0f * (1.0f - open)));
 }
 
 bool PluginEditor::inspectorShortcutsShown()
@@ -1543,10 +1457,62 @@ void PluginEditor::applyLevelReadouts()
     outputSlider.setTooltip ("Output level");
 }
 
+void PluginEditor::showSaveMenu()
+{
+    // Save, or the sheet as a KiCad project for a pedal board (source/interchange).
+    juce::PopupMenu menu;
+    const juce::Component::SafePointer<PluginEditor> safe (this);
+
+    menu.addItem ("Save" + ellipsis, [safe]
+    {
+        if (safe != nullptr)
+            safe->browseForCircuit (true);
+    });
+    menu.addItem ("Export to KiCad" + ellipsis, [safe]
+    {
+        if (safe == nullptr)
+            return;
+
+        const auto name = juce::File::createLegalFileName (safe->processorRef.presetName.isNotEmpty()
+                                                               ? safe->processorRef.presetName
+                                                               : juce::String ("Circuit"));
+        const auto folder = safe->lastCircuitFile != juce::File{}
+                                ? safe->lastCircuitFile.getParentDirectory()
+                                : juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
+
+        safe->fileChooser = std::make_unique<juce::FileChooser> ("Export to KiCad", folder.getChildFile (name + ".kicad_pro"), "*.kicad_pro");
+        safe->fileChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
+                                            | juce::FileBrowserComponent::warnAboutOverwriting,
+                                        [safe] (const juce::FileChooser& chooser)
+        {
+            if (safe == nullptr)
+                return;
+
+            const auto file = chooser.getResult();
+
+            if (file == juce::File{})
+                return;
+
+            juce::StringArray warnings;
+            const auto result = Interchange::writeKiCadProject (safe->processorRef.getSchematic(), file.getParentDirectory(),
+                                                                file.getFileNameWithoutExtension(), warnings);
+
+            safe->setStatus (result.failed() ? result.getErrorMessage()
+                                             : "Exported " + file.getFileName() + ". " + warnings.joinIntoString (" "),
+                             result.failed());
+        });
+    });
+
+    // A popup menu has no parent, so set its look and feel explicitly.
+    menu.setLookAndFeel (&lookAndFeel);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (saveButton.get()));
+}
+
 void PluginEditor::showSettingsMenu()
 {
     // Settings: simulation, display, audio device, then the plugin itself.
     juce::PopupMenu menu;
+    const juce::Component::SafePointer<PluginEditor> safe (this);
 
     // --------------------------------------------------------------------------
     // Oversampling
@@ -1556,22 +1522,25 @@ void PluginEditor::showSettingsMenu()
     {
         juce::PopupMenu::Item item (factor == 1 ? "Off" : juce::String (factor) + juce::String ("x"));
         item.isTicked = processorRef.oversamplingFactor == factor;
-        item.setAction ([this, factor]
+        item.setAction ([safe, factor]
         {
-            const auto result = processorRef.setOversamplingFactor (factor);
-            controlStrip.refresh();
+            if (safe == nullptr)
+                return;
+
+            const auto result = safe->processorRef.setOversamplingFactor (factor);
+            safe->controlStrip.refresh();
 
             if (! result.isValid())
             {
-                setStatus (result.error, true);
+                safe->setStatus (result.error, true);
                 return;
             }
 
-            setStatus (factor == 1  ? juce::String ("Oversampling off.")
-                     : factor <= 4  ? juce::String (factor) + "x oversampling. Reduces aliasing but increases CPU usage."
-                     : factor == 8  ? juce::String ("8x oversampling. About 7x usage.")
-                                    : juce::String ("16x oversampling. About 13x usage, best kept for rendering."),
-                       false);
+            safe->setStatus (factor == 1  ? juce::String ("Oversampling off.")
+                           : factor <= 4  ? juce::String (factor) + "x oversampling. Reduces aliasing but increases CPU usage."
+                           : factor == 8  ? juce::String ("8x oversampling. About 7x usage.")
+                                          : juce::String ("16x oversampling. About 13x usage, best kept for rendering."),
+                             false);
         });
 
         menu.addItem (item);
@@ -1584,14 +1553,17 @@ void PluginEditor::showSettingsMenu()
 
     juce::PopupMenu::Item fastMath ("Fast exp / log / pow");
     fastMath.isTicked = processorRef.buildOptions.fastMath;
-    fastMath.setAction ([this]
+    fastMath.setAction ([safe]
     {
-        auto& option = processorRef.buildOptions.fastMath;
+        if (safe == nullptr)
+            return;
+
+        auto& option = safe->processorRef.buildOptions.fastMath;
         option = ! option;
 
         // Set at build time in the engine, so it needs a rebuild.
-        rebuildCircuit();
-        setStatus (option ? juce::String ("Fast exp / log / pow on.") : juce::String ("Fast exp / log / pow off."), false);
+        safe->rebuildCircuit();
+        safe->setStatus (option ? juce::String ("Fast exp / log / pow on.") : juce::String ("Fast exp / log / pow off."), false);
     });
     menu.addItem (fastMath);
 
@@ -1602,15 +1574,18 @@ void PluginEditor::showSettingsMenu()
 
     juce::PopupMenu::Item dbu ("Show input and output in dBu");
     dbu.isTicked = levelsShownInDbu();
-    dbu.setAction ([this, wasOn = dbu.isTicked]
+    dbu.setAction ([safe, wasOn = dbu.isTicked]
     {
-        setLevelsShownInDbu (! wasOn);
-        applyLevelReadouts();
+        if (safe == nullptr)
+            return;
 
-        setStatus (wasOn ? juce::String ("Input and output shown as gain in dB.")
-                         : juce::String ("Input and output shown in dBu: the level of a full-scale sine at the circuit. "
-                                         "These are the calibration levels for a capture rendered here."),
-                   false);
+        setLevelsShownInDbu (! wasOn);
+        safe->applyLevelReadouts();
+
+        safe->setStatus (wasOn ? juce::String ("Input and output shown as gain in dB.")
+                               : juce::String ("Input and output shown in dBu: the level of a full-scale sine at the circuit. "
+                                               "These are the calibration levels for a capture rendered here."),
+                         false);
     });
     menu.addItem (dbu);
 
@@ -1621,14 +1596,17 @@ void PluginEditor::showSettingsMenu()
 
     juce::PopupMenu::Item shortcuts ("Show inspector when nothing is selected");
     shortcuts.isTicked = inspectorShortcutsShown();
-    shortcuts.setAction ([this, wasOn = shortcuts.isTicked]
+    shortcuts.setAction ([safe, wasOn = shortcuts.isTicked]
     {
-        setInspectorShortcutsShown (! wasOn);
-        inspector.setShortcutsShown (! wasOn);
+        if (safe == nullptr)
+            return;
 
-        setStatus (wasOn ? juce::String ("The inspector now appears only while a part is selected.")
-                         : juce::String ("The inspector shows the shortcuts when nothing is selected."),
-                   false);
+        setInspectorShortcutsShown (! wasOn);
+        safe->inspector.setShortcutsShown (! wasOn);
+
+        safe->setStatus (wasOn ? juce::String ("The inspector now appears only while a part is selected.")
+                               : juce::String ("The inspector shows the shortcuts when nothing is selected."),
+                         false);
     });
     menu.addItem (shortcuts);
 
@@ -1650,33 +1628,23 @@ void PluginEditor::showSettingsMenu()
     menu.addSeparator();
     menu.addSectionHeader (PresetLibrary::getProductName());
 
-    // Whether to check for updates at launch.
-    juce::PopupMenu::Item updates ("Check for updates at launch");
-    updates.isTicked = UpdateCheck::Preferences().isEnabled();
-    updates.setAction ([this, wasOn = updates.isTicked]
-    {
-        UpdateCheck::Preferences().setEnabled (! wasOn);
-
-        if (wasOn)
-        {
-            setStatus ("Update checks off.", false);
-            return;
-        }
-
-        // Check this launch, if not done already.
-        setStatus ("Update checks on. " + PresetLibrary::getProductName()
-                       + " will look for a newer version once each time it starts.",
-                   false);
-        startUpdateCheckIfEnabled();
-    });
-    menu.addItem (updates);
+    // Whether to check for updates at launch (CelineUI/UpdatePrompts.h).
+    menu.addItem (updates.menuItem());
 
     juce::PopupMenu::Item theme ("Theme" + ellipsis);
-    theme.setAction ([this] { Celine::showThemeWindow (this); });
+    theme.setAction ([safe]
+    {
+        if (safe != nullptr)
+            Celine::Vitalo::showThemeWindow (safe.getComponent());
+    });
     menu.addItem (theme);
 
     juce::PopupMenu::Item about ("About " + PresetLibrary::getProductName() + ellipsis);
-    about.setAction ([this] { showAboutDialog(); });
+    about.setAction ([safe]
+    {
+        if (safe != nullptr)
+            safe->showAboutDialog();
+    });
     menu.addItem (about);
 
     // A popup menu has no parent, so set its look and feel explicitly.
@@ -1708,6 +1676,11 @@ void PluginEditor::applyColours()
     if (logo != nullptr)
         Celine::Assets::tint (*logo, Celine::Theme::headerText());
 
+    wordmark = Celine::Assets::drawable (ProductInfo::wordmarkAsset, Celine::Assets::IfMissing::returnNull);
+
+    if (wordmark != nullptr)
+        Celine::Assets::tint (*wordmark, Celine::Theme::headerText());
+
     // The one dropdown on a light panel.
     channelModeBox.setColour (juce::ComboBox::backgroundColourId, Celine::Theme::accent());
     channelModeBox.setColour (juce::ComboBox::textColourId, Celine::Theme::textOnPanel());
@@ -1718,6 +1691,122 @@ void PluginEditor::applyColours()
         label->setColour (juce::Label::textColourId, Celine::Theme::textOnPanel());
 
     refreshRebuildButtonColour();
+}
+
+//==============================================================================
+void PluginEditor::animationFrame()
+{
+    // Every one ticked, whichever moved.
+    const bool regrew = inspectorHeight.tick();
+    const bool folded = tracesOpen.tick();
+
+    if (actionsOpen.tick())
+        placeActions();
+
+    if (regrew || folded)
+        layOutFloatingPanels();
+}
+
+void PluginEditor::refreshTraces()
+{
+    using Kind = Celine::TraceWindow::Kind;
+    std::vector<Celine::TraceWindow::Trace> probes, scopes;
+    double probeSeconds = PluginProcessor::scopeWindowSeconds, scopeSeconds = PluginProcessor::scopeWindowSeconds;
+
+    for (const auto& element : processorRef.getSchematic().getElements())
+    {
+        const bool probe = element.type == SchematicModel::ElementType::Probe;
+        if (! probe && element.type != SchematicModel::ElementType::Scope)
+            continue;
+
+        // Named by label, else by its place among its kind, as the legend lists it. A kind's
+        // time base is its first part's (they are all set together).
+        auto& list = probe ? probes : scopes;
+        if (list.empty())
+            (probe ? probeSeconds : scopeSeconds) = element.scopeSeconds;
+
+        list.push_back ({ element.id, element.label.isNotEmpty() ? element.label
+                                                                 : juce::String (probe ? "Probe " : "Scope ") + juce::String (list.size() + 1) });
+    }
+
+    // A kind has one time base, the one the window shows: its first part's. A part placed
+    // later (a new one starts at 40 ms) or a sheet saved with mixed spans takes it, or its
+    // ring would be drawn across another span's axis.
+    bool spansChanged = false;
+
+    for (auto& element : processorRef.getSchematic().getElements())
+        if (element.type == SchematicModel::ElementType::Probe || element.type == SchematicModel::ElementType::Scope)
+        {
+            const auto seconds = element.type == SchematicModel::ElementType::Probe ? probeSeconds : scopeSeconds;
+
+            if (! juce::exactlyEqual (element.scopeSeconds, seconds))
+            {
+                element.scopeSeconds = seconds;
+                spansChanged = true;
+            }
+        }
+
+    if (spansChanged)
+        processorRef.refreshScopeTiming();
+
+    // At the limit, the palette stops offering more (the canvas refuses them too).
+    palette.setTracePartsAvailable (static_cast<int> (probes.size() + scopes.size()) < SchematicModel::maxTraceParts);
+
+    const bool wasEmpty = traceWindow.isEmpty();
+    const int heightWas = traceWindow.getPreferredHeight (Celine::TraceWindow::preferredWidth);
+    const bool hadProbes = traceWindow.has (Kind::probes), hadScopes = traceWindow.has (Kind::scopes);
+
+    traceWindow.setTraces (std::move (probes), std::move (scopes));
+    traceWindow.setWindowSeconds (Kind::probes, probeSeconds);
+    traceWindow.setWindowSeconds (Kind::scopes, scopeSeconds);
+    traceButton.setContents (traceWindow.has (Kind::probes), traceWindow.has (Kind::scopes));
+
+    // Laid out again when what shows changes, or the legend needs more rows or fewer.
+    if (wasEmpty != traceWindow.isEmpty() || hadProbes != traceWindow.has (Kind::probes) || hadScopes != traceWindow.has (Kind::scopes)
+        || heightWas != traceWindow.getPreferredHeight (Celine::TraceWindow::preferredWidth))
+        layOutFloatingPanels();
+}
+
+void PluginEditor::placeTraces()
+{
+    if (traceWindow.isEmpty() || traceHome.isEmpty())
+    {
+        traceWindow.setVisible (false);
+        traceButton.setVisible (false);
+        return;
+    }
+
+    // The button: above the knobs in the band, centred on them; on the sheet with none.
+    const int w = traceButton.getPreferredWidth(), h = Celine::TraceWindowButton::height;
+    const int centre = controlStrip.isVisible() ? controlStrip.getBounds().getCentreX() : canvas.getBounds().getCentreX();
+    const juce::Rectangle<int> pill (centre - w / 2, bandTop - h - 8, w, h);
+    traceButton.setBounds (pill);
+
+    // The window grows out of the button and shrinks back into it: laid out at its open
+    // size, scaled on the way, so nothing inside reflows.
+    const float open = tracesOpen.get();
+    traceWindow.setBounds (traceHome);
+
+    if (open >= 1.0f)
+    {
+        traceWindow.setTransform ({});
+    }
+    else
+    {
+        const auto home = traceHome.toFloat(), from = pill.toFloat();
+        const auto lerp = [open] (float a, float b) { return a + (b - a) * open; };
+        const juce::Rectangle<float> now (lerp (from.getX(), home.getX()), lerp (from.getY(), home.getY()),
+                                          lerp (from.getWidth(), home.getWidth()), lerp (from.getHeight(), home.getHeight()));
+
+        traceWindow.setTransform (juce::AffineTransform::scale (now.getWidth() / home.getWidth(), now.getHeight() / home.getHeight(),
+                                                                home.getX(), home.getY())
+                                      .translated (now.getX() - home.getX(), now.getY() - home.getY()));
+    }
+
+    traceWindow.setAlpha (open);
+    traceWindow.setVisible (open > 0.0f);
+    traceButton.setAlpha (1.0f - open);
+    traceButton.setVisible (open < 1.0f);
 }
 
 void PluginEditor::changeListenerCallback (juce::ChangeBroadcaster*)
@@ -1737,7 +1826,7 @@ void PluginEditor::changeListenerCallback (juce::ChangeBroadcaster*)
 void PluginEditor::showAboutDialog()
 {
     // The shared About window; this plugin's content comes from ProductInfo.h.
-    showAboutWindow (this);
+    Celine::Vitalo::showAboutWindow (this);
 }
 
 // ==============================================================================
@@ -1756,12 +1845,19 @@ void PluginEditor::paint (juce::Graphics& g)
                          ? Celine::Theme::button()
                          : Celine::Theme::button().withMultipliedAlpha (0.5f));
         g.fillRoundedRectangle (housing, Celine::Theme::cornerRadius);
+
+        g.setColour (Celine::Theme::line().withAlpha (0.25f));
         g.drawLine (housing.getCentreX(), housing.getY() + 1.0f,
                     housing.getCentreX(), housing.getBottom() - 1.0f, 1.0f);
     }
 
     if (logo != nullptr && ! logoBounds.isEmpty())
         logo->drawWithin (g, logoBounds.toFloat(), juce::RectanglePlacement::centred, 1.0f);
+
+    // Centred on its ordinary letters, not its box: "designer" has a d's ascender and a g's
+    // descender, and centring the box would sit the word off the toolbar's middle.
+    if (wordmark != nullptr && ! wordmarkBounds.isEmpty())
+        Celine::Assets::drawWordmark (g, *wordmark, wordmarkBounds.toFloat());
 }
 
 void PluginEditor::layOutToolbar (juce::Rectangle<int>& area)
@@ -1782,13 +1878,24 @@ void PluginEditor::layOutToolbar (juce::Rectangle<int>& area)
         toolbar.removeFromLeft (gap);
     };
 
-    // One unbroken pitch from Select to Redo.
-    place (*selectToolButton);
-    place (*deleteToolButton);
+    // The toolbar opens with the product's name, as AURA's and GALLERY's do: 12 px in
+    // from the window's edge, its ordinary letters 14 px tall (Assets::xHeightFraction
+    // sizes the box so a word with ascenders and descenders gets letters the same size as
+    // one without), then a group's gap before undo. Rotating, flipping, copying and
+    // deleting are a right click on the part; the tools are keys (S, W, X).
+    wordmarkBounds = {};
+    if (wordmark != nullptr)
+    {
+        toolbar.removeFromLeft (juce::jmax (0, 12 - toolbar.getX()));
 
-    // Mirror, flip, rotate, copy.
-    for (const auto action : { Action::Mirror, Action::Flip, Action::Rotate, Action::Copy })
-        place (actionButton (action));
+        const auto ink = wordmark->getDrawableBounds();
+        const float aspect = ink.getHeight() > 0.0f ? ink.getWidth() / ink.getHeight() : 1.0f;
+        const int height = juce::roundToInt (14.0f / Celine::Assets::xHeightFraction (*wordmark));
+        const int width = juce::roundToInt ((float) height * aspect);
+
+        wordmarkBounds = toolbar.removeFromLeft (width).withSizeKeepingCentre (width, height);
+        toolbar.removeFromLeft (groupGap);
+    }
 
     // Undo and redo abut inside one housing painted by the editor.
     undoRedoHousing = toolbar.removeFromLeft (size * 2).withSizeKeepingCentre (size * 2, size);
@@ -1818,7 +1925,9 @@ void PluginEditor::layOutToolbar (juce::Rectangle<int>& area)
     bypassButton->setBounds (toolbar.removeFromRight (size).withSizeKeepingCentre (size, size));
 
     // --------------------------------------------------------------------------
-    // Save, Load, the preset field and Import, centred between the two end groups.
+    // Save, Load, the preset field and Import, centred on the window rather than on the
+    // room between the end groups, which are not the same width; kept clear of both where
+    // the window is too narrow for that.
     {
         // Only what is left between the end groups, never more. Change the gap below if this
         // looks wrong: it comes off before the field is sized.
@@ -1833,7 +1942,10 @@ void PluginEditor::layOutToolbar (juce::Rectangle<int>& area)
         // Hide the field when too narrow to read; the buttons stay.
         presetsButton.setVisible (fieldWidth >= 56);
 
-        toolbar.removeFromLeft (juce::jmax (sideMargin, (toolbar.getWidth() - groupWidth) / 2));
+        const int lowest = toolbar.getX() + sideMargin;
+        const int highest = juce::jmax (lowest, toolbar.getRight() - sideMargin - groupWidth);
+        const int left = juce::jlimit (lowest, highest, getWidth() / 2 - groupWidth / 2);
+        toolbar.removeFromLeft (left - toolbar.getX());
 
         place (*saveButton);
         place (*loadButton);
@@ -1904,7 +2016,7 @@ void PluginEditor::layOutBand()
     const int inputContent = Strip::cellWidth + 2 * Strip::padding;
     // The folded palette's edge (not its tab), folded or not, so opening the palette
     // doesn't move the band.
-    const int paletteEdge = palette.getX() + Celine::ElementPalette::getFoldedBodyWidth();
+    const int paletteEdge = paletteHome.getX() + Celine::ElementPalette::getFoldedBodyWidth();
     const int inputRight = juce::jmax (row.getX() + inputContent, paletteEdge);
     const auto inputArea = row.removeFromLeft (juce::jmin (row.getWidth(), inputRight - row.getX()));
     inputBar.setBounds (inputArea.withLeft (area.getX()));
@@ -1914,7 +2026,7 @@ void PluginEditor::layOutBand()
     constexpr int channelsWidth = Strip::comboWidth + 12;
     const int outputContent = Strip::cellWidth + channelsWidth + 2 * Strip::padding;
     // The inspector's left edge, whether or not it is showing, so the bar never moves.
-    const int outputLeft = juce::jmin (row.getRight() - outputContent, inspector.getX());
+    const int outputLeft = juce::jmin (row.getRight() - outputContent, inspectorHome.getX());
     const auto outputArea = row.removeFromRight (juce::jlimit (0, row.getWidth(), row.getRight() - outputLeft));
     outputBar.setBounds (outputArea.withRight (area.getRight()));
     auto fixed = outputArea.withWidth (outputContent).reduced (Strip::padding, 4);
@@ -1965,7 +2077,9 @@ void PluginEditor::layOutFloatingPanels()
     // --------------------------------------------------------------------------
     // The palette down the left and the inspector down the right, both from the top.
     const auto wanted = inspector.getPreferredSize();
-    const auto tallPalette = palette.getPreferredSize (room.getHeight());
+    // The zoom card goes under the palette, so the palette's room is that much shorter.
+    const int zoomBlock = Celine::ZoomStrip::height + zoomGap;
+    const auto tallPalette = palette.getPreferredSize (room.getHeight() - zoomBlock);
     const int paletteFootprint = juce::jmin (tallPalette.x, room.getWidth() / 2);
 
     const int columnWidth = juce::jmin (room.getRight() - (room.getX() + paletteFootprint) - margin,
@@ -1978,25 +2092,43 @@ void PluginEditor::layOutFloatingPanels()
     const bool consoleBetween = betweenWidth >= Celine::MessageConsole::minimumWidth;
 
     const auto paletteSize = consoleBetween ? tallPalette
-                                            : palette.getPreferredSize (room.getHeight() - margin - consoleLine);
-    // Both centred vertically in their room.
+                                            : palette.getPreferredSize (room.getHeight() - margin - consoleLine - zoomBlock);
+    // The palette and the zoom card under it centred together in their room, the
+    // inspector in its own.
     const int paletteRoom = consoleBetween ? room.getHeight() : room.getHeight() - margin - consoleLine;
-    palette.setBounds (room.getX(), room.getY() + juce::jmax (0, (paletteRoom - paletteSize.y) / 2),
-                       juce::jmin (paletteSize.x, room.getWidth() / 2), paletteSize.y);
+    paletteHome = { room.getX(), room.getY() + juce::jmax (0, (paletteRoom - paletteSize.y - zoomBlock) / 2),
+                    juce::jmin (paletteSize.x, room.getWidth() / 2), paletteSize.y };
 
+    // The inspector grows and shrinks to what it shows, from its centre; a change of
+    // window size moves it at once. Its fields are laid out for where it is heading, so
+    // they never reflow mid-move.
     const int inspectorWidth = juce::jmin (wanted.x, column.getWidth());
-    const int inspectorHeight = juce::jmin (wanted.y, column.getHeight());
-    inspector.setBounds (column.getRight() - inspectorWidth, column.getY() + (column.getHeight() - inspectorHeight) / 2,
-                         inspectorWidth, inspectorHeight);
+    const int inspectorTarget = juce::jmin (wanted.y, column.getHeight());
+    inspectorHeight.setTarget (static_cast<float> (inspectorTarget),
+                               inspectorResizing && isShowing() && inspectorHeight.get() >= 0.0f);
+    inspector.setLayoutHeight (inspectorTarget);
+
+    const int inspectorShown = juce::roundToInt (inspectorHeight.get());
+    inspectorHome = { column.getRight() - inspectorWidth, column.getY() + (column.getHeight() - inspectorShown) / 2,
+                      inspectorWidth, inspectorShown };
+
+    palette.setBounds (paletteHome);
+
+    // The zoom card under the palette, as wide as its body, so it narrows as the palette
+    // folds.
+    zoomStrip.setBounds (paletteHome.getX(), paletteHome.getBottom() + zoomGap,
+                         juce::jmax (0, palette.getBodyBounds().getWidth()), Celine::ZoomStrip::height);
+
+    inspector.setBounds (inspectorHome);
 
     // --------------------------------------------------------------------------
     // The console at the top, as big as its messages, centred on the sheet if the panels
     // allow, else between them.
     {
-        const auto span = consoleBetween ? room.withLeft (palette.getRight() + margin)
+        const auto span = consoleBetween ? room.withLeft (paletteHome.getRight() + margin)
                                                 .withRight (column.getX() - margin)
                                          : room.withRight (column.getX() - margin)
-                                                .withTop (palette.getBottom() + margin);
+                                                .withTop (paletteHome.getBottom() + zoomBlock + margin);
 
         const auto size = console.getPreferredSize (span.getWidth());
         const int width = juce::jmin (size.x, span.getWidth());
@@ -2011,14 +2143,43 @@ void PluginEditor::layOutFloatingPanels()
     }
 
     // --------------------------------------------------------------------------
+    // The traces' window: along the bottom of the sheet, above the band, between the
+    // panels at either side, as wide as it likes when there is room. Placed, and opened or
+    // folded, by placeTraces() once the band is laid out.
+    traceHome = {};
+    if (! traceWindow.isEmpty())
+    {
+        const int left = paletteHome.getRight() + margin;
+        const int right = column.getX() - margin;
+        const int width = juce::jmin (Celine::TraceWindow::preferredWidth, right - left);
+        const int height = juce::jmin (traceWindow.getPreferredHeight (width), room.getHeight() / 2);
+
+        // The card is what is centred on the sheet; its tabs hang off its left edge.
+        constexpr int tabs = Celine::TraceWindow::tabWidth;
+        const int card = width - tabs;
+        const int cardLeft = juce::jlimit (left + tabs, juce::jmax (left + tabs, right - card), sheet.getCentreX() - card / 2);
+
+        traceHome = { cardLeft - tabs, room.getBottom() - height, juce::jmax (0, width), height };
+    }
+
+    // Where the drawing must stay clear of at the bottom: the open window, the folded
+    // button, or the band.
+    const int traceTop = traceHome.isEmpty()                 ? bandTop
+                       : tracesOpen.target() > 0.5f          ? traceHome.getY() - margin
+                                                             : bandTop - Celine::TraceWindowButton::height - 16;
+
+    // --------------------------------------------------------------------------
     // Fit-to-screen frames the drawing in what the palette and inspector leave
     // uncovered (the console is ignored).
     canvas.setFramingInsets ({ Celine::SchematicCanvas::topRulerThickness,
-                               palette.getRight() - sheet.getX(),
-                               sheet.getBottom() - bandTop,
-                               inspector.isVisible() ? sheet.getRight() - inspector.getX() : margin });
+                               paletteHome.getRight() - sheet.getX(),
+                               sheet.getBottom() - traceTop,
+                               // The inspector only when it is up: with nothing selected and
+                               // its shortcut list off it hides, and the drawing gets its room.
+                               inspector.isVisible() ? sheet.getRight() - inspectorHome.getX() : margin });
 
     layOutBand();
+    placeTraces();
 }
 
 int PluginEditor::narrowestWindow() const

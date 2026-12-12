@@ -2,12 +2,18 @@
 
 #include <PluginProcessor.h>
 #include <Schematic/ExampleSchematics.h>
+#include <dsp/BypassFade.h>
 #include <ui/ToolbarWidgets.h>
 #include <catch2/catch_test_macros.hpp>
 #include <juce_audio_formats/juce_audio_formats.h>
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstring>
 #include <functional>
+#include <vector>
 
 /* Bypass from the power button or the host is one switch, and switching mid-playback
    must not click. Same crossfade and tests as AURA and GALLERY: the circuit,
@@ -486,4 +492,170 @@ TEST_CASE ("Pressing Rebuild while a note plays does not click", "[clicks]")
             }
         }
     }
+}
+
+namespace
+{
+    /** BypassFade's dry path as it was before the copy fast path: one sample at a time
+        through the ring. Whatever the fast path does, it must give exactly this. */
+    struct ReferenceDryDelay
+    {
+        std::vector<std::vector<float>> lines;
+        int mask = 0, writeIndex = 0, currentDelay = -1, previousDelay = 0, fadeLength = 1, fadeRemaining = 0;
+
+        void prepare (int channels, int maxDelay, double rate)
+        {
+            const auto length = juce::nextPowerOfTwo (juce::jmax (1, maxDelay) + 1);
+            lines.assign ((size_t) channels, std::vector<float> ((size_t) length, 0.0f));
+            mask = length - 1;
+            fadeLength = juce::jmax (1, juce::roundToInt (BypassFade::fadeSeconds * rate));
+        }
+
+        void push (const juce::AudioBuffer<float>& input, int latency, juce::AudioBuffer<float>& out)
+        {
+            const auto n = input.getNumSamples();
+            const auto delay = juce::jlimit (0, mask, latency);
+
+            if (currentDelay < 0)
+                currentDelay = delay;
+            else if (delay != currentDelay)
+            {
+                previousDelay = currentDelay;
+                currentDelay = delay;
+                fadeRemaining = fadeLength;
+            }
+
+            for (int ch = 0; ch < input.getNumChannels(); ++ch)
+            {
+                auto& line = lines[(size_t) ch];
+                const auto* source = input.getReadPointer (ch);
+                auto* destination = out.getWritePointer (ch);
+                auto write = writeIndex;
+                auto remaining = fadeRemaining;
+
+                for (int i = 0; i < n; ++i)
+                {
+                    line[(size_t) write] = source[i];
+                    const auto now = line[(size_t) ((write - currentDelay) & mask)];
+
+                    if (remaining > 0)
+                    {
+                        const auto before = line[(size_t) ((write - previousDelay) & mask)];
+                        const auto oldWeight = (float) remaining / (float) fadeLength;
+                        destination[i] = now + oldWeight * (before - now);
+                        --remaining;
+                    }
+                    else
+                    {
+                        destination[i] = now;
+                    }
+
+                    write = (write + 1) & mask;
+                }
+            }
+
+            writeIndex = (writeIndex + n) & mask;
+            fadeRemaining = juce::jmax (0, fadeRemaining - n);
+        }
+    };
+
+    /** Feeds `blocks` random blocks through a BypassFade and the reference side by side,
+        moving the latency now and then, and returns how many blocks differed. */
+    int dryPathMismatches (int maxBlock, int maxDelay, int blocks)
+    {
+        constexpr double rate = 48000.0;
+        constexpr int channels = 2;
+
+        BypassFade fade;
+        fade.prepare (channels, maxBlock, maxDelay, rate);
+        fade.reset (true);
+
+        ReferenceDryDelay reference;
+        reference.prepare (channels, maxDelay, rate);
+
+        juce::Random random (20261127);
+        juce::AudioBuffer<float> input (channels, maxBlock), got (channels, maxBlock), want (channels, maxBlock);
+        int latency = 0, mismatches = 0;
+
+        for (int block = 0; block < blocks; ++block)
+        {
+            const auto n = 1 + random.nextInt (maxBlock);
+
+            if (random.nextInt (25) == 0)
+                latency = random.nextInt (maxDelay + 1);
+
+            for (int ch = 0; ch < channels; ++ch)
+                for (int i = 0; i < n; ++i)
+                    input.setSample (ch, i, random.nextFloat() * 2.0f - 1.0f);
+
+            juce::AudioBuffer<float> in (input.getArrayOfWritePointers(), channels, n);
+            juce::AudioBuffer<float> fast (got.getArrayOfWritePointers(), channels, n);
+            juce::AudioBuffer<float> slow (want.getArrayOfWritePointers(), channels, n);
+
+            fade.pushDry (in, latency);
+            fade.substituteDry (fast, true);
+            reference.push (in, latency, slow);
+
+            for (int ch = 0; ch < channels; ++ch)
+                if (std::memcmp (fast.getReadPointer (ch), slow.getReadPointer (ch), (size_t) n * sizeof (float)) != 0)
+                {
+                    ++mismatches;
+                    break;
+                }
+        }
+
+        return mismatches;
+    }
+}
+
+TEST_CASE ("The bypass's dry copy is the input delayed, however the blocks are cut", "[bypass]")
+{
+    // Blocks of every length, the latency moved now and then (sometimes mid-crossfade),
+    // against the sample-at-a-time walk the copy replaced: the same samples, to the bit.
+    // The second case has a ring shorter than a block, so the copies wrap more than once.
+    CHECK (dryPathMismatches (512, 300, 4000) == 0);
+    CHECK (dryPathMismatches (64, 7, 4000) == 0);
+}
+
+TEST_CASE ("Bypass dry path: copy against the per-sample walk", "[.dspperf]")
+{
+    // Timing only, checks nothing. Stereo 512-sample blocks at a fixed latency, best of five.
+    constexpr int channels = 2, blockLength = 512, blockCount = 20000, latency = 200, maxDelay = 300;
+    constexpr double rate = 48000.0;
+
+    juce::Random random (5);
+    juce::AudioBuffer<float> input (channels, blockLength), out (channels, blockLength);
+
+    for (int ch = 0; ch < channels; ++ch)
+        for (int i = 0; i < blockLength; ++i)
+            input.setSample (ch, i, random.nextFloat() * 2.0f - 1.0f);
+
+    double bestCopy = 1.0e30, bestWalk = 1.0e30;
+
+    for (int run = 0; run < 5; ++run)
+    {
+        BypassFade fade;
+        fade.prepare (channels, blockLength, maxDelay, rate);
+        fade.reset (false);
+
+        auto start = std::chrono::steady_clock::now();
+
+        for (int b = 0; b < blockCount; ++b)
+            fade.pushDry (input, latency);
+
+        bestCopy = std::min (bestCopy, std::chrono::duration<double, std::nano> (std::chrono::steady_clock::now() - start).count());
+
+        ReferenceDryDelay reference;
+        reference.prepare (channels, maxDelay, rate);
+
+        start = std::chrono::steady_clock::now();
+
+        for (int b = 0; b < blockCount; ++b)
+            reference.push (input, latency, out);
+
+        bestWalk = std::min (bestWalk, std::chrono::duration<double, std::nano> (std::chrono::steady_clock::now() - start).count());
+    }
+
+    const double samples = (double) blockCount * blockLength;
+    std::printf ("DSPPERF bypass dry path  copy %.3f ns/sample  walk %.3f ns/sample\n", bestCopy / samples, bestWalk / samples);
 }

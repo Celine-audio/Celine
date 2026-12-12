@@ -105,6 +105,9 @@ namespace SchematicModel
 
         const std::vector<Wire>& getWires() const noexcept { return wires; }
 
+        /** Monotonic counter bumped whenever any wire is added, removed, or moved. */
+        uint64_t getWireRevision() const noexcept { return wireRevision; }
+
         /** Points needing a junction dot: three or more wire ends meeting. */
         std::vector<juce::Point<int>> findJunctions() const;
 
@@ -162,6 +165,7 @@ namespace SchematicModel
         std::vector<Wire> wires;
         int nextWireId = 1;
         int nextElementId = 1;
+        uint64_t wireRevision = 1;
 
         /** Filled by restoreFromValueTree(), drained by takeLoadWarnings(). */
         juce::StringArray loadWarnings;

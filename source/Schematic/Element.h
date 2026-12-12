@@ -69,9 +69,25 @@ namespace SchematicModel
         /** An LM386-style power amp: op-amp pins plus gain pins 1 and 8. Its feedback is
             internal, so it is not an op-amp model. */
         PowerAmp,
+
+        /** A probe: one pin, read against ground. Stamps nothing; every probe on the sheet
+            shares one display, each in its own colour. */
+        Probe,
     };
 
-    inline constexpr int numElementTypes = 25;
+    inline constexpr int numElementTypes = 26;
+
+    /** Most probes and scopes, together, a sheet shows: the processor captures this many
+        traces, and the palette greys both parts once a sheet has them all. Twelve is half
+        again the eight there were, and as many as a legend can show without crowding the
+        traces out of their window. */
+    inline constexpr int maxTraceParts = 12;
+
+    /** Whether a type is read on the trace window, and so counts against maxTraceParts. */
+    inline constexpr bool isTracePart(ElementType type) noexcept
+    {
+        return type == ElementType::Probe || type == ElementType::Scope;
+    }
 
     /** Smallest Rectangle size, in grid squares. */
     inline constexpr int minRectangleSize = 3;
@@ -207,14 +223,14 @@ namespace SchematicModel
             // one ratio.
             {"Transformer", 4, {{-3, -3}, {-3, 3}, {3, -3}, {3, 3}}, "", "Primary turns", 0.0,
              "celine:xfmr-ideal|Ideal|Turns ratio only. Passes DC;"
-             "celine:xfmr-real|Real|Adds inductance and winding losses. Blocks DC",
+             "celine:xfmr-real|Real|Inductance and losses. Blocks DC",
              "Secondary turns", 0.0},
 
             // As above, with the secondary's centre tap; one three-winding transformer.
             {"Transformer (CT)", 5, {{-3, -3}, {-3, 3}, {3, -3}, {3, 0}, {3, 3}}, "",
              "Primary turns", 0.0,
              "celine:xfmr-ct-ideal|Ideal|Turns ratio only. Passes DC;"
-             "celine:xfmr-ct-real|Real|Adds inductance and winding losses. Blocks DC",
+             "celine:xfmr-ct-real|Real|Inductance and losses. Blocks DC",
              "Secondary turns (total)", 0.0},
 
             // Drain, gate, source (addJfet() order).
@@ -251,7 +267,7 @@ namespace SchematicModel
              "celine:box-grey|Grey|Add a grey rectangle for better identification;"
              "celine:box-blue|Blue|Add a blue rectangle for better identification;"
              "celine:box-green|Green|Add a green rectangle for better identification;"
-             "celine:box-amber|Amber|Add a amber rectangle for better identification;"
+             "celine:box-amber|Amber|Add an amber rectangle for better identification;"
              "celine:box-red|Red|Add a red rectangle for better identification;"
              "celine:box-violet|Violet|Add a violet rectangle for better identification"},
 
@@ -273,20 +289,42 @@ namespace SchematicModel
             // ground is the other rail.
             {"Power amp", 5, {{-4, -2}, {-4, 2}, {4, 0}, {-1, -4}, {0, -4}}, "V", "Supply", 0.0,
              "celine:poweramp-lm386|LM386|"},
+
+            // One pin, at the tip; the reference is ground.
+            {"Probe", 1, {{0, 2}}, "", "", 0.0, ""},
         };
 
         return table[static_cast<int>(type)];
     }
 
-    /** The model records for a type, or empty. */
-    inline juce::StringArray getModelRecords(ElementType type)
+    /** The model records for a type, or empty. Cached statically per ElementType so repeated
+        lookups during building, painting and inspection never re-tokenise the table. */
+    inline const juce::StringArray& getModelRecords(ElementType type)
     {
-        const auto* models = getElementInfo(type).models;
+        static const std::array<juce::StringArray, numElementTypes> cache = []
+        {
+            std::array<juce::StringArray, numElementTypes> built;
 
-        if (models[0] == 0)
-            return {};
+            for (int i = 0; i < numElementTypes; ++i)
+            {
+                const auto* models = getElementInfo(static_cast<ElementType>(i)).models;
 
-        return juce::StringArray::fromTokens(juce::String(models), ";", "");
+                if (models[0] != 0)
+                    built[static_cast<size_t>(i)] = juce::StringArray::fromTokens(juce::String(models), ";", "");
+            }
+
+            return built;
+        }();
+
+        const int index = static_cast<int>(type);
+
+        if (! juce::isPositiveAndBelow(index, numElementTypes))
+        {
+            static const juce::StringArray empty;
+            return empty;
+        }
+
+        return cache[static_cast<size_t>(index)];
     }
 
     /** A model's stable id: the first field of its record, and what saved sheets store. */
@@ -582,6 +620,9 @@ namespace SchematicModel
             statement of it: the contacts, the drawing and the strip all ask here. */
         static int positionForValue(float value, int positions) noexcept
         {
+            if (! std::isfinite(value))
+                return 0;
+
             const int top = juce::jmax(1, positions - 1);
             const auto scaled = juce::jlimit(0.0f, 1.0f, value) * static_cast<float>(top);
             return juce::jlimit(0, top, static_cast<int>(std::floor(scaled + 0.5f)));
@@ -603,6 +644,9 @@ namespace SchematicModel
 
         void setControlPosition(float position) noexcept
         {
+            if (! std::isfinite(position))
+                return;
+
             if (type == ElementType::Spdt)
             {
                 switchPosition = positionForValue(position, getSwitchPositions());
@@ -629,8 +673,13 @@ namespace SchematicModel
         /** Volts at the bottom and top of the picture when not auto-scaling. */
         double scopeMin = -5.0, scopeMax = 5.0;
 
-        /** Time span of the picture, in seconds. */
+        /** Time span of the picture, in seconds, between minScopeSeconds and maxScopeSeconds. */
         double scopeSeconds = 0.04;
+
+        /** The span's limits. The capture costs the same whatever the span -- at most 1024
+            columns of min and max shown, each sample one compare either way -- so the ceiling
+            is what is still worth watching scroll, not what the audio thread can afford. */
+        static constexpr double minScopeSeconds = 0.001, maxScopeSeconds = 4.0;
 
         /** A point in the part's own frame, mirrored, rotated and moved onto the sheet. Used
             for pins and anything else in the part's frame. */

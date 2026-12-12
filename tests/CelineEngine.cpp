@@ -10,6 +10,8 @@
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
+#include <memory>
 #include <numbers>
 
 namespace
@@ -2290,6 +2292,7 @@ TEST_CASE("A valve plate never sources current", "[valve][model]")
                                   CircuitComponents::PentodeModel::kt88()})
         {
             pentode.model = model;
+            CircuitComponents::deriveConstants(pentode);
 
             for (double grid : {-30.0, -10.0, 0.0, 5.0})
                 for (double plate : {-300.0, -100.0, -20.0, 0.0, 20.0, 250.0})
@@ -2341,6 +2344,7 @@ TEST_CASE("A valve plate never sources current", "[valve][model]")
         // Koren computes plate current independently; checked against the same standard.
         CircuitComponents::Triode triode{};
         triode.model = CircuitComponents::TriodeModel::ecc83();
+        CircuitComponents::deriveConstants(triode);
 
         for (double grid : {-5.0, 0.0, 3.0})
             for (double plate : {-300.0, -50.0, 0.0, 250.0})
@@ -2395,6 +2399,7 @@ TEST_CASE("A pentode conducts smoothly as its screen comes up", "[valve][model]"
                               CircuitComponents::PentodeModel::kt88()})
     {
         pentode.model = model;
+        CircuitComponents::deriveConstants(pentode);
 
         double previous = 0.0;
 
@@ -2429,6 +2434,7 @@ TEST_CASE("A Koren triode conserves cathode current", "[valve][model]")
                               CircuitComponents::TriodeModel::ecc12ay7()})
     {
         triode.model = model;
+        CircuitComponents::deriveConstants(triode);
 
         for (const double grid : {0.5, 1.0, 2.0, 5.0})
         {
@@ -2481,6 +2487,7 @@ TEST_CASE("The plate-current floor leaves working valves alone", "[valve][model]
 
     CircuitComponents::Pentode pentode{};
     pentode.model = CircuitComponents::PentodeModel::el34();
+    CircuitComponents::deriveConstants(pentode);
     double p[3] = {-13.5, 265.0, 250.0};
     linearise(pentode, p, out);
     INFO("EL34 at Ua 250, Ug2 265, Ug1 -13.5: Ia = " << out.current[2] * 1e3
@@ -2562,6 +2569,7 @@ TEST_CASE("The Early effect scales the transport current with collector voltage"
         CircuitComponents::Bjt bjt{};
         bjt.model = CircuitComponents::BjtModel::npnSilicon();
         bjt.model.forwardEarlyVoltage = vaf;
+        CircuitComponents::deriveConstants(bjt);
         double v[2] = {vBe, vBc};
         linearise(bjt, v, out);
     };
@@ -2591,6 +2599,7 @@ TEST_CASE("The Early effect scales the transport current with collector voltage"
     CircuitComponents::DeviceLinearisation pnpOut{};
     CircuitComponents::Bjt pnp{};
     pnp.model = CircuitComponents::BjtModel::pnpSilicon();
+    CircuitComponents::deriveConstants(pnp);
     double v[2] = {-0.65, 5.0};
     linearise(pnp, v, pnpOut);
 
@@ -3036,6 +3045,7 @@ TEST_CASE("SCRATCH GE bias diagnostics", "[.][gebias]")
 
         // The model's own gm and ra at that bias.
         CircuitComponents::Triode t{}; t.model = model;
+        CircuitComponents::deriveConstants(t);
         CircuitComponents::DeviceLinearisation o{};
         double v[2] = {-(vk - 0.0) , va - vk};
         linearise(t, v, o);
@@ -3044,4 +3054,320 @@ TEST_CASE("SCRATCH GE bias diagnostics", "[.][gebias]")
                o.jacobian[2]*1e3, 1.0/o.jacobian[3]/1e3, a);
     }
     printf("\n");
+}
+
+TEST_CASE("A circuit with no reactive parts is exactly its resistive divider", "[circuit][solver]")
+{
+    // The degenerate term list: one input coupling and nothing else. If the
+    // per-sample solve were ever left with no terms at all this would read
+    // zero, and a sheet made of resistors would be silent.
+    Circuit circuit;
+    circuit.addResistor("in", "mid", 10000.0);
+    circuit.addResistor("mid", "gnd", 10000.0);
+    circuit.setInputNode("in");
+    circuit.setOutputNode("mid");
+    circuit.prepare(sampleRate);
+
+    for (float v : {0.0f, 0.25f, 1.0f, -2.0f, 7.5f})
+        CHECK(circuit.process(v) == Catch::Approx(v * 0.5f).margin(1.0e-6f));
+}
+
+TEST_CASE("A settled sample does not remember how the circuit got there", "[circuit][solver]")
+{
+    // Newton is stopped by a residual test, not by landing exactly on the root,
+    // so every sample is a point *near* the solution, and the next sample
+    // starts from it. Such an error could in principle accumulate rather than
+    // decay, and a circuit whose answer depended on how long it had been
+    // running would be wrong in a way no single-sample test could see. Nothing
+    // in the suite held that down directly.
+    //
+    // The measurement: drive a hard, nonlinear preamp to a constant input from
+    // two different histories and check that it ends in the same place. History
+    // A is fresh from prepare(); history B has just played a loud passage and
+    // is sitting on a different set of capacitor voltages and device memories.
+    // Once the same DC input has been held long enough, the state a sample
+    // depends on has to be the same, and the outputs have to meet.
+    //
+    // What this does *not* do, measured rather than assumed: it does not catch a
+    // weakened convergence test. Replacing the residual test in newtonOnPorts()
+    // with nothing at all -- leaving only "the step was small" -- still passes
+    // this test, because the circuit's own DC feedback repairs the per-sample
+    // error within a few samples and the fixed point comes out the same. That
+    // weakening *is* caught, by "Newton stops on the circuit's equations, not on
+    // a small step" (the Zener-clipped stages), which then fails. So this holds
+    // history-independence, which is the property that makes the loop's
+    // three-iteration structure safe; it is not a second guard on the exit test,
+    // and it should not be read as one.
+    //
+    // Held DC is also the case that converges hardest: every port sits still,
+    // so the limiter has nothing to damp and the residual test has to do the
+    // whole job on its own.
+    auto render = [](bool loudPassageFirst)
+    {
+        auto preamp = Circuits::makeThreeStagePreamp();
+        preamp.circuit.prepare(sampleRate);
+
+        if (loudPassageFirst)
+        {
+            const double step = 2.0 * std::numbers::pi * 220.0 / sampleRate;
+            for (int i = 0; i < 8000; ++i)
+                preamp.circuit.process(0.9f * static_cast<float>(std::sin(step * i)));
+        }
+
+        std::vector<float> settled;
+
+        for (int i = 0; i < 40000; ++i)
+        {
+            const float out = preamp.circuit.process(0.2f);
+
+            // Keep the tail only: the first samples are still settling through
+            // the coupling and cathode capacitors, which is a real difference
+            // and not one the solver is being asked about.
+            if (i >= 39000)
+                settled.push_back(out);
+        }
+
+        return settled;
+    };
+
+    const auto fromSilence = render(false);
+    const auto fromAPassage = render(true);
+
+    REQUIRE(fromSilence.size() == fromAPassage.size());
+
+    float worst = 0.0f;
+    for (size_t i = 0; i < fromSilence.size(); ++i)
+        worst = std::max(worst, std::abs(fromSilence[i] - fromAPassage[i]));
+
+    // Both ends are the same fixed point of the same equations, so the
+    // difference is whatever the solver's tolerance leaves behind on a node of
+    // a few hundred volts. Measured: 5.9e-06 V, which is the residual test's
+    // 1e-5 V showing through and nothing else -- incomplete settling through a
+    // cathode capacitor would be millivolts, three orders above this. The bound
+    // is ten times what was measured, so it holds the property rather than the
+    // arithmetic.
+    INFO("worst settled difference: " << worst);
+    CHECK(worst < 1.0e-4f);
+}
+
+TEST_CASE("The precomputed right-hand side matches the one full Newton builds", "[circuit][solver]")
+{
+    // The per-sample right-hand side is solved as a weighted sum of columns
+    // precomputed at rebuildLinearSystem() -- but only on the DK and purely
+    // linear paths. Full Newton with ports still builds the vector itself
+    // (buildRightHandSide()) and solves it, so a circuit with one port, forced
+    // down each path, compares the two statements of the right-hand side.
+    // A passive sheet cannot do that: with no ports both strategies take the
+    // same precomputed path.
+    //
+    // Every kind of term is here: the input coupling, capacitors, an inductor,
+    // and a supply with an AC part (the only term whose coefficient moves on
+    // its own). The diode is reverse-biased throughout, so Newton lands on the
+    // same root to far below its tolerance either way, and what is left to
+    // differ is the right-hand side. A knob move halfway exercises the rebuild.
+    auto renderWith = [](Circuit::SolverStrategy strategy)
+    {
+        Circuit circuit;
+        circuit.addResistor("in", "a", 10000.0);
+        circuit.addCapacitor("a", "gnd", 47.0e-9);
+        circuit.addInductor("a", "b", 0.1);
+        const auto load = circuit.addResistor("b", "out", 1000.0);
+        circuit.addCapacitor("out", "gnd", 10.0e-9);
+        circuit.addAcVoltageSource("sup", "gnd", 2.0, 120.0, 5.0);
+        circuit.addResistor("sup", "b", 22000.0);
+        circuit.addResistor("out", "gnd", 47000.0);
+        circuit.addDiode("gnd", "out");
+        circuit.setInputNode("in");
+        circuit.setOutputNode("out");
+        circuit.setSolverStrategy(strategy);
+        circuit.prepare(sampleRate);
+
+        std::vector<float> out;
+        const double step = 2.0 * std::numbers::pi * 440.0 / sampleRate;
+
+        for (int i = 0; i < 9600; ++i)
+        {
+            if (i == 4800)
+                circuit.setResistance(load, 2200.0);
+
+            out.push_back(circuit.process(0.5f * static_cast<float>(std::sin(step * i))));
+        }
+
+        return std::pair{out, circuit.getNonConvergenceCount()};
+    };
+
+    const auto [byDiscreteK, heldDk] = renderWith(Circuit::SolverStrategy::DiscreteK);
+    const auto [byFullNewton, heldFull] = renderWith(Circuit::SolverStrategy::FullNewton);
+
+    REQUIRE(heldDk == 0);
+    REQUIRE(heldFull == 0);
+
+    float worst = 0.0f;
+    float peak = 0.0f;
+    for (size_t i = 0; i < byDiscreteK.size(); ++i)
+    {
+        worst = std::max(worst, std::abs(byDiscreteK[i] - byFullNewton[i]));
+        peak = std::max(peak, std::abs(byFullNewton[i]));
+    }
+
+    INFO("worst difference " << worst << " V on a peak of " << peak << " V");
+    CHECK(peak > 1.0f);
+    CHECK(worst < 1.0e-6f);
+}
+
+TEST_CASE("A model swapped mid-run is not met with a linearisation of the old one", "[circuit]")
+{
+    // setDiodeModel() changes what a diode's linearise() returns without touching the
+    // linear system, so it must forget the linearisation the last sample ended on itself.
+    // Held to a circuit that never reuses one, to the bit, across the swap.
+    const auto germanium = Circuit::DiodeModel::germanium();
+    auto leakier = germanium;
+    leakier.saturationCurrent *= 10.0;
+
+    struct Clipper
+    {
+        std::unique_ptr<Circuit> circuit;
+        Circuit::ComponentId diode = -1;
+    };
+
+    const auto make = [&germanium](bool reuse)
+    {
+        Clipper c{std::make_unique<Circuit>()};
+        c.circuit->addResistor("in", "out", 1300.0);
+        c.circuit->addCapacitor("out", "gnd", 10.0e-9);
+        c.diode = c.circuit->addDiode("out", "gnd", germanium, 1);
+        c.circuit->addDiode("gnd", "out", germanium, 1);
+        c.circuit->setInputNode("in");
+        c.circuit->setOutputNode("out");
+        c.circuit->setSolverStrategy(Circuit::SolverStrategy::DiscreteK);
+        c.circuit->prepare(48000.0);
+        c.circuit->setLinearisationCache(reuse);
+        return c;
+    };
+
+    auto cached = make(true);
+    auto fresh = make(false);
+    int different = 0;
+
+    for (int i = 0; i < 4800; ++i)
+    {
+        if (i == 2400)
+        {
+            cached.circuit->setDiodeModel(cached.diode, leakier, 1);
+            fresh.circuit->setDiodeModel(fresh.diode, leakier, 1);
+        }
+
+        const auto x = static_cast<float>(std::sin(juce::MathConstants<double>::twoPi * 440.0 * i / 48000.0));
+        const float a = cached.circuit->process(x);
+        const float b = fresh.circuit->process(x);
+        different += std::memcmp(&a, &b, sizeof a) != 0 ? 1 : 0;
+    }
+
+    CHECK(different == 0);
+}
+
+TEST_CASE("The Newton elimination is the same whichever way it keeps its pivots", "[circuit][solver]")
+{
+    // factoriseAndSolve() keeps 1/U(k,k) on the matrix's own diagonal, which is what lets
+    // the small sizes take the unrolled eliminate<N>(); stored apart they take the general
+    // one. The arithmetic is the same either way, so where the build keeps floating-point
+    // operations as written (Debug) the answers are the same to the bit. Release is built
+    // with /fp:fast or -Ofast, which may fold x * (1/p) into x / p in one instantiation and
+    // not the other, so there they need only agree to rounding.
+#if defined(_M_FP_FAST) || defined(__FAST_MATH__)
+    constexpr bool strictFloatingPoint = false;
+#else
+    constexpr bool strictFloatingPoint = true;
+#endif
+
+    juce::Random random(41);
+
+    for (int n = 1; n <= 12; ++n)
+        for (int trial = 0; trial < 50; ++trial)
+        {
+            std::vector<double> a(static_cast<size_t>(n * n)), rhs(static_cast<size_t>(n));
+
+            for (auto& x : a)
+                x = random.nextDouble() * 2.0 - 1.0;
+
+            for (auto& x : rhs)
+                x = random.nextDouble() * 2.0 - 1.0;
+
+            auto aApart = a, rhsApart = rhs, aOnDiagonal = a, rhsOnDiagonal = rhs;
+            std::vector<double> inverses(static_cast<size_t>(n));
+
+            INFO("n = " << n << ", trial " << trial);
+            REQUIRE(CelineEngine::DenseSolver::eliminateAndSolve(aApart.data(), rhsApart.data(), n, inverses.data()));
+            REQUIRE(CelineEngine::DenseSolver::eliminateAndSolve(aOnDiagonal.data(), rhsOnDiagonal.data(), n));
+
+            for (size_t i = 0; i < rhs.size(); ++i)
+            {
+                const double apart = rhsApart[i];
+                const double onDiagonal = rhsOnDiagonal[i];
+
+                if constexpr (strictFloatingPoint)
+                    CHECK(std::memcmp(&apart, &onDiagonal, sizeof apart) == 0);
+                else
+                    CHECK(std::abs(apart - onDiagonal) <= 1.0e-9 * std::max(1.0, std::abs(apart)));
+            }
+        }
+}
+
+TEST_CASE("Non-finite input does not wipe the DC operating point", "[circuit][safety]")
+{
+    auto booster = Circuits::makeTransistorBooster();
+    booster.prepare(sampleRate);
+    booster.setOutputOffsetToOperatingPoint();
+
+    // Feed a NaN and an Inf; the output must remain finite and the collector bias intact.
+    const double biasBefore = booster.getNodeVoltage("collector");
+    REQUIRE(biasBefore > 1.0);
+
+    CHECK(std::isfinite(booster.process(std::numeric_limits<float>::quiet_NaN())));
+    CHECK(std::isfinite(booster.process(std::numeric_limits<float>::infinity())));
+    CHECK(std::isfinite(booster.process(-std::numeric_limits<float>::infinity())));
+
+    const double biasAfter = booster.getNodeVoltage("collector");
+    CHECK(std::abs(biasAfter - biasBefore) < 0.05);
+}
+
+TEST_CASE("resetToOperatingPoint restores resting bias without allocating", "[circuit][realtime]")
+{
+    auto booster = Circuits::makeTransistorBooster();
+    booster.prepare(sampleRate);
+
+    const double restingCollector = booster.getNodeVoltage("collector");
+
+    // Drive the circuit hard so reactive state moves away from rest.
+    for (int i = 0; i < 256; ++i)
+        booster.process(1.5f);
+
+    RealtimeGuard guard;
+    booster.resetToOperatingPoint();
+
+    CHECK(guard.allocations() == 0);
+    CHECK(booster.getNodeVoltage("collector") == Catch::Approx(restingCollector).margin(1.0e-12));
+}
+
+TEST_CASE("Per-circuit FastMath does not clobber the global flag", "[circuit]")
+{
+    CircuitComponents::FastMath::setEnabled(false);
+
+    auto a = makeClipperWithDiode(Circuit::DiodeModel::silicon(), 1, 1);
+    auto b = makeClipperWithDiode(Circuit::DiodeModel::silicon(), 1, 1);
+    a.setFastMath(true);
+    b.setFastMath(false);
+
+    a.prepare(sampleRate);
+    b.prepare(sampleRate);
+
+    CHECK_FALSE(CircuitComponents::FastMath::isEnabled());
+
+    for (int i = 0; i < 64; ++i)
+    {
+        const float in = 0.5f * std::sin(0.1f * static_cast<float>(i));
+        CHECK(std::abs(a.process(in) - b.process(in)) < 1.0e-5f);
+    }
+
+    CHECK_FALSE(CircuitComponents::FastMath::isEnabled());
 }

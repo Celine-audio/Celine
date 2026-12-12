@@ -27,6 +27,11 @@ public:
     /** Clears the input history and any part-finished output. Keeps the filter. */
     void reset();
 
+    /** Message thread: asks the audio thread to zero the input history before the next
+        block, without swapping the filter. Use when re-enabling an unchanged response
+        after being idle so stale input is not convolved. */
+    void requestClearHistory() noexcept { clearHistoryRequested.store (true, std::memory_order_release); }
+
     /** Message thread: sets a new filter, one buffer channel per prepared channel (mono is
         shared). Takes effect at the next frame boundary, crossfaded over about 40 ms.
 
@@ -67,6 +72,10 @@ private:
 
     std::unique_ptr<juce::dsp::FFT> fft;
 
+    // Dedicated FFT instance for setImpulseResponse() so the message thread never
+    // shares FFT state or fallback locks with the audio thread.
+    std::unique_ptr<juce::dsp::FFT> designFft;
+
     int fftSize = 0;
     int numPartitions = 0;
     int numChannels = 0;
@@ -81,8 +90,11 @@ private:
     // Audio thread only.
     std::vector<Complex> timeScratch, freqScratch, accumulator;
 
-    // Message thread only: scratch for setImpulseResponse.
+    // Message thread only: scratch and staging buffers for setImpulseResponse, filled
+    // off swapLock and swapped into headPending/tailPending under the lock.
     std::vector<Complex> designTime, designFreq;
+    std::vector<float> designHead;
+    std::vector<Complex> designTail;
 
     // The directly convolved head, numChannels * partitionSize, time-reversed so the dot
     // product runs forwards.
@@ -106,6 +118,7 @@ private:
     juce::SpinLock swapLock;
     std::atomic<bool> pendingReady { false };
     std::atomic<bool> loaded { false };
+    std::atomic<bool> clearHistoryRequested { false };
 
     /** Partitions reached by the pending response, and whether to drop the history when it
         is picked up. Written under swapLock. */

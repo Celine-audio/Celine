@@ -24,9 +24,18 @@ public:
 
     int getMaxBlockSize() const noexcept { return dry.getNumSamples(); }
 
+    /** True when mix() will actually read the dry buffer for this block. */
+    bool needsDryCopy (bool bypassed) const noexcept
+    {
+        return bypassed || wet.isSmoothing() || wet.getCurrentValue() < 1.0f;
+    }
+
     /** Stores the input, delayed by `latencySamples` to line up with the processed output.
-        A change of latency is crossfaded over fadeSeconds rather than jumped. */
-    void pushDry (const juce::AudioBuffer<float>& input, int latencySamples) noexcept;
+        A change of latency is crossfaded over fadeSeconds rather than jumped. When
+        `needDryCopy` is false and no latency fade is running, the ring is still updated
+        so a later bypass has full history, while the copy into `dry` is skipped. */
+    void pushDry (const juce::AudioBuffer<float>& input, int latencySamples,
+                  bool needDryCopy = true) noexcept;
 
     /** Blends `processed` with the delayed dry copy, towards dry when `bypassed`. */
     void mix (juce::AudioBuffer<float>& processed, bool bypassed) noexcept;

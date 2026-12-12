@@ -82,6 +82,35 @@ juce_add_plugin("${PROJECT_NAME}"
         MICROPHONE_PERMISSION_ENABLED TRUE
         MICROPHONE_PERMISSION_TEXT "Céline needs your audio input so it can run it through the circuit you have drawn."
 
+        # The Standalone opens circuit files: macOS lists it as their app, so a
+        # double-clicked .celsch opens in it (source/StandaloneApp.cpp loads it), and
+        # Finder shows them as "Céline circuit" with their own icon
+        # (packaging/document.icns). Declared here rather than with
+        # DOCUMENT_EXTENSIONS, which can only give a file the app's own icon. The type
+        # is com.celineaudio.celsch, as Céline Designer declares it, so
+        # the two apps name one kind of file. JUCE writes every format's plist from
+        # this; only the app's is read for it.
+        PLIST_TO_MERGE "<plist><dict>
+            <key>CFBundleDocumentTypes</key>
+            <array><dict>
+                <key>CFBundleTypeName</key><string>Céline circuit</string>
+                <key>CFBundleTypeRole</key><string>Editor</string>
+                <key>LSHandlerRank</key><string>Owner</string>
+                <key>CFBundleTypeIconFile</key><string>document</string>
+                <key>LSItemContentTypes</key><array><string>com.celineaudio.celsch</string></array>
+                <key>CFBundleTypeExtensions</key><array><string>celsch</string></array>
+            </dict></array>
+            <key>UTExportedTypeDeclarations</key>
+            <array><dict>
+                <key>UTTypeIdentifier</key><string>com.celineaudio.celsch</string>
+                <key>UTTypeDescription</key><string>Céline circuit</string>
+                <key>UTTypeIconFile</key><string>document</string>
+                <key>UTTypeConformsTo</key><array><string>public.xml</string><string>public.data</string></array>
+                <key>UTTypeTagSpecification</key>
+                <dict><key>public.filename-extension</key><array><string>celsch</string></array></dict>
+            </dict></array>
+        </dict></plist>"
+
         # Four characters each, first one upper case -- AU requires it.
         # Changing either makes hosts treat this as a different plugin.
         PLUGIN_MANUFACTURER_CODE Celi
@@ -125,6 +154,18 @@ clap_juce_extensions_plugin(TARGET "${PROJECT_NAME}"
         CLAP_ID "${BUNDLE_ID}"
         CLAP_FEATURES audio-effect distortion mono stereo)
 
+# The Standalone's app is Céline's own (source/StandaloneApp.cpp): JUCE's, plus loading
+# the circuit file the system hands it. PUBLIC, so the Standalone target, which builds
+# JUCE's entry point, sees it too.
+target_compile_definitions("${PROJECT_NAME}" PUBLIC JUCE_USE_CUSTOM_PLUGIN_STANDALONE_APP=1)
+
+# The circuit file's icon, which the plist above names, in the app's Resources.
+if (APPLE AND TARGET "${PROJECT_NAME}_Standalone")
+    set(DocumentIcon "${CMAKE_CURRENT_SOURCE_DIR}/packaging/document.icns")
+    target_sources("${PROJECT_NAME}_Standalone" PRIVATE "${DocumentIcon}")
+    set_source_files_properties("${DocumentIcon}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+endif ()
+
 # Fast math, C++23 and a few other target defaults.
 include(SharedCodeDefaults)
 
@@ -151,7 +192,9 @@ if (NOT EXISTS "${CELINE_UI_DIR}/CelineUI.cmake")
 endif ()
 
 include("${CELINE_UI_DIR}/CelineUI.cmake")
-target_link_libraries(SharedCode INTERFACE CelineUI)
+# VITALO, the look this plugin is drawn in: its About window, theme editor, icon buttons and
+# controls, from CelineUI/Vitalo.
+target_link_libraries(SharedCode INTERFACE CelineUI CelineUIVitalo)
 
 # The circuit simulator lives in its own repository too,
 # github.com/Celine-audio/CelineEngine, so it can be maintained on its own. The same rule
@@ -237,11 +280,55 @@ include(Tests)
 
 # The kit's own tests run in this suite, against this plugin's editor. They include
 # helpers/test_helpers.h from here, so tests/ joins their path.
-target_sources(Tests PRIVATE ${CELINE_UI_TESTS})
+target_sources(Tests PRIVATE ${CELINE_UI_TESTS} ${CELINE_UI_VITALO_TESTS})
 target_include_directories(Tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests")
 
 # A separate target for Benchmarks (keeps the Tests target fast)
 include(Benchmarks)
+
+# The Quick Look preview of a .celsch (Space on a sheet in the Finder): an app extension in
+# the Standalone's PlugIns folder that draws the sheet with Céline's own canvas
+# (source/ui/SheetPicture, source/quicklook). Céline's code is compiled into it the way the
+# tests have it, and only what the drawing uses is kept (-dead_strip). Quick Look loads
+# only signed, sandboxed extensions inside a signed app: the extension is signed with its
+# sandbox, then the app around it (ad hoc, as the linker signs the rest of the build).
+if (APPLE AND TARGET "${PROJECT_NAME}_Standalone")
+    set(QuickLookTarget "${PROJECT_NAME}QuickLook")
+    set(QuickLookDir "${CMAKE_CURRENT_SOURCE_DIR}/source/quicklook")
+
+    add_executable(${QuickLookTarget} MACOSX_BUNDLE "${QuickLookDir}/PreviewProvider.mm")
+    target_compile_definitions(${QuickLookTarget} PRIVATE $<TARGET_PROPERTY:${PROJECT_NAME},COMPILE_DEFINITIONS>)
+    target_include_directories(${QuickLookTarget} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/source")
+    target_link_libraries(${QuickLookTarget} PRIVATE SharedCode "-framework QuickLookUI" "-framework UniformTypeIdentifiers")
+    target_link_options(${QuickLookTarget} PRIVATE -e _NSExtensionMain -fapplication-extension -Wl,-dead_strip)
+    set_source_files_properties("${QuickLookDir}/PreviewProvider.mm" PROPERTIES COMPILE_OPTIONS -fobjc-arc)
+
+    set_target_properties(${QuickLookTarget} PROPERTIES
+            BUNDLE_EXTENSION appex
+            MACOSX_BUNDLE_INFO_PLIST "${QuickLookDir}/Info.plist.in"
+            MACOSX_BUNDLE_GUI_IDENTIFIER "${BUNDLE_ID}.QuickLook"
+            MACOSX_BUNDLE_BUNDLE_NAME "${PROJECT_NAME}QuickLook"
+            MACOSX_BUNDLE_SHORT_VERSION_STRING "${CURRENT_VERSION}"
+            MACOSX_BUNDLE_BUNDLE_VERSION "${CURRENT_VERSION}")
+
+    add_custom_command(TARGET ${QuickLookTarget} POST_BUILD
+            COMMAND codesign --force --sign - --entitlements "${QuickLookDir}/QuickLook.entitlements"
+                    "$<TARGET_BUNDLE_DIR:${QuickLookTarget}>"
+            VERBATIM)
+
+    # Into the app, which is then signed again around it. The app relinks whenever the
+    # extension changes, so this runs again too.
+    add_dependencies("${PROJECT_NAME}_Standalone" ${QuickLookTarget})
+    set_property(TARGET "${PROJECT_NAME}_Standalone" APPEND PROPERTY LINK_DEPENDS "$<TARGET_FILE:${QuickLookTarget}>")
+
+    add_custom_command(TARGET "${PROJECT_NAME}_Standalone" POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E rm -rf "$<TARGET_BUNDLE_CONTENT_DIR:${PROJECT_NAME}_Standalone>/PlugIns/$<TARGET_BUNDLE_DIR_NAME:${QuickLookTarget}>"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_CONTENT_DIR:${PROJECT_NAME}_Standalone>/PlugIns"
+            COMMAND ditto "$<TARGET_BUNDLE_DIR:${QuickLookTarget}>"
+                    "$<TARGET_BUNDLE_CONTENT_DIR:${PROJECT_NAME}_Standalone>/PlugIns/$<TARGET_BUNDLE_DIR_NAME:${QuickLookTarget}>"
+            COMMAND codesign --force --sign - "$<TARGET_BUNDLE_DIR:${PROJECT_NAME}_Standalone>"
+            VERBATIM)
+endif ()
 
 # Output some config for CI (like our PRODUCT_NAME)
 include(GitHubENV)

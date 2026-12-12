@@ -2,7 +2,7 @@
 
 #include <CelineUI/EmbeddedAssets.h>
 #include <CelineUI/Fonts.h>
-#include <CelineUI/IconButton.h>
+#include <CelineUI/Vitalo/IconButton.h>
 #include <CelineUI/Theme.h>
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -101,11 +101,11 @@ namespace Celine
     //==========================================================================
     /** The bypass button: drawn like the other buttons while running, red when bypassed.
         getToggleState() is true when bypassed. */
-    class PowerButton : public IconButton
+    class PowerButton : public Celine::Vitalo::IconButton
     {
        public:
         PowerButton (const juce::String& name, std::unique_ptr<juce::Drawable> drawable)
-            : IconButton (name, std::move (drawable))
+            : Celine::Vitalo::IconButton (name, std::move (drawable))
         {
             // Lets the parameter attachment see clicks.
             setClickingTogglesState (true);
@@ -115,7 +115,7 @@ namespace Celine
         void buttonStateChanged() override
         {
             setActive (getToggleState());
-            IconButton::buttonStateChanged();
+            Celine::Vitalo::IconButton::buttonStateChanged();
         }
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PowerButton)

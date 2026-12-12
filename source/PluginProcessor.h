@@ -9,6 +9,7 @@
 #include <juce_dsp/juce_dsp.h>
 #include <array>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 //==============================================================================
@@ -117,16 +118,33 @@ public:
         read by the UI. Lock-free, fixed storage. */
     struct ScopeTrace
     {
-        /** Number of columns. */
-        static constexpr int columns = 128;
+        /** Most columns a span is shown in: about one per point across the trace window, so
+            a column's min and max is the wave there and not a slice of it -- at 128, a steep
+            edge filled a whole column and every trace drew bold. */
+        static constexpr int shownColumns = 1024;
+
+        /** The ring holds twice the span, so a trigger always has a whole span after the
+            crossing it picks: the screen shows `shownColumns` of it, from wherever the
+            trigger says, the newest when it says nothing. */
+        static constexpr int columns = 2 * shownColumns;
 
         std::atomic<float> minimum[columns] {};
         std::atomic<float> maximum[columns] {};
 
+        /** How many columns are in use, twice the span's: fewer when the span has fewer
+            samples than `shownColumns` (5 ms at 44.1 kHz is 220), so a column is never less
+            than a sample and the span is what it says. The ring wraps here. */
+        std::atomic<int> columnCount { columns };
+
+        /** Columns written since the capture was last cleared (a rebuild, a new span), up to
+            columnCount. The rest still hold the zeros the clearing left, which are not
+            readings: the window draws nothing there and counts them in nothing. */
+        std::atomic<int> filled { 0 };
+
         /** The column being filled; everything to its left is complete. */
         std::atomic<int> writeColumn { 0 };
 
-        /** DC level and peak-to-peak swing over the window. */
+        /** DC level and peak-to-peak swing over the span: the newest half of the ring. */
         std::atomic<float> dcAverage { 0.0f };
         std::atomic<float> peakToPeak { 0.0f };
 
@@ -134,8 +152,8 @@ public:
         std::atomic<bool> live { false };
     };
 
-    /** Number of scope slots. */
-    static constexpr int maxScopes = 8;
+    /** Number of trace slots, shared by scopes and probes. */
+    static constexpr int maxScopes = SchematicModel::maxTraceParts;
 
     /** The trace of the scope with this id, or null. Message thread. */
     const ScopeTrace* getScopeTrace (int elementId) const noexcept;
@@ -186,6 +204,12 @@ public:
         thread. */
     bool paletteCollapsed = false;
 
+    /** Whether the probes' and scopes' window is folded to its button, and how each kind is
+        shown (AC, triggered: probes first). Kept across editor rebuilds, not saved. Message
+        thread. */
+    bool tracesCollapsed = false;
+    std::array<bool, 2> tracesAcCoupled { false, false }, tracesTriggered { true, true };
+
     /** The preset the sheet came from, as the toolbar shows it; empty for none.
         `presetIsFactory` marks a shipped example, which Save can't overwrite. Saved in the
         plugin state, not in documents. */
@@ -230,6 +254,13 @@ public:
     /** Fired when restoreDocument() replaced the drawing. May come from a non-UI thread. */
     std::function<void()> onSchematicReplaced;
 
+    /** Thread-safe setter for `onSchematicReplaced`, synchronised with restoreDocument(). */
+    void setOnSchematicReplaced (std::function<void()> callback)
+    {
+        const std::scoped_lock lock (schematicReplacedLock);
+        onSchematicReplaced = std::move (callback);
+    }
+
     /** Number of generic knob parameters. A sheet's pots and switches map onto these in
         order; rebuild() reports any that don't fit. Raising it is safe, lowering it breaks
         saved sessions. */
@@ -261,14 +292,29 @@ private:
 
     /** Recreated when the factor or block size changes. Null at 1x. */
     std::unique_ptr<juce::dsp::Oversampling<float>> oversampler;
+    size_t oversamplerChannels = 2;
     int preparedBlockSize = 512;
 
     /** A filter chain for `factor`, ready to install, and its latency. */
     struct PreparedOversampler
     {
         std::unique_ptr<juce::dsp::Oversampling<float>> filters;
+        size_t channels = 2;
         int latency = 0;
     };
+
+    /** Audio-thread-safe mirror of getLatencySamples(), updated whenever latency changes. */
+    std::atomic<int> currentLatency { 0 };
+
+    /** Guards `onSchematicReplaced` against races between ~PluginEditor() and host-thread
+        restoreDocument(). */
+    std::mutex schematicReplacedLock;
+
+    /** Guards `schematic`, `presetName`, `presetFile`, `buildOptions`, `oversamplingFactor`
+        and `messageControls` against concurrent host-thread getStateInformation /
+        setStateInformation calls. Recursive because state entry points call createDocument
+        / restoreDocument / rebuildAt. */
+    mutable std::recursive_mutex documentLock;
 
     PreparedOversampler makeOversampler (int factor) const;
 
@@ -296,6 +342,10 @@ private:
     std::vector<std::unique_ptr<Circuit>> circuits;
     std::vector<SchematicModel::LiveControl> controls;
 
+    /** Message-thread copy of `controls`, updated in rebuildAt() so getLiveControls() and
+        adoptControlPositions() never need to take `circuitLock`. */
+    std::vector<SchematicModel::LiveControl> messageControls;
+
     /** The circuit a rebuild replaced, while it fades out. Guarded by `circuitLock`, freed
         by releaseFadedCircuits() or the next rebuild. */
     std::vector<std::unique_ptr<Circuit>> fadingCircuits;
@@ -303,6 +353,7 @@ private:
     /** The filters `fadingCircuits` run on, when a factor change gave the new circuit its
         own. Null with fadingOwnOversampler set means the old circuit ran at the host rate. */
     std::unique_ptr<juce::dsp::Oversampling<float>> fadingOversampler;
+    size_t fadingOversamplerChannels = 2;
     bool fadingOwnOversampler = false;
 
     /** Samples left in each half of the dip, at the host rate. Set under `circuitLock`,
@@ -355,8 +406,13 @@ private:
 
     std::array<ScopeAccumulator, maxScopes> scopeAccumulators;
 
-    /** Samples per column for each scope, at the oversampled rate. */
+    /** Samples per column for each scope, at the oversampled rate, and its columns in use. */
     std::array<int, maxScopes> samplesPerScopeColumn { };
+    std::array<int, maxScopes> scopeColumnCounts { };
+
+    /** Each scope's sum of its newest span's column middles, kept as columns are written so
+        its DC level is fresh every column without a pass over the span. */
+    std::array<double, maxScopes> scopeColumnTotals { };
 
     /** Samples the inspected part's current is averaged over. */
     int samplesPerCurrentWindow = 2048;
@@ -366,10 +422,14 @@ private:
     {
         ChannelMode mode = ChannelMode::Stereo;
         bool bypassed = false;
-        float inputGain = 1.0f, outputGain = 1.0f;
         float controls[maxLiveControls] {};
         int controlCount = 0;
     };
+
+    /** Smooths input and output gains at the host rate so automation or fast knob turns
+        never zipper-noise, while keeping stereo channels locked to the same gain. */
+    static void applySmoothedGain (juce::AudioBuffer<float>& buffer,
+                                   juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative>& smoother) noexcept;
 
     /** One circuit per channel. `set` is the live circuits or the fading ones; only live
         ones apply the controls and feed the scopes and current readout. */
@@ -412,10 +472,12 @@ private:
     };
 
     CurrentAccumulator currentAccumulator;
+    int lastInspectedElement = 0;
 
     std::atomic<float> inspectedCurrent { 0.0f };
     std::atomic<float> inspectedPower { 0.0f };
     std::atomic<float> inspectedPeakCurrent { 0.0f };
+    std::atomic<int> inspectedResultElement { 0 };
     std::atomic<bool> inspectedLive { false };
 
     /** See getHeldSampleTotal(). */
@@ -428,10 +490,19 @@ private:
             heldSampleTotal.fetch_add (held, std::memory_order_relaxed);
     }
 
+    /** Resolves the active CurrentProbe once per block and resets accumulation on part change. */
+    const SchematicModel::CurrentProbe* resolveInspectedProbe() noexcept;
+
     /** One reading from the inspected part. Called per sample. */
-    void sampleInspectedCurrent (Circuit& circuit) noexcept;
+    void sampleInspectedCurrent (Circuit& circuit, const SchematicModel::CurrentProbe& probe) noexcept;
 
     double currentSampleRate = 44100.0;
+    std::atomic<double> atomicSampleRate { 44100.0 };
+
+    /** Host-rate gain smoothers (10 ms multiplicative ramp), reset in prepareToPlay(). */
+    static constexpr double gainSmoothSeconds = 0.01;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> inputGainSmoother { 1.0f };
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> outputGainSmoother { 1.0f };
 
     juce::AudioParameterBool* bypassParameter = nullptr;
     juce::AudioParameterChoice* channelModeParameter = nullptr;
