@@ -364,6 +364,23 @@ TEST_CASE ("One Switch and one Transformer in the palette; their kind is chosen 
         tap->setToggleState (false, juce::dontSendNotification);
         tap->onClick();
         CHECK (sheet.findElement (transformerId)->type == ElementType::Transformer);
+
+        // The probe: Type chooses between Probe and Scope where it stands.
+        const int probeId = sheet.addElement (ElementType::Probe, 80, 40);
+        part = sheet.findElement (probeId);
+        inspector->setElement (part);
+
+        auto* traceKind = find<juce::ComboBox> (*inspector, [] (juce::ComboBox& b)
+                                                { return b.getNumItems() == 2 && b.getItemText (0) == "Probe" && b.getItemText (1) == "Scope"; });
+        REQUIRE (traceKind != nullptr);
+        CHECK (traceKind->isVisible());
+        CHECK (traceKind->getSelectedId() == 1);
+
+        traceKind->setSelectedId (2, juce::sendNotificationSync);
+        CHECK (sheet.findElement (probeId)->type == ElementType::Scope);
+
+        traceKind->setSelectedId (1, juce::sendNotificationSync);
+        CHECK (sheet.findElement (probeId)->type == ElementType::Probe);
     });
 }
 
@@ -435,8 +452,9 @@ TEST_CASE ("Twelve probes and scopes at most: the palette greys them and the she
         return n;
     };
 
+    // The palette greys the Probe entry, and only that.
     palette.setTracePartsAvailable (false);
-    CHECK (greyed() == 2);
+    CHECK (greyed() == 1);
     palette.setTracePartsAvailable (true);
     CHECK (greyed() == 0);
 

@@ -455,8 +455,7 @@ TEST_CASE ("The palette is two to a row, with every name fitted to its column", 
         }
     }
 
-    for (auto pair : { std::pair { "Switch", "BJ Transistor" }, std::pair { "JFE Transistor", "MOSFE Transistor" },
-                       std::pair { "Probe", "Scope" } })
+    for (auto pair : { std::pair { "Switch", "BJ Transistor" }, std::pair { "JFE Transistor", "MOSFE Transistor" } })
     {
         INFO (pair.first << " | " << pair.second);
         REQUIRE (parts.entryNamed (pair.first) != nullptr);
@@ -464,10 +463,11 @@ TEST_CASE ("The palette is two to a row, with every name fitted to its column", 
         CHECK (parts.entryNamed (pair.first)->getY() == parts.entryNamed (pair.second)->getY());
     }
 
-    // The changeover and the centre-tapped transformer are reached from the Switch and the
-    // Transformer in the inspector, not from entries of their own.
+    // The changeover, centre-tapped transformer, and scope are reached from the Switch,
+    // Transformer, and Probe in the inspector, not from entries of their own.
     CHECK (parts.entryNamed ("xPyT switch") == nullptr);
     CHECK (parts.entryNamed ("Transformer (CT)") == nullptr);
+    CHECK (parts.entryNamed ("Scope") == nullptr);
 
     // Nothing overlaps and nothing leaves the list.
     for (int i = 0; i < parts.list->getNumChildComponents(); ++i)

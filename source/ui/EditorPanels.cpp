@@ -26,17 +26,18 @@ namespace Celine
             ElementType::Jfet,          ElementType::Mosfet,
             ElementType::OpAmp,         ElementType::PowerAmp,
             ElementType::Triode,        ElementType::Pentode,
-            ElementType::Scope,         ElementType::Probe,
+            ElementType::Transformer,   ElementType::Probe,
             ElementType::Rectangle,     ElementType::Text,
-            ElementType::Transformer,
         };
 
         /** Types with no entry of their own, reached from another's in the inspector: the
             changeover is the Switch with a changeover action, the centre-tapped transformer
-            the Transformer with its centre tap on. */
+            the Transformer with its centre tap on, and the Scope is the Probe switched to
+            Scope. */
         constexpr ElementType reachedThroughAnother[] = {
             ElementType::Spdt,
             ElementType::CenterTapTransformer,
+            ElementType::Scope,
         };
 
         constexpr int paletteCount = static_cast<int>(std::size(paletteOrder));
@@ -529,11 +530,28 @@ namespace Celine
     // Inspector
     //==========================================================================
 
-    std::array<juce::Label*, 12> ElementInspector::captionLabels()
+    std::array<juce::Label*, 13> ElementInspector::captionLabels()
     {
         return {&valueCaption, &valueCaptionB, &labelCaption, &modelCaption, &taperCaption,
                 &orderCaption, &knobCaption, &widthCaption, &heightCaption,
-                &cabFileCaption, &inputFileCaption, &actionCaption};
+                &cabFileCaption, &inputFileCaption, &actionCaption, &traceKindCaption};
+    }
+
+    void ElementInspector::chooseTraceKind(int itemId)
+    {
+        auto* element = currentElement();
+        if (element == nullptr || ! isTracePart(element->type))
+            return;
+
+        const auto target = itemId == 2 ? ElementType::Scope : ElementType::Probe;
+        if (element->type == target)
+            return;
+
+        element->type = target;
+        setElement(element);
+
+        if (onEdited)
+            onEdited();
     }
 
     void ElementInspector::chooseSwitchKind(int itemId)
@@ -629,7 +647,7 @@ namespace Celine
         // Value fields still at zero go red, box and lettering.
         markUnsetFields();
 
-        for (auto* box : {&modelBox, &taperBox, &actionBox})
+        for (auto* box : {&modelBox, &taperBox, &actionBox, &traceKindBox})
         {
             box->setColour(juce::ComboBox::backgroundColourId, well);
             box->setColour(juce::ComboBox::textColourId, ink);
@@ -701,7 +719,7 @@ namespace Celine
         }
 
         for (juce::Component* c : std::initializer_list<juce::Component*>{
-                 &modelBox, &taperBox, &actionBox, &polarisedButton, &centreTapButton, &cabButton,
+                 &modelBox, &taperBox, &actionBox, &traceKindBox, &polarisedButton, &centreTapButton, &cabButton,
                  &fileInputButton, &loopButton})
         {
             c->getProperties().set(inspectorFieldProperty, true);
@@ -717,6 +735,17 @@ namespace Celine
         modelCaption.setText("Model", juce::dontSendNotification);
         taperCaption.setText("Taper", juce::dontSendNotification);
         actionCaption.setText("Action", juce::dontSendNotification);
+        traceKindCaption.setText("Type", juce::dontSendNotification);
+
+        // One Probe in the palette: Probe (single-ended to ground) or Scope (differential).
+        traceKindBox.addItem("Probe", 1);
+        traceKindBox.addItem("Scope", 2);
+        traceKindBox.onChange = [this]
+        {
+            if (currentElement() != nullptr && traceKindBox.getSelectedId() > 0)
+                chooseTraceKind(traceKindBox.getSelectedId());
+        };
+        content.addAndMakeVisible(traceKindBox);
 
         // One Switch in the palette, its kind chosen here: ON-OFF is the plain switch (two
         // pins), the rest the changeover in its three actions. Choosing across the two turns
@@ -1113,6 +1142,7 @@ namespace Celine
         taperBox.setSelectedId(static_cast<int>(part.taper) + 1, juce::dontSendNotification);
         actionBox.setSelectedId(part.type == ElementType::Switch ? 1 : static_cast<int>(part.switchAction) + 2,
                                 juce::dontSendNotification);
+        traceKindBox.setSelectedId(part.type == ElementType::Scope ? 2 : 1, juce::dontSendNotification);
         polarisedButton.setToggleState(part.polarised, juce::dontSendNotification);
         centreTapButton.setToggleState(part.type == ElementType::CenterTapTransformer, juce::dontSendNotification);
     }
@@ -1210,6 +1240,10 @@ namespace Celine
         const bool isAnySwitch = has && (element->type == ElementType::Switch || element->type == ElementType::Spdt);
         actionCaption.setVisible(isAnySwitch);
         actionBox.setVisible(isAnySwitch);
+
+        const bool isTrace = has && isTracePart(element->type);
+        traceKindCaption.setVisible(isTrace);
+        traceKindBox.setVisible(isTrace);
         taperBox.setVisible(isPot);
         labelCaption.setText(has && element->type == ElementType::Text     ? "Text"
                              : isBox                                      ? "Title"
@@ -1719,6 +1753,7 @@ namespace Celine
         field(valueCaptionB, valueEditorB);
         field(taperCaption, taperBox);
         field(actionCaption, actionBox);
+        field(traceKindCaption, traceKindBox);
         field(knobCaption, knobEditor);
         row(polarisedButton, 24);
         row(centreTapButton, 24);

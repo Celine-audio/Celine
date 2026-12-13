@@ -122,12 +122,12 @@ private:
         level when the dBu setting is on (see PluginProcessor::inputGainToDbu). */
     void applyLevelReadouts();
 
-    /** The smallest window size. resized() won't store a size below it. 1024 x 738 fits
+    /** The smallest window size. resized() won't store a size below it. 1024 x 703 fits
         the whole palette and the zoom card under it without scrolling (a palette row more
         needs 35 px more, Theme::paletteRowHeight); the width may grow, see narrowestWindow(). */
     int minimumWidth = 0;
     static constexpr int smallestWidth = 1024;
-    static constexpr int minimumHeight = 738;
+    static constexpr int minimumHeight = 703;
 
     /** The zoom card's gap under the palette. */
     static constexpr int zoomGap = 8;

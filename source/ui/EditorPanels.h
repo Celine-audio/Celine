@@ -220,7 +220,7 @@ namespace Celine
                                 "Middle-click a part to place another like it."};
 
         /** Every caption label. */
-        std::array<juce::Label*, 12> captionLabels();
+        std::array<juce::Label*, 13> captionLabels();
 
         void rebuildForElement();
 
@@ -289,6 +289,12 @@ namespace Celine
         /** The Action box's choice: ON-OFF (the plain switch) or a changeover action, turning
             the part into the other type where it stands when the choice crosses over. */
         void chooseSwitchKind(int itemId);
+
+        /** One Probe in the palette: chooses between Probe (1-pin) and Scope (2-pin
+            differential), turning the part into the other type where it stands. */
+        juce::Label traceKindCaption;
+        juce::ComboBox traceKindBox;
+        void chooseTraceKind(int itemId);
 
         /** Shown under the model box only when the sheet names a model this build lacks. */
         juce::Label modelDescription;
