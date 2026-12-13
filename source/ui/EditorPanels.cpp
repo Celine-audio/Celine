@@ -1642,7 +1642,6 @@ namespace Celine
 
         /** A Label's own border either side of its text. */
         constexpr int labelBorderX = 5;
-        constexpr int labelBorderY = 1;
 
     } // namespace
 

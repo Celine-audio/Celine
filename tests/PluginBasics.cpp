@@ -304,13 +304,13 @@ TEST_CASE ("Editor size rides with the session, not with a preset", "[plugin]")
 }
 
 
-TEST_CASE ("The window is never smaller than 1024 x 768", "[plugin]")
+TEST_CASE ("The window is never smaller than 1024 x 796", "[plugin]")
 {
     runWithinPluginEditor ([] (PluginProcessor& plugin) {
         auto* limits = plugin.getActiveEditor()->getConstrainer();
         REQUIRE (limits != nullptr);
         CHECK (limits->getMinimumWidth() == 1024);
-        CHECK (limits->getMinimumHeight() == 768);
+        CHECK (limits->getMinimumHeight() == 796);
     });
 
     // A size below the current minimum opens at the minimum.
@@ -320,7 +320,7 @@ TEST_CASE ("The window is never smaller than 1024 x 768", "[plugin]")
 
     std::unique_ptr<juce::AudioProcessorEditor> editor (plugin.createEditor());
     CHECK (editor->getWidth() == 1024);
-    CHECK (editor->getHeight() == 768);
+    CHECK (editor->getHeight() == 796);
 }
 
 TEST_CASE ("The smallest window shows the whole palette", "[plugin][ui]")
@@ -651,8 +651,8 @@ TEST_CASE ("The floating panels sit on the sheet and clear of one another", "[pl
                 CHECK_FALSE (zoom->getBounds().intersects (console->getBounds()));
                 CHECK_FALSE (zoom->getBounds().intersects (inspector->getBounds()));
 
-                const int undoBlock = Celine::ZoomStrip::height + 8;
-                const int above = palette->getY() - undoBlock - open.getY() - margin;
+                constexpr int undoBlock = 28 + 8; // UndoBar::height + zoomGap
+                const int above = (palette->getY() - undoBlock) - open.getY() - margin;
                 const int below = bandTop - margin - zoom->getBottom();
                 CHECK (std::abs (above - below) <= 1);
 
@@ -797,13 +797,13 @@ TEST_CASE ("Input and output can read as calibration levels in dBu", "[plugin][u
     CHECK (Celine::ControlStrip::formatDbu (-0.7918) == "-0.79 dBu");
     CHECK (Celine::ControlStrip::formatDbu (-0.001) == "0.00 dBu");
 
-    const auto findKnob = [] (juce::Component& editor, const juce::String& tooltipStart) -> juce::Slider*
+    const auto findKnob = [] (juce::Component& editor, const juce::String& tooltipStart) -> Celine::LeanLevelField*
     {
         for (auto* child : Celine::UiScale::contentOf (editor).getChildren())
-            if (auto* slider = dynamic_cast<juce::Slider*> (child))
-                if (slider->getTooltip().startsWith (tooltipStart))
-                    return slider;
-        return nullptr;
+            if (auto* field = dynamic_cast<Celine::LeanLevelField*> (child))
+                if (field->getTooltip().startsWith (tooltipStart))
+                    return field;
+        return static_cast<Celine::LeanLevelField*> (nullptr);
     };
 
     struct Restore
@@ -822,12 +822,12 @@ TEST_CASE ("Input and output can read as calibration levels in dBu", "[plugin][u
         REQUIRE (input != nullptr);
         REQUIRE (output != nullptr);
 
-        CHECK (input->getTextFromValue (0.0) == "-0.79 dBu");
-        CHECK (output->getTextFromValue (-12.0) == "+11.21 dBu");
+        CHECK (input->formatDisplay (0.0) == "-0.79 dBu");
+        CHECK (output->formatDisplay (-12.0) == "+11.21 dBu");
 
         // Typed in dBu, it sets the matching gain.
-        CHECK (input->getValueFromText ("5.21 dBu") == Catch::Approx (6.0).margin (0.01));
-        CHECK (output->getValueFromText ("11.21") == Catch::Approx (-12.0).margin (0.01));
+        CHECK (input->parseDisplay ("5.21 dBu") == Catch::Approx (6.0).margin (0.01));
+        CHECK (output->parseDisplay ("11.21") == Catch::Approx (-12.0).margin (0.01));
     }
 
     PluginEditor::setLevelsShownInDbu (false);
@@ -836,7 +836,7 @@ TEST_CASE ("Input and output can read as calibration levels in dBu", "[plugin][u
         std::unique_ptr<juce::AudioProcessorEditor> editor (plugin.createEditor());
         auto* input = findKnob (*editor, "Input level");
         REQUIRE (input != nullptr);
-        CHECK (input->getTextFromValue (0.0) == "0.0 dB");
+        CHECK (input->formatDisplay (0.0) == "0.0 dB");
     }
 }
 
@@ -4945,4 +4945,48 @@ TEST_CASE ("getTailLengthSeconds reports the active cabinet length", "[plugin][c
     CHECK (plugin.getTailLengthSeconds() == Catch::Approx (1024.0 / 48000.0));
 
     irFile.deleteFile();
+}
+
+TEST_CASE ("Resizing on PLAY or TEST never resurfaces DESIGN controls", "[plugin][ui]")
+{
+    runWithinPluginEditor ([] (PluginProcessor& plugin)
+    {
+        auto* editor = dynamic_cast<PluginEditor*> (plugin.getActiveEditor());
+        REQUIRE (editor != nullptr);
+
+        Celine::WorkflowTabs* tabs = nullptr;
+        Celine::ControlStrip* strip = nullptr;
+        Celine::TraceWindow* traces = nullptr;
+
+        for (int i = 0; i < editor->getNumChildComponents(); ++i)
+        {
+            auto* child = editor->getChildComponent (i);
+            if (auto* t = dynamic_cast<Celine::WorkflowTabs*> (child)) tabs = t;
+            if (auto* s = dynamic_cast<Celine::ControlStrip*> (child)) strip = s;
+            if (auto* w = dynamic_cast<Celine::TraceWindow*> (child)) traces = w;
+        }
+
+        REQUIRE (tabs != nullptr);
+        REQUIRE (strip != nullptr);
+        REQUIRE (traces != nullptr);
+
+        // On DESIGN, the default circuit has a Volume control so the strip is visible.
+        CHECK (strip->isVisible());
+
+        // Switching to PLAY and resizing the window must keep Design's strip and traces hidden.
+        tabs->setWorkflow (Celine::Workflow::play, juce::sendNotificationSync);
+        editor->setSize (1280, 860);
+        CHECK (! strip->isVisible());
+        CHECK (! traces->isVisible());
+
+        // Same on TEST.
+        tabs->setWorkflow (Celine::Workflow::test, juce::sendNotificationSync);
+        editor->setSize (1100, 820);
+        CHECK (! strip->isVisible());
+        CHECK (! traces->isVisible());
+
+        // Returning to DESIGN restores the strip.
+        tabs->setWorkflow (Celine::Workflow::design, juce::sendNotificationSync);
+        CHECK (strip->isVisible());
+    });
 }

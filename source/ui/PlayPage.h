@@ -2,6 +2,7 @@
 
 #include "../PluginProcessor.h"
 #include "ControlStrip.h"
+#include "LeanControls.h"
 
 #include <functional>
 #include <memory>
@@ -39,6 +40,9 @@ namespace Celine
         /** The name on the head's plate, and what it is. */
         void setSheetName(const juce::String& name, const juce::String& kind);
 
+        /** Updates INPUT and OUTPUT readouts for dB gain or dBu calibration. */
+        void applyLevelReadouts(bool inDbu);
+
         /** A knob moved: the parts it works, and where to. */
         std::function<void(const std::vector<int>& elementIds, float position)> onControlMoved;
 
@@ -61,6 +65,7 @@ namespace Celine
         {
             std::vector<float> levels; // dB, one per point of `frequencies`
             std::vector<float> frequencies;
+            bool bypassed = false;
             void paint(juce::Graphics&) override;
         };
 
@@ -73,11 +78,11 @@ namespace Celine
 
         ControlStrip strip;
 
-        juce::Slider inputFader, outputFader;
+        std::unique_ptr<LeanFader> inputFader, outputFader;
+        std::unique_ptr<LeanLevelField> inputReadout, outputReadout;
         juce::ComboBox channelsBox;
         HeadingLabel inputHeading { {}, "INPUT" }, outputHeading { {}, "OUTPUT" }, channelsHeading { {}, "CHANNELS" },
-            standbyHeading { {}, "STANDBY" }, powerHeading { {}, "POWER" }, irHeading { {}, "IMPULSE RESPONSE" },
-            responseHeading { {}, "RESPONSE" };
+            standbyHeading { {}, "STANDBY" }, powerHeading { {}, "POWER" };
 
         StandbySwitch standby;
         juce::ToggleButton cabinetOn;
@@ -85,8 +90,6 @@ namespace Celine
             irName, loadIr { "LOAD" };
         ResponsePlot response;
 
-        using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
-        std::unique_ptr<SliderAttachment> inputAttachment, outputAttachment;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> channelsAttachment;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> standbyAttachment;
 
@@ -96,7 +99,7 @@ namespace Celine
 
         // Layout, worked out in resized() and drawn in paint().
         juce::Rectangle<int> inputColumn, channelsColumn, outputColumn, head, grille, plate, panel, jack, foot,
-            cabinet, lamp;
+            cabinet, cabinetHeader, lamp;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PlayPage)
     };

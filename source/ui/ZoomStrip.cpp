@@ -73,7 +73,10 @@ namespace Celine
 
     void ZoomStrip::paint (juce::Graphics& g)
     {
+        const auto b = getLocalBounds().toFloat();
         g.setColour (Theme::panel());
-        g.fillRoundedRectangle (getLocalBounds().toFloat(), Theme::paletteCornerRadius);
+        g.fillRect (b);
+        g.setColour (Theme::phRule());
+        g.drawRect (b, 1.0f);
     }
 } // namespace Celine

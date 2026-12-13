@@ -120,7 +120,8 @@ namespace Celine
                 lastTint = ink;
             }
 
-            icon->drawWithin (g, bounds.reduced (bounds.getWidth() * iconInset),
+            const float inset = juce::jmin (bounds.getWidth(), bounds.getHeight()) * iconInset;
+            icon->drawWithin (g, bounds.reduced (inset),
                               juce::RectanglePlacement::centred, 1.0f);
         }
 
