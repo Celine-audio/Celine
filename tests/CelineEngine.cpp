@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -3315,20 +3316,75 @@ TEST_CASE("The Newton elimination is the same whichever way it keeps its pivots"
 
 TEST_CASE("Non-finite input does not wipe the DC operating point", "[circuit][safety]")
 {
+    // Release is built with fast math (on Windows; on macOS and Linux a trailing -O3
+    // currently turns it off), under which std::isfinite folds to true and a NaN or
+    // infinity literal is something the compiler may assume never happens. So the
+    // inputs are made at run time from their bit patterns, through a volatile the
+    // optimiser cannot see into, and every check uses the engine's own test
+    // (Components/Finite.h): written with std::isfinite, this case passed under fast
+    // math with the guard compiled out.
+    using CircuitComponents::Finite::isFinite;
+
+    const auto floatFromBits = [](std::uint32_t pattern)
+    {
+        volatile std::uint32_t bits = pattern;
+        return std::bit_cast<float>(static_cast<std::uint32_t>(bits));
+    };
+
+    const float quietNaN = floatFromBits(0x7fc00000u);
+    const float positiveInfinity = floatFromBits(0x7f800000u);
+    const float negativeInfinity = floatFromBits(0xff800000u);
+    REQUIRE(! isFinite(quietNaN));
+    REQUIRE(! isFinite(positiveInfinity));
+    REQUIRE(! isFinite(negativeInfinity));
+
     auto booster = Circuits::makeTransistorBooster();
     booster.prepare(sampleRate);
     booster.setOutputOffsetToOperatingPoint();
 
-    // Feed a NaN and an Inf; the output must remain finite and the collector bias intact.
+    // Feed a NaN and both infinities; the output must remain finite and the
+    // collector bias intact.
     const double biasBefore = booster.getNodeVoltage("collector");
     REQUIRE(biasBefore > 1.0);
 
-    CHECK(std::isfinite(booster.process(std::numeric_limits<float>::quiet_NaN())));
-    CHECK(std::isfinite(booster.process(std::numeric_limits<float>::infinity())));
-    CHECK(std::isfinite(booster.process(-std::numeric_limits<float>::infinity())));
+    for (const float bad : { quietNaN, positiveInfinity, negativeInfinity })
+    {
+        const float out = booster.process(bad);
+        CHECK(isFinite(out));
+    }
 
     const double biasAfter = booster.getNodeVoltage("collector");
+    REQUIRE(isFinite(biasAfter));
     CHECK(std::abs(biasAfter - biasBefore) < 0.05);
+
+    // And it goes on running: the ordinary signal after them comes out finite.
+    for (int i = 0; i < 64; ++i)
+        CHECK(isFinite(booster.process(0.1f * std::sin(0.05f * static_cast<float>(i)))));
+
+    // The booster alone cannot tell whether the input guard works: a NaN keeps its
+    // Newton loop from converging, so the engine holds the sample before the NaN
+    // reaches any state. A linear circuit has no Newton loop to hold anything, and a
+    // NaN through it would sit in the capacitor for the rest of the session.
+    Circuit lowPass;
+    lowPass.addResistor("in", "out", 10000.0);
+    lowPass.addCapacitor("out", "gnd", 1.0e-6);
+    lowPass.setInputNode("in");
+    lowPass.setOutputNode("out");
+    lowPass.prepare(sampleRate);
+
+    for (const float bad : { quietNaN, positiveInfinity, negativeInfinity })
+    {
+        const float out = lowPass.process(bad);
+        CHECK(isFinite(out));
+    }
+
+    float settled = 0.0f;
+
+    for (int i = 0; i < static_cast<int>(sampleRate); ++i)
+        settled = lowPass.process(0.5f);
+
+    REQUIRE(isFinite(settled));
+    CHECK(settled == Catch::Approx(0.5f).margin(1.0e-3));
 }
 
 TEST_CASE("resetToOperatingPoint restores resting bias without allocating", "[circuit][realtime]")

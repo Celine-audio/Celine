@@ -169,6 +169,21 @@ endif ()
 # Fast math, C++23 and a few other target defaults.
 include(SharedCodeDefaults)
 
+# ...but fast math on Windows only. On macOS and Linux Release is JUCE's -O3
+# (juce_recommended_config_flags) and the system's libm, which is already fast
+# there, so the template's -Ofast is taken back out. It never did anything in
+# Release anyway: JUCE's -O3 comes after it on the command line, and a later -O
+# level turns off the fast math -Ofast implies. RelWithDebInfo, which JUCE gives
+# no -O3, did have it. Fast math also lets the compiler assume no NaN or infinity
+# ever occurs, which deletes std::isfinite guards (CelineEngine's
+# Components/Finite.h). The template lives in another repository (cmake/), so it
+# is filtered here rather than edited there.
+if (NOT MSVC)
+    get_target_property(SharedCodeOptions SharedCode INTERFACE_COMPILE_OPTIONS)
+    list(FILTER SharedCodeOptions EXCLUDE REGEX "-Ofast")
+    set_target_properties(SharedCode PROPERTIES INTERFACE_COMPILE_OPTIONS "${SharedCodeOptions}")
+endif ()
+
 # Globbed with CONFIGURE_DEPENDS, so a new file in source/ is picked up without
 # editing this list.
 file(GLOB_RECURSE SourceFiles CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/source/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/source/*.h")
