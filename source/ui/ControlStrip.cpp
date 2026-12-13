@@ -52,6 +52,7 @@ namespace Celine
         // Horizontal scrolling only; never take keyboard focus from the sheet.
         viewport.setViewedComponent(&content, false);
         viewport.setScrollBarsShown(false, true);
+        viewport.setScrollBarThickness(scrollBarThickness);
         viewport.setWantsKeyboardFocus(false);
         addAndMakeVisible(viewport);
     }
@@ -348,17 +349,19 @@ namespace Celine
     void ControlStrip::resized()
     {
         const auto& m = metrics();
-        viewport.setBounds(getLocalBounds().reduced(m.padding));
-
-        // Fixed-width cells, each a name over a knob and its value, or over a field, the
-        // cell's width less the gap; the content shrinks by the scrollbar's height when it
-        // scrolls.
         const int count = static_cast<int>(widgets.size());
-        const int contentWidth = count * m.cell - m.gap;
-        const bool scrolling = contentWidth > viewport.getWidth();
+        const int contentWidth = juce::jmax(0, count * m.cell - m.gap);
+        const int innerWidth = juce::jmax(0, getWidth() - 2 * m.padding);
+        const bool scrolling = contentWidth > innerWidth;
 
-        content.setSize(juce::jmax(viewport.getWidth(), contentWidth),
-                        scrolling ? viewport.getMaximumVisibleHeight() : viewport.getHeight());
+        // Keep the scrollbar cleanly underneath the controls instead of shrinking them.
+        const int bottomPad = scrolling ? 2 : m.padding;
+        viewport.setBounds(getLocalBounds().reduced(m.padding, 0)
+                                           .withTrimmedTop(m.padding)
+                                           .withTrimmedBottom(bottomPad));
+
+        const int cellHeight = m.caption + m.captionGap + m.knob + m.value;
+        content.setSize(juce::jmax(viewport.getWidth(), contentWidth), cellHeight);
 
         auto row = content.getLocalBounds();
 
@@ -366,11 +369,10 @@ namespace Celine
         {
             auto cell = row.removeFromLeft(m.cell).withTrimmedRight(m.gap);
 
-            // Every cell is a knob's height, so all the names share a line; a switch's field
-            // sits level with the knob's cap.
+            // Every cell shares the same caption baseline and fixed control height.
             widget.label->setBounds(cell.removeFromTop(m.caption));
             cell.removeFromTop(m.captionGap);
-            const auto area = cell.withHeight(juce::jmin(cell.getHeight(), m.knob + m.value));
+            const auto area = cell.withHeight(m.knob + m.value);
 
             if (widget.knob != nullptr)
             {
@@ -379,7 +381,8 @@ namespace Celine
                 widget.knob->setBounds(area);
             }
 
-            const auto field = area.withHeight(m.knob).withSizeKeepingCentre(area.getWidth(), fieldHeight);
+            // Vertically centre switches within the full control area below the caption.
+            const auto field = area.withSizeKeepingCentre(area.getWidth(), fieldHeight);
 
             for (auto* control : { (juce::Component*) widget.toggle.get(),
                                    (juce::Component*) widget.lever.get() })

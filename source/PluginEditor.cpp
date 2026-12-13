@@ -2074,8 +2074,9 @@ void PluginEditor::layOutBand()
     const int x = juce::jlimit (between.getX(), juce::jmax (between.getX(), between.getRight() - width), centred);
 
     const bool designing = workflow == Celine::Workflow::design;
+    const int stripH = controlStrip.getPreferredHeight (between.getWidth());
     controlStrip.setVisible (designing && ! controlStrip.isEmpty() && width > 0);
-    controlStrip.setBounds (x, row.getY(), juce::jmax (0, width), row.getHeight());
+    controlStrip.setBounds (x, row.getBottom() - stripH, juce::jmax (0, width), stripH);
 }
 
 void PluginEditor::layOutFloatingPanels()

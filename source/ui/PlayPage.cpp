@@ -475,9 +475,11 @@ namespace Celine
         {
             const int left = jack.getRight() + 20;
             const int right = standbyHeading.getX() - 16;
-            const int width = juce::jmin(strip.getPreferredWidth(), juce::jmax(0, right - left));
-            strip.setBounds(left + juce::jmax(0, (right - left - width) / 2), panel.getY() + 16,
-                            width, ControlStrip::ampHeadHeight);
+            const int availW = juce::jmax(0, right - left);
+            const int width = juce::jmin(strip.getPreferredWidth(), availW);
+            const int height = strip.getPreferredHeight(availW);
+            strip.setBounds(left + juce::jmax(0, (availW - width) / 2), panel.getY() + 16,
+                            width, height);
         }
 
         // CABINET IR fills the entire bottom span with a sleek 38px header bar and a
