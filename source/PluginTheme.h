@@ -118,12 +118,9 @@
         // ======================================================================
         // Layout constants.
 
-        /** How much larger than its own pixels the window draws everything: every control,
-            word and panel, applied once as the editor's transform (PluginEditor::setScaleFactor),
-            on top of whatever the host or the screen asks for. The sheet divides its zoom by
-            it (SchematicCanvas::setUiScale), so circuits are drawn the size they always were.
-            Every number below is in the window's own pixels, before this. */
-        inline constexpr float uiScale = 1.1f;
+        /** Editor UI scale factor. Kept at 1.0f so JUCE's StandaloneFilterWindow and host
+            resize bounds stay 1:1 with logical pixels without transform rounding drift. */
+        inline constexpr float uiScale = 1.0f;
 
         /** Fixed width of the preset field. */
         inline constexpr int presetWidth = 302;

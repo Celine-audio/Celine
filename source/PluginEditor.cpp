@@ -143,23 +143,22 @@ void PluginEditor::buildToolbar()
     settingsButton = std::make_unique<Celine::IconButton> (
         "Settings", Celine::Assets::drawable ("gear-solid-full.svg"));
 
-    // Assets are looked up by filename, not the JUCE identifier (which drops hyphens). See
-    // EmbeddedAssets.h.
+    // Undo and Redo live in undoBar directly above the palette (Design only,
+    // added in buildPanels() so it sits in front of the canvas).
     {
-        struct Spec { Action action; const char* name; const char* file; std::function<void()> click; };
+        struct Spec { Action action; const char* name; bool isUndo; std::function<void()> click; };
 
         const Spec specs[] = {
-            { Action::Undo,   "Undo",                 "undo.svg",   [this] { undo(); } },
-            { Action::Redo,   "Redo",                 "redo.svg",   [this] { redo(); } },
+            { Action::Undo, "Undo", true,  [this] { undo(); } },
+            { Action::Redo, "Redo", false, [this] { redo(); } },
         };
 
         for (const auto& spec : specs)
         {
             auto& slot = actionButtons[static_cast<size_t> (spec.action)];
-            slot = std::make_unique<Celine::IconButton> (
-                spec.name, Celine::Assets::drawable (spec.file));
+            slot = std::make_unique<UndoActionButton> (spec.name, spec.isUndo);
             slot->onClick = spec.click;
-            slot->setWantsKeyboardFocus (false);
+            slot->setTooltip (spec.isUndo ? "Undo (Cmd/Ctrl+Z)" : "Redo (Cmd/Ctrl+Shift+Z)");
             undoBar.addAndMakeVisible (*slot);
         }
     }
@@ -181,10 +180,6 @@ void PluginEditor::buildToolbar()
             root.addAndMakeVisible (**spec.slot);
         }
     }
-
-    // Undo and redo share one housing, painted by the editor behind them.
-    actionButton (Action::Undo).setDrawsFrame (false);
-    actionButton (Action::Redo).setDrawsFrame (false);
 
     // None of these take keyboard focus; the canvas needs it for shortcuts.
     for (auto* button : std::initializer_list<juce::Button*> {
@@ -228,10 +223,7 @@ void PluginEditor::buildToolbar()
     settingsButton->onClick   = [this] { showSettingsMenu(); };
 
     rebuildButton.setTooltip ("Sends the current schematic to the audio engine");
-
-    // The window's one main action: filled in the accent, its word in bold white.
-    rebuildButton.getProperties().set (primaryButtonProperty, true);
-    rebuildButton.onClick     = [this] { rebuildCircuit(); };
+    rebuildButton.onClick = [this] { rebuildCircuit(); };
 
     // The canvas changes tool on its own (placing returns to Select); the toolbar follows.
     canvas.onToolChanged = [this]
@@ -429,13 +421,16 @@ void PluginEditor::buildBottomBand()
     root.addAndMakeVisible (outputBar);
 
     // Tooltips are set with the readouts (see applyLevelReadouts).
-    for (auto* slider : { &inputSlider, &outputSlider })
+    if (auto* inputParam = processorRef.apvts.getParameter ("input"))
     {
-        // A LEAN value field (see ControlStrip::showValueBelow); ignores the wheel.
-        slider->setSliderStyle (juce::Slider::LinearBarVertical);
-        slider->setScrollWheelEnabled (false);
+        inputField = std::make_unique<Celine::LeanLevelField> (*inputParam);
+        root.addAndMakeVisible (*inputField);
+    }
 
-        root.addAndMakeVisible (slider);
+    if (auto* outputParam = processorRef.apvts.getParameter ("output"))
+    {
+        outputField = std::make_unique<Celine::LeanLevelField> (*outputParam);
+        root.addAndMakeVisible (*outputField);
     }
 
     bypassButton = std::make_unique<Celine::PowerButton> (
@@ -461,10 +456,7 @@ void PluginEditor::buildBottomBand()
     for (auto* label : { &inputLabel, &outputLabel, &channelModeLabel })
         root.addAndMakeVisible (label);
 
-    inputAttachment  = std::make_unique<SliderAttachment> (processorRef.apvts, "input",  inputSlider);
-    outputAttachment = std::make_unique<SliderAttachment> (processorRef.apvts, "output", outputSlider);
-
-    // After the attachments, which would otherwise replace this text.
+    // Set dB or dBu formatting on both Design and Play level fields.
     applyLevelReadouts();
     bypassAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
         processorRef.apvts, "bypass", *bypassButton);
@@ -658,8 +650,6 @@ void PluginEditor::updateActionButtons()
 {
     actionButton (Action::Undo).setEnabled (history.canUndo());
     actionButton (Action::Redo).setEnabled (history.canRedo());
-
-    // The housing is painted by the editor, so repaint it too.
     undoBar.repaint();
 }
 
@@ -1462,28 +1452,44 @@ void PluginEditor::applyLevelReadouts()
 
     // Accepts the value with or without its unit.
     const auto number = [] (const juce::String& text) { return text.getDoubleValue(); };
+    const bool inDbu = levelsShownInDbu();
 
-    if (levelsShownInDbu())
+    if (inDbu)
     {
-        Strip::showValueBelow (inputSlider,
-                               [] (double gain) { return Strip::formatDbu (PluginProcessor::inputGainToDbu (gain)); },
-                               [number] (const juce::String& text)
-                               { return number (text) - PluginProcessor::fullScaleSineDbu(); });
-        Strip::showValueBelow (outputSlider,
-                               [] (double gain) { return Strip::formatDbu (PluginProcessor::outputGainToDbu (gain)); },
-                               [number] (const juce::String& text)
-                               { return PluginProcessor::fullScaleSineDbu() - number (text); });
+        if (inputField != nullptr)
+        {
+            inputField->setFormatAndParse (
+                [] (double gain) { return Strip::formatDbu (PluginProcessor::inputGainToDbu (gain)); },
+                [number] (const juce::String& text)
+                { return number (text) - PluginProcessor::fullScaleSineDbu(); });
+            inputField->setTooltip ("Input level, as the dBu a full-scale sine reaches the circuit at (drag, Shift fine, double-click reset, right-click type)");
+        }
 
-        inputSlider.setTooltip ("Input level, as the dBu a full-scale sine reaches the circuit at");
-        outputSlider.setTooltip ("Output level, as the dBu at the circuit's output that comes out at full scale");
-        return;
+        if (outputField != nullptr)
+        {
+            outputField->setFormatAndParse (
+                [] (double gain) { return Strip::formatDbu (PluginProcessor::outputGainToDbu (gain)); },
+                [number] (const juce::String& text)
+                { return PluginProcessor::fullScaleSineDbu() - number (text); });
+            outputField->setTooltip ("Output level, as the dBu at the circuit's output that comes out at full scale (drag, Shift fine, double-click reset, right-click type)");
+        }
+    }
+    else
+    {
+        if (inputField != nullptr)
+        {
+            inputField->setFormatAndParse (Strip::formatDecibels, number);
+            inputField->setTooltip ("Input level (drag vertically, Shift fine, double-click reset, right-click type)");
+        }
+
+        if (outputField != nullptr)
+        {
+            outputField->setFormatAndParse (Strip::formatDecibels, number);
+            outputField->setTooltip ("Output level (drag vertically, Shift fine, double-click reset, right-click type)");
+        }
     }
 
-    for (auto* slider : { &inputSlider, &outputSlider })
-        Strip::showValueBelow (*slider, Strip::formatDecibels, number);
-
-    inputSlider.setTooltip ("Input level");
-    outputSlider.setTooltip ("Output level");
+    playPage.applyLevelReadouts (inDbu);
 }
 
 void PluginEditor::showSaveMenu()
@@ -1687,10 +1693,7 @@ void PluginEditor::showSettingsMenu()
 
 void PluginEditor::refreshRebuildButtonColour()
 {
-    // The accent, or the edited colour while the sound is behind the drawing.
-    rebuildButton.setColour (juce::TextButton::buttonColourId,
-                             pendingRebuild ? Celine::Theme::pending() : Celine::Theme::accent());
-    rebuildButton.setColour (juce::TextButton::textColourOffId, juce::Colours::white);
+    rebuildButton.setPending (pendingRebuild);
 }
 
 void PluginEditor::applyColours()
@@ -1788,7 +1791,7 @@ void PluginEditor::refreshTraces()
 
 void PluginEditor::placeTraces()
 {
-    if (traceWindow.isEmpty() || traceHome.isEmpty())
+    if (workflow != Celine::Workflow::design || traceWindow.isEmpty() || traceHome.isEmpty())
     {
         traceWindow.setVisible (false);
         traceButton.setVisible (false);
@@ -1868,87 +1871,66 @@ void PluginEditor::paintContent (juce::Graphics& g)
     g.fillAll (Celine::Theme::phWindow());
     paintMasthead (g);
 
+    g.setColour (Celine::Theme::phRule());
+    constexpr int divH = 18;
+    const float divY = static_cast<float> (Celine::Theme::toolbarHeight - divH) * 0.5f;
+    for (const int divX : toolbarDividers)
+        g.fillRect (static_cast<float> (divX), divY, 1.0f, static_cast<float> (divH));
+
     g.setColour (Celine::Theme::phPage());
     g.fillRect (page);
-
-    // The housing undo and redo share, a tile with a rule between the two; dimmed when
-    // neither has anything to do.
-    if (! undoRedoHousing.isEmpty())
-    {
-        const auto housing = undoRedoHousing.toFloat();
-        const bool usable = history.canUndo() || history.canRedo();
-
-        g.setColour (usable ? Celine::Theme::phTile() : Celine::Theme::phTile().withMultipliedAlpha (0.5f));
-        g.fillRect (housing);
-
-        g.setColour (Celine::Theme::phRule());
-        g.fillRect (housing.getCentreX() - 0.5f, housing.getY() + 6.0f, 1.0f, housing.getHeight() - 12.0f);
-    }
 }
 
 void PluginEditor::layOutToolbar (juce::Rectangle<int>& area)
 {
-    const int size = Celine::Theme::buttonSize;
-    const int gap = Celine::Theme::buttonGap;
-    const int groupGap = 16;
+    constexpr int barH = 30;
+    constexpr int gap = 4;
+    constexpr int groupGap = 14;
+    constexpr int rebuildW = 88;
 
     auto toolbar = area.removeFromTop (Celine::Theme::toolbarHeight);
+    const int barY = toolbar.getY() + (toolbar.getHeight() - barH) / 2;
 
-    auto place = [&toolbar, size, gap] (juce::Component& c)
-    {
-        c.setBounds (toolbar.removeFromLeft (size).withSizeKeepingCentre (size, size));
-        toolbar.removeFromLeft (gap);
-    };
-
-    // --------------------------------------------------------------------------
-    // The right-hand end, AURA's places and sizes: settings and bypass as two 33 px
-    // squares from the edge, and the main action, Rebuild, in words before them.
-    settingsButton->setBounds (getWidth() - 12 - size, 6, size, size);
-    bypassButton->setBounds (settingsButton->getX() - 4 - size, 6, size, size);
-    rebuildButton.setBounds (bypassButton->getX() - groupGap - Celine::Theme::rebuildWidth, 9,
-                             Celine::Theme::rebuildWidth, 27);
-    toolbar.setRight (rebuildButton.getX());
-
-    // --------------------------------------------------------------------------
-    // Left to right after the masthead's mark and name (painted, Ui::drawMasthead), each a
-    // group's gap from the last: DESIGN | PLAY | TEST; the library, Save, Load, the preset
-    // field as wide as the room leaves it, and Import; undo and redo in their housing; then
-    // Rebuild. Import, undo, redo and Rebuild act on the drawing, so only DESIGN has them.
+    toolbarDividers.clear();
     const bool designing = workflow == Celine::Workflow::design;
 
-    rebuildButton.setVisible (designing);
-    importButton->setVisible (designing);
-    actionButton (Action::Undo).setVisible (designing);
-    actionButton (Action::Redo).setVisible (designing);
+    // Right end: [REBUILD]   [BYPASS] [SETTINGS]
+    settingsButton->setBounds (getWidth() - 12 - barH, barY, barH, barH);
+    bypassButton->setBounds (settingsButton->getX() - gap - barH, barY, barH, barH);
 
-    if (! designing)
-        toolbar.setRight (bypassButton->getX() - groupGap);
-
-    toolbar.removeFromLeft (juce::jmin (toolbar.getWidth(), mastheadWidth() + groupGap));
-
-    workflowTabs.setBounds (toolbar.removeFromLeft (Celine::WorkflowTabs::preferredWidth).withSizeKeepingCentre (Celine::WorkflowTabs::preferredWidth, size));
-    toolbar.removeFromLeft (groupGap);
-
-    undoRedoHousing = {};
-
+    int rightLimit = bypassButton->getX();
     if (designing)
     {
-        undoRedoHousing = toolbar.removeFromRight (size * 2).withSizeKeepingCentre (size * 2, size);
-        actionButton (Action::Undo).setBounds (undoRedoHousing.withWidth (size));
-        actionButton (Action::Redo).setBounds (undoRedoHousing.withTrimmedLeft (size));
-        toolbar.removeFromRight (groupGap);
-
-        importButton->setBounds (toolbar.removeFromRight (size).withSizeKeepingCentre (size, size));
-        toolbar.removeFromRight (gap);
+        rebuildButton.setBounds (rightLimit - 10 - rebuildW, barY, rebuildW, barH);
+        rightLimit = rebuildButton.getX();
     }
+    rebuildButton.setVisible (designing);
+    importButton->setVisible (designing);
 
-    place (*saveButton);
-    place (*loadButton);
+    // Left end: [CÉLINE | DESIGNER 2]  [DESIGN  PLAY  TEST]  |  [Save] [Load] [Preset...] [Import]
+    int x = mastheadWidth() + groupGap;
+    const int tabsW = workflowTabs.getPreferredWidth();
+    workflowTabs.setBounds (x, toolbar.getY(), tabsW, toolbar.getHeight());
+    x += tabsW + 10;
 
-    // The preset field takes the rest; hidden when too narrow to read, the buttons stay.
-    const int fieldWidth = juce::jmax (0, toolbar.getWidth());
-    presetsButton.setVisible (fieldWidth >= 56);
-    presetsButton.setBounds (toolbar.withSizeKeepingCentre (fieldWidth, size));
+    toolbarDividers.push_back (x);
+    x += 1 + 10;
+
+    saveButton->setBounds (x, barY, barH, barH);
+    x += barH + gap;
+    loadButton->setBounds (x, barY, barH, barH);
+    x += barH + gap;
+
+    const int rightReserve = groupGap + (designing ? (barH + gap) : 0);
+    const int available = juce::jmax (0, rightLimit - rightReserve - x);
+    const int fieldW = juce::jmin (360, available);
+
+    presetsButton.setVisible (fieldW >= 56);
+    presetsButton.setBounds (x, barY, fieldW, barH);
+    x += (presetsButton.isVisible() ? fieldW + gap : 0);
+
+    if (designing)
+        importButton->setBounds (x, barY, barH, barH);
 
     // The folder icon at the field's right end; the field keeps that space clear.
     {
@@ -1992,8 +1974,8 @@ void PluginEditor::paintMasthead (juce::Graphics& g)
         x += 78.0f + 14.0f;
     }
 
-    // The hairline between the mark and the name, in the accent.
-    g.setColour (Celine::Theme::accent());
+    // The hairline between the mark and the name, matching Lean::drawMasthead.
+    g.setColour (Celine::Theme::phTrack());
     g.fillRect (x, height * 0.5f - 9.0f, 1.0f, 18.0f);
     x += 15.0f;
 
@@ -2066,7 +2048,8 @@ void PluginEditor::layOutBand()
     const auto inputBox = boxAt (paletteHome.getX(), 1);
     inputBar.setBounds (inputBox);
     auto inputContent = inputBox.reduced (pad);
-    placeField (inputContent, inputSlider, inputLabel);
+    if (inputField != nullptr)
+        placeField (inputContent, *inputField, inputLabel);
 
     const auto channelsBox = boxAt (inputBox.getRight() + pad, 1);
     channelsBar.setBounds (channelsBox);
@@ -2076,7 +2059,8 @@ void PluginEditor::layOutBand()
     const auto outputBox = boxAt (inspectorHome.getRight() - boxWidth, 1);
     outputBar.setBounds (outputBox);
     auto outputContent = outputBox.reduced (pad);
-    placeField (outputContent, outputSlider, outputLabel);
+    if (outputField != nullptr)
+        placeField (outputContent, *outputField, outputLabel);
 
     row.setLeft (channelsBox.getRight());
     row.setRight (outputBox.getX());
@@ -2089,7 +2073,8 @@ void PluginEditor::layOutBand()
     const int centred = area.getCentreX() - width / 2;
     const int x = juce::jlimit (between.getX(), juce::jmax (between.getX(), between.getRight() - width), centred);
 
-    controlStrip.setVisible (! controlStrip.isEmpty() && width > 0);
+    const bool designing = workflow == Celine::Workflow::design;
+    controlStrip.setVisible (designing && ! controlStrip.isEmpty() && width > 0);
     controlStrip.setBounds (x, row.getY(), juce::jmax (0, width), row.getHeight());
 }
 
@@ -2120,8 +2105,8 @@ void PluginEditor::layOutFloatingPanels()
     // --------------------------------------------------------------------------
     // The palette down the left and the inspector down the right, both from the top.
     const auto wanted = inspector.getPreferredSize();
-    // The undo card sits above the palette and the zoom card under it, so the palette's
-    // room is that much shorter.
+    // Undo/Redo bar sits directly above the palette, ZoomStrip directly below it: a
+    // single symmetrical stack on the left of the Design sheet.
     const int undoBlock = UndoBar::height + zoomGap;
     const int zoomBlock = Celine::ZoomStrip::height + zoomGap;
     const auto tallPalette = palette.getPreferredSize (room.getHeight() - undoBlock - zoomBlock);
@@ -2138,10 +2123,10 @@ void PluginEditor::layOutFloatingPanels()
 
     const auto paletteSize = consoleBetween ? tallPalette
                                             : palette.getPreferredSize (room.getHeight() - margin - consoleLine - undoBlock - zoomBlock);
-    // The undo card, palette and zoom card centred together in their room, the
-    // inspector in its own.
+    // The undo bar, palette, and zoom card centred together in their room.
     const int paletteRoom = consoleBetween ? room.getHeight() : room.getHeight() - margin - consoleLine;
-    const int stackTop = room.getY() + juce::jmax (0, (paletteRoom - undoBlock - paletteSize.y - zoomBlock) / 2);
+    const int stackHeight = undoBlock + paletteSize.y + zoomBlock;
+    const int stackTop = room.getY() + juce::jmax (0, (paletteRoom - stackHeight) / 2);
     paletteHome = { room.getX(), stackTop + undoBlock,
                     juce::jmin (paletteSize.x, room.getWidth() / 2), paletteSize.y };
 
@@ -2162,15 +2147,12 @@ void PluginEditor::layOutFloatingPanels()
 
     const int bodyWidth = juce::jmax (0, palette.getBodyBounds().getWidth());
 
-    // The undo card above the palette, as wide as its body, matching ZoomStrip below.
+    // Undo / Redo bar above the palette, matching the palette body's width as it folds.
     undoBar.setBounds (paletteHome.getX(), paletteHome.getY() - undoBlock, bodyWidth, UndoBar::height);
-    {
-        auto inner = undoBar.getLocalBounds().reduced (10, 5);
-        constexpr int gap = 4;
-        const int half = juce::jmax (0, (inner.getWidth() - gap) / 2);
-        actionButton (Action::Undo).setBounds (inner.removeFromLeft (half));
-        actionButton (Action::Redo).setBounds (inner.removeFromRight (half));
-    }
+    const auto undoInner = undoBar.getLocalBounds().reduced (1);
+    const int halfUndo = undoInner.getWidth() / 2;
+    actionButton (Action::Undo).setBounds (undoInner.withWidth (halfUndo));
+    actionButton (Action::Redo).setBounds (undoInner.withTrimmedLeft (halfUndo));
 
     // The zoom card under the palette, as wide as its body, so it narrows as the palette
     // folds.
@@ -2323,10 +2305,11 @@ void PluginEditor::showWorkflow (Celine::Workflow w)
 
     const bool designing = w == Celine::Workflow::design;
 
-    for (auto* c : std::initializer_list<juce::Component*> { &canvas, &palette, &zoomStrip, &inputBar, &channelsBar, &outputBar,
-                                                             &inputSlider, &outputSlider, &channelModeBox, &inputLabel,
+    for (auto* c : std::initializer_list<juce::Component*> { &canvas, &undoBar, &palette, &zoomStrip, &inputBar, &channelsBar, &outputBar,
+                                                             inputField.get(), outputField.get(), &channelModeBox, &inputLabel,
                                                              &outputLabel, &channelModeLabel })
-        c->setVisible (designing);
+        if (c != nullptr)
+            c->setVisible (designing);
 
     if (! designing)
     {
@@ -2361,9 +2344,4 @@ void PluginEditor::showWorkflow (Celine::Workflow w)
         canvas.grabKeyboardFocus();
 
     repaint();
-}
-
-void PluginEditor::setScaleFactor (float newScale)
-{
-    juce::AudioProcessorEditor::setScaleFactor (newScale * Celine::Theme::uiScale);
 }

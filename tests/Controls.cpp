@@ -54,23 +54,6 @@ namespace
     const juce::ModifierKeys middle (juce::ModifierKeys::middleButtonModifier);
     const juce::ModifierKeys right (juce::ModifierKeys::rightButtonModifier);
 
-    /** Save to Import, the toolbar's middle group: its centre's distance from the window's. */
-    int presetGroupOffCentre (juce::Component& editor)
-    {
-        auto& content = Celine::UiScale::contentOf (editor);
-        int start = -1, end = -1;
-        for (auto* child : content.getChildren())
-            if (auto* b = dynamic_cast<Celine::IconButton*> (child))
-            {
-                if (b->getName() == "Save")
-                    start = b->getX();
-                if (b->getName() == "Import a circuit into this one")
-                    end = b->getRight();
-            }
-
-        return start < 0 || end < 0 ? 9999 : std::abs ((start + end) / 2 - content.getWidth() / 2);
-    }
-
     template <typename Type>
     Type* find (juce::Component& root, const std::function<bool (Type&)>& matches = nullptr)
     {
@@ -165,23 +148,23 @@ TEST_CASE ("The toolbar is clean, and the actions float by the part", "[controls
         REQUIRE (editor != nullptr);
         editor->setSize (1400, 900);
 
-        // No rotate, flip, copy or tool buttons; undo stays.
-        const auto toolbarButton = [editor] (const juce::String& name)
+        // No rotate, flip, copy or tool buttons in the toolbar; undo lives in the
+        // Design-only bar above the palette.
+        const auto findIconButton = [editor] (const juce::String& name)
         {
-            for (auto* child : Celine::UiScale::contentOf (*editor).getChildren())
-                if (auto* b = dynamic_cast<Celine::IconButton*> (child); b != nullptr && b->getName() == name)
-                    return b;
-            return (Celine::IconButton*) nullptr;
+            return find<Celine::IconButton> (*editor, [&] (Celine::IconButton& b) { return b.getName() == name; });
         };
 
-        CHECK (toolbarButton ("Rotate a quarter turn") == nullptr);
-        CHECK (toolbarButton ("Delete (X)") == nullptr);
-        auto* undoBtn = find<Celine::IconButton> (*editor, [] (Celine::IconButton& b) { return b.getName() == "Undo"; });
-        REQUIRE (undoBtn != nullptr);
-        CHECK (undoBtn->isVisible());
+        CHECK (findIconButton ("Rotate a quarter turn") == nullptr);
+        CHECK (findIconButton ("Delete (X)") == nullptr);
+        REQUIRE (findIconButton ("Undo") != nullptr);
+        CHECK (findIconButton ("Undo")->isVisible());
 
-        // The preset group is centred on the window.
-        CHECK (presetGroupOffCentre (*editor) <= 2);
+        // The preset field sits cleanly inside the toolbar between WorkflowTabs and the right-hand actions.
+        auto* preset = find<Celine::PresetButton> (*editor);
+        REQUIRE (preset != nullptr);
+        CHECK (preset->isVisible());
+        CHECK (preset->getWidth() >= 56);
 
         auto* canvas = find<Celine::SchematicCanvas> (*editor);
         auto* bar = find<Celine::ActionBar> (*editor);

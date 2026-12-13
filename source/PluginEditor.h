@@ -5,6 +5,7 @@
 #include "Schematic/SchematicHistory.h"
 #include "ui/PluginLookAndFeel.h"
 #include "ui/ControlStrip.h"
+#include "ui/LeanControls.h"
 #include "ui/EditorPanels.h"
 #include "ui/SchematicCanvas.h"
 #include <CelineUI/Theme.h>
@@ -43,9 +44,6 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
 
-    /** The host's scale times Theme::uiScale: the window always draws its interface that much
-        larger. JUCE keeps this the editor's only transform, which every wrapper sizes by. */
-    void setScaleFactor (float newScale) override;
     void parentHierarchyChanged() override;
 
     /** The processor replaced the schematic (preset load or session restore). */
@@ -157,7 +155,7 @@ private:
         needs 35 px more, Theme::paletteRowHeight); the width may grow, see narrowestWindow(). */
     int minimumWidth = 0;
     static constexpr int smallestWidth = 1024;
-    static constexpr int minimumHeight = 768;
+    static constexpr int minimumHeight = 796;
 
     /** The zoom card's gap under the palette. */
     static constexpr int zoomGap = 8;
@@ -261,7 +259,10 @@ private:
 
     // Toolbar.
     /** The only text button in the toolbar. */
-    juce::TextButton rebuildButton { "Rebuild" };
+    Celine::RebuildButton rebuildButton;
+
+    /** Vertical 1px hairlines dividing logical toolbar groups. */
+    std::vector<int> toolbarDividers;
 
     /** Save and Load. */
     std::unique_ptr<Celine::IconButton> saveButton, loadButton;
@@ -272,85 +273,75 @@ private:
     /** The preset folder icon at the right end of the preset field. Always clickable. */
     std::unique_ptr<Celine::IconButton> presetFolderButton;
 
-    /** The undo/redo card sitting directly above the palette, styled like ZoomStrip. */
+    /** The undo/redo bar sitting directly above the palette in DESIGN mode. */
     class UndoBar : public juce::Component
     {
     public:
-        static constexpr int height = Celine::ZoomStrip::height;
+        static constexpr int height = 28;
 
         void paint (juce::Graphics& g) override
         {
-            g.setColour (Celine::Theme::panel());
-            g.fillRoundedRectangle (getLocalBounds().toFloat(), Celine::Theme::paletteCornerRadius);
+            const auto b = getLocalBounds().toFloat();
+            g.setColour (Celine::Theme::phTile());
+            g.fillRect (b);
+            g.setColour (Celine::Theme::phRule());
+            g.drawRect (b, 1.0f);
+            g.fillRect (b.getCentreX() - 0.5f, b.getY() + 6.0f, 1.0f, b.getHeight() - 12.0f);
         }
     };
 
-    /** Undo / Redo button inside UndoBar: mirrors GlyphButton's hover pill on the light
-        panel card, showing icon + word when unfolded and icon alone when folded. */
-    class UndoActionButton : public Celine::Vitalo::IconButton
+    /** Clean LEAN Undo / Redo button inside UndoBar: spaced uppercase typography when
+        the palette is unfolded, compact directional chevrons when folded. */
+    class UndoActionButton : public Celine::IconButton
     {
     public:
-        UndoActionButton (const juce::String& name, const char* svgName)
-            : Celine::Vitalo::IconButton (name, std::unique_ptr<juce::Drawable>()), assetName (svgName), labelText (name)
+        UndoActionButton (const juce::String& name, bool isUndoAction)
+            : Celine::IconButton (name, std::unique_ptr<juce::Drawable>()), isUndo (isUndoAction)
         {
             setDrawsFrame (false);
             setWantsKeyboardFocus (false);
-            setTooltip (name);
-            setMouseCursor (juce::MouseCursor::PointingHandCursor);
-            reloadArtwork();
-        }
-
-        void lookAndFeelChanged() override
-        {
-            reloadArtwork();
-            repaint();
         }
 
         void paintButton (juce::Graphics& g, bool highlighted, bool down) override
         {
-            const auto bounds = getLocalBounds().toFloat();
-            const bool live = isEnabled();
+            const auto b = getLocalBounds().toFloat();
+            const bool usable = isEnabled();
 
-            if (live && (highlighted || down))
+            if (usable && (down || highlighted))
             {
-                g.setColour (down ? Celine::Theme::pill().darker (0.08f) : Celine::Theme::pill());
-                g.fillRoundedRectangle (bounds, Celine::Theme::paletteEntryCornerRadius + 2.0f);
+                g.setColour (down ? Celine::Theme::phFill() : Celine::Theme::phTrack());
+                g.fillRect (b);
             }
 
-            const float alpha = ! live ? 0.25f : (highlighted || down) ? 0.95f : 0.72f;
-            const bool showLabel = bounds.getWidth() >= 76.0f;
-            const auto font = Celine::Fonts::bold (12.0f);
-            constexpr float iconSize = 14.0f;
-            constexpr float gap = 6.0f;
-            const float textW = showLabel ? juce::GlyphArrangement::getStringWidth (font, labelText) : 0.0f;
-            const float totalW = iconSize + (showLabel ? gap + textW : 0.0f);
-            const float x0 = bounds.getCentreX() - totalW * 0.5f;
-
-            if (artwork != nullptr)
-                artwork->drawWithin (g, { x0, bounds.getCentreY() - iconSize * 0.5f, iconSize, iconSize },
-                                     juce::RectanglePlacement::centred, alpha);
-
-            if (showLabel)
+            const auto ink = usable ? Celine::Theme::phInk() : Celine::Theme::phDim().withAlpha (0.45f);
+            if (b.getWidth() >= 56.0f)
             {
-                g.setColour (Celine::Theme::textOnPanel().withAlpha (alpha));
-                g.setFont (font);
-                g.drawText (labelText,
-                            juce::Rectangle<float> (x0 + iconSize + gap, bounds.getY(), textW + 4.0f, bounds.getHeight()).toNearestInt(),
-                            juce::Justification::centredLeft, false);
+                const auto font = Ui::spaced (Ui::medium (7.8f), 1.3f);
+                Ui::text (g, isUndo ? "UNDO" : "REDO", b, font, ink, juce::Justification::centred);
+                return;
             }
+
+            // Folded palette (~22 px per half): draw a minimal hairline chevron arrow.
+            const auto c = b.getCentre();
+            juce::Path chevron;
+            if (isUndo)
+            {
+                chevron.startNewSubPath (c.x + 2.0f, c.y - 3.5f);
+                chevron.lineTo (c.x - 2.0f, c.y);
+                chevron.lineTo (c.x + 2.0f, c.y + 3.5f);
+            }
+            else
+            {
+                chevron.startNewSubPath (c.x - 2.0f, c.y - 3.5f);
+                chevron.lineTo (c.x + 2.0f, c.y);
+                chevron.lineTo (c.x - 2.0f, c.y + 3.5f);
+            }
+            g.setColour (ink);
+            g.strokePath (chevron, juce::PathStrokeType (1.4f, juce::PathStrokeType::mitered, juce::PathStrokeType::rounded));
         }
 
     private:
-        void reloadArtwork()
-        {
-            artwork = Celine::Assets::drawable (assetName);
-            if (artwork != nullptr)
-                Celine::Assets::tint (*artwork, Celine::Theme::textOnPanel());
-        }
-
-        const char* assetName;
-        juce::String labelText;
-        std::unique_ptr<juce::Drawable> artwork;
+        bool isUndo = true;
     };
 
     UndoBar undoBar;
@@ -387,15 +378,18 @@ private:
     std::unique_ptr<juce::Drawable> logo;
 
 
-    /** The INPUT and OUTPUT bars at the ends of the bottom band, square as every LEAN
-        panel is. The ControlStrip sits between them. */
+    /** The INPUT and OUTPUT bars at the ends of the bottom band, framed with LEAN's 1px rule.
+        The ControlStrip sits between them. */
     class BandBar : public juce::Component
     {
        public:
         void paint (juce::Graphics& g) override
         {
+            const auto b = getLocalBounds().toFloat();
             g.setColour (Celine::Theme::panel());
-            g.fillRect (getLocalBounds());
+            g.fillRect (b);
+            g.setColour (Celine::Theme::phRule());
+            g.drawRect (b, 1.0f);
         }
     };
 
@@ -491,15 +485,13 @@ private:
 
     // ==========================================================================
     // The plugin's own controls.
-    juce::Slider inputSlider, outputSlider;
+    std::unique_ptr<Celine::LeanLevelField> inputField, outputField;
     /** Input and output gain at the ends of the band. */
     Celine::HeadingLabel inputLabel { {}, "INPUT" }, outputLabel { {}, "OUTPUT" };
     std::unique_ptr<Celine::PowerButton> bypassButton;
     juce::ComboBox channelModeBox;
     Celine::HeadingLabel channelModeLabel { {}, "CHANNELS" };
 
-    using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
-    std::unique_ptr<SliderAttachment> inputAttachment, outputAttachment;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> bypassAttachment;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> channelModeAttachment;
 

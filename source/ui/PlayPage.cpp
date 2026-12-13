@@ -9,10 +9,9 @@ namespace Celine
 {
     namespace
     {
-        constexpr int column = 100; // INPUT and OUTPUT's boxes
-        constexpr int columnGap = 20;
+        constexpr int column = 104; // INPUT and OUTPUT's boxes
+        constexpr int columnGap = 14;
         constexpr int pad = 8;
-        constexpr int headHeight = 342;
         constexpr int handleRise = 16;
 
         juce::Font captionFont() { return Ui::spaced(Ui::medium(8.0f), 1.2f); }
@@ -20,13 +19,13 @@ namespace Celine
         /** The cabinet's response is read at these frequencies, from 50 Hz to 12 kHz. */
         std::vector<float> responseFrequencies()
         {
-            std::vector<float> f(160);
+            std::vector<float> f(200);
             for (size_t i = 0; i < f.size(); ++i)
                 f[i] = 50.0f * std::pow(240.0f, (float) i / (float) (f.size() - 1));
             return f;
         }
 
-        constexpr std::array<float, 7> gridHz { 50, 100, 300, 1000, 3000, 6000, 12000 };
+        constexpr std::array<float, 9> gridHz { 50, 100, 200, 500, 1000, 2000, 5000, 10000, 12000 };
     } // namespace
 
     //==========================================================================
@@ -45,49 +44,79 @@ namespace Celine
         g.setColour(Theme::phWindow());
         g.fillRect(getLocalBounds());
 
-        const auto area = getLocalBounds().toFloat().withTrimmedLeft(34.0f).withTrimmedRight(10.0f)
+        const auto area = getLocalBounds().toFloat().withTrimmedLeft(38.0f).withTrimmedRight(16.0f)
                                                     .withTrimmedTop(14.0f).withTrimmedBottom(22.0f);
+        if (area.getWidth() < 40.0f || area.getHeight() < 30.0f)
+            return;
+
         const auto x = [&](float hz) { return area.getX() + area.getWidth() * std::log(hz / 50.0f) / std::log(240.0f); };
         const auto y = [&](float db) { return area.getY() + area.getHeight() * (6.0f - db) / 24.0f; };
         const auto mono = Ui::mono(6.8f);
 
-        g.setColour(Theme::phRule());
         for (const float db : { 6.0f, 0.0f, -6.0f, -12.0f, -18.0f })
         {
-            g.fillRect(area.getX(), y(db), area.getWidth(), 1.0f);
-            Ui::text(g, (db > 0 ? "+" : "") + juce::String((int) db), { 0.0f, y(db) - 6.0f, area.getX() - 6.0f, 12.0f },
-                     mono, Theme::phDim(), juce::Justification::centredRight);
+            const bool zero = juce::approximatelyEqual(db, 0.0f);
+            g.setColour(zero ? Theme::phDim().withAlpha(0.38f) : Theme::phRule());
+            g.fillRect(area.getX(), std::round(y(db)), area.getWidth(), 1.0f);
+            Ui::text(g, (db > 0 ? "+" : "") + juce::String((int) db),
+                     { 2.0f, y(db) - 6.0f, area.getX() - 8.0f, 12.0f },
+                     mono, zero ? Theme::phLabel() : Theme::phDim(), juce::Justification::centredRight);
         }
 
         for (const float hz : gridHz)
         {
             g.setColour(Theme::phRule());
-            g.fillRect(x(hz), area.getY(), 1.0f, area.getHeight());
-            Ui::text(g, hz >= 1000.0f ? juce::String((int) (hz / 1000.0f)) + "K" : juce::String((int) hz),
-                     { x(hz) - 20.0f, area.getBottom() + 4.0f, 40.0f, 14.0f }, mono, Theme::phDim(), juce::Justification::centred);
+            g.fillRect(std::round(x(hz)), area.getY(), 1.0f, area.getHeight());
+            const juce::String label = hz >= 1000.0f ? juce::String((int) (hz / 1000.0f)) + "K"
+                                                     : juce::String((int) hz);
+            Ui::text(g, label, { x(hz) - 22.0f, area.getBottom() + 4.0f, 44.0f, 14.0f },
+                     mono, Theme::phDim(), juce::Justification::centred);
         }
 
         if (levels.empty())
         {
-            Ui::text(g, "No impulse response loaded.", area, Ui::medium(8.0f), Theme::phDim(), juce::Justification::centred);
+            Ui::text(g, "NO IMPULSE RESPONSE LOADED", area, Ui::spaced(Ui::medium(7.8f), 1.4f),
+                     Theme::phDim(), juce::Justification::centred);
             return;
         }
 
-        juce::Path path;
+        juce::Path strokePath;
+        juce::Path fillPath;
         for (size_t i = 0; i < levels.size(); ++i)
         {
             const juce::Point<float> p { x(frequencies[i]), y(juce::jlimit(-30.0f, 12.0f, levels[i])) };
             if (i == 0)
-                path.startNewSubPath(p);
+            {
+                strokePath.startNewSubPath(p);
+                fillPath.startNewSubPath(p.x, area.getBottom());
+                fillPath.lineTo(p);
+            }
             else
-                path.lineTo(p);
+            {
+                strokePath.lineTo(p);
+                fillPath.lineTo(p);
+            }
         }
+        fillPath.lineTo(x(frequencies.back()), area.getBottom());
+        fillPath.closeSubPath();
 
         g.saveState();
         g.reduceClipRegion(area.toNearestInt());
-        g.setColour(Theme::accent());
-        g.strokePath(path, juce::PathStrokeType(2.0f, juce::PathStrokeType::curved));
+
+        const auto curveColour = bypassed ? Theme::phDim().withAlpha(0.55f) : Theme::accent();
+        g.setGradientFill(juce::ColourGradient(curveColour.withAlpha(bypassed ? 0.08f : 0.20f), 0.0f, area.getY(),
+                                               curveColour.withAlpha(0.01f), 0.0f, area.getBottom(), false));
+        g.fillPath(fillPath);
+
+        g.setColour(curveColour);
+        g.strokePath(strokePath, juce::PathStrokeType(bypassed ? 1.5f : 2.0f, juce::PathStrokeType::curved));
         g.restoreState();
+
+        if (bypassed)
+        {
+            Ui::text(g, "CABINET BYPASSED", area.withTrimmedRight(8.0f).withTrimmedTop(4.0f).withHeight(14.0f),
+                     Ui::spaced(Ui::medium(7.0f), 1.2f), Theme::phDim(), juce::Justification::centredRight);
+        }
     }
 
     //==========================================================================
@@ -102,26 +131,25 @@ namespace Celine
                 onControlMoved(ids, position);
         };
 
-        for (auto* fader : { &inputFader, &outputFader })
+        if (auto* inputParam = processorRef.apvts.getParameter("input"))
         {
-            fader->setSliderStyle(juce::Slider::LinearVertical);
-            fader->getProperties().set(faderProperty, true);
-            fader->setScrollWheelEnabled(false);
-            fader->setWantsKeyboardFocus(false);
-            addAndMakeVisible(*fader);
+            inputFader = std::make_unique<LeanFader>(*inputParam);
+            inputReadout = std::make_unique<LeanLevelField>(*inputParam);
+            inputFader->onRequestTyping = [this] { if (inputReadout != nullptr) inputReadout->beginTyping(); };
+            addAndMakeVisible(*inputFader);
+            addAndMakeVisible(*inputReadout);
         }
 
-        inputAttachment = std::make_unique<SliderAttachment>(processorRef.apvts, "input", inputFader);
-        outputAttachment = std::make_unique<SliderAttachment>(processorRef.apvts, "output", outputFader);
-
-        // The value under each fader, typed into as the band's fields are.
-        for (auto* fader : { &inputFader, &outputFader })
+        if (auto* outputParam = processorRef.apvts.getParameter("output"))
         {
-            ControlStrip::showValueBelow(*fader, ControlStrip::formatDecibels,
-                                         [](const juce::String& text) { return text.getDoubleValue(); });
-            fader->setTextBoxStyle(juce::Slider::TextBoxBelow, false, ControlStrip::cellWidth - ControlStrip::cellGap,
-                                   ControlStrip::fieldHeight);
+            outputFader = std::make_unique<LeanFader>(*outputParam);
+            outputReadout = std::make_unique<LeanLevelField>(*outputParam);
+            outputFader->onRequestTyping = [this] { if (outputReadout != nullptr) outputReadout->beginTyping(); };
+            addAndMakeVisible(*outputFader);
+            addAndMakeVisible(*outputReadout);
         }
+
+        applyLevelReadouts(false);
 
         channelsBox.addItemList({ "Stereo", "Mono L", "Mono R", "Mono L+R" }, 1);
         channelsBox.setWantsKeyboardFocus(false);
@@ -137,8 +165,7 @@ namespace Celine
         standbyAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(processorRef.apvts,
                                                                                                     "bypass", standby);
 
-        for (auto* heading : { &inputHeading, &outputHeading, &channelsHeading, &standbyHeading, &powerHeading,
-                               &irHeading, &responseHeading })
+        for (auto* heading : { &inputHeading, &outputHeading, &channelsHeading, &standbyHeading, &powerHeading })
             addAndMakeVisible(heading);
 
         // The cabinet: the Output terminal's own switch and file.
@@ -195,6 +222,36 @@ namespace Celine
         repaint();
     }
 
+    void PlayPage::applyLevelReadouts(bool inDbu)
+    {
+        const auto number = [](const juce::String& text) { return text.getDoubleValue(); };
+
+        if (inDbu)
+        {
+            if (inputReadout != nullptr)
+                inputReadout->setFormatAndParse(
+                    [](double gain) { return ControlStrip::formatDbu(PluginProcessor::inputGainToDbu(gain)); },
+                    [number](const juce::String& text) { return number(text) - PluginProcessor::fullScaleSineDbu(); });
+            if (outputReadout != nullptr)
+                outputReadout->setFormatAndParse(
+                    [](double gain) { return ControlStrip::formatDbu(PluginProcessor::outputGainToDbu(gain)); },
+                    [number](const juce::String& text) { return PluginProcessor::fullScaleSineDbu() - number(text); });
+        }
+        else
+        {
+            if (inputReadout != nullptr)
+                inputReadout->setFormatAndParse(ControlStrip::formatDecibels, number);
+            if (outputReadout != nullptr)
+                outputReadout->setFormatAndParse(ControlStrip::formatDecibels, number);
+        }
+
+        const juce::String tip = "Drag vertically, Shift for fine, double-click to reset, right-click to type";
+        if (inputFader != nullptr)   inputFader->setTooltip("Input level (" + tip + ")");
+        if (inputReadout != nullptr) inputReadout->setTooltip("Input level (" + tip + ")");
+        if (outputFader != nullptr)   outputFader->setTooltip("Output level (" + tip + ")");
+        if (outputReadout != nullptr) outputReadout->setTooltip("Output level (" + tip + ")");
+    }
+
     SchematicModel::Element* PlayPage::outputTerminal() const
     {
         for (auto& element : processorRef.getSchematic().getElements())
@@ -219,6 +276,7 @@ namespace Celine
 
         cabinetOn.setEnabled(output != nullptr);
         cabinetOn.setToggleState(output != nullptr && output->cabEnabled, juce::dontSendNotification);
+        response.bypassed = output == nullptr || ! output->cabEnabled;
 
         irName.setButtonText(file.existsAsFile() ? file.getFileNameWithoutExtension()
                              : output == nullptr  ? juce::String("No Output terminal on the sheet")
@@ -345,28 +403,41 @@ namespace Celine
 
     void PlayPage::resized()
     {
-        auto area = getLocalBounds().reduced(45, 0);
-        const int top = 37;
+        auto outer = getLocalBounds().reduced(16, 14);
+        if (outer.getWidth() > 1320)
+            outer = outer.withSizeKeepingCentre(1320, outer.getHeight());
 
-        // INPUT with CHANNELS under it at the left, OUTPUT at the right: INPUT and OUTPUT
-        // the same box, a heading, a fader and its value.
-        const auto faderBox = [&](juce::Rectangle<int> box, juce::Slider& fader, HeadingLabel& heading)
+        if (outer.getWidth() < 320 || outer.getHeight() < 320)
+            return;
+
+        constexpr int rowGap = 14;
+        const int availH = outer.getHeight() - handleRise - rowGap;
+        const int headH = juce::jlimit(278, 336, availH * 46 / 100);
+        const int headTop = outer.getY() + handleRise;
+
+        // INPUT with CHANNELS under it at the left, OUTPUT at the right: a heading, a crisp
+        // LEAN fader, and its editable LEAN readout field below.
+        const auto faderBox = [&](juce::Rectangle<int> box, LeanFader* fader, LeanLevelField* readout, HeadingLabel& heading)
         {
             auto content = box.reduced(pad);
             heading.setBounds(content.removeFromTop(ControlStrip::labelHeight));
-            content.removeFromTop(12);
-            fader.setBounds(content);
+            content.removeFromTop(8);
+            const auto valueArea = content.removeFromBottom(ControlStrip::fieldHeight);
+            content.removeFromBottom(8);
+            if (fader != nullptr)
+                fader->setBounds(content);
+            if (readout != nullptr)
+                readout->setBounds(valueArea);
         };
 
-        const int headTop = top + handleRise;
         const int channelsHeight = 2 * pad + ControlStrip::labelBand + ControlStrip::fieldHeight;
 
-        inputColumn = { area.getX(), headTop + 2, column, headHeight - 12 - channelsHeight - 2 };
-        channelsColumn = { area.getX(), inputColumn.getBottom() + 12, column, channelsHeight };
-        outputColumn = { area.getRight() - column, inputColumn.getY(), column, inputColumn.getHeight() };
+        inputColumn = { outer.getX(), headTop, column, headH - 10 - channelsHeight };
+        channelsColumn = { outer.getX(), inputColumn.getBottom() + 10, column, channelsHeight };
+        outputColumn = { outer.getRight() - column, headTop, column, headH };
 
-        faderBox(inputColumn, inputFader, inputHeading);
-        faderBox(outputColumn, outputFader, outputHeading);
+        faderBox(inputColumn, inputFader.get(), inputReadout.get(), inputHeading);
+        faderBox(outputColumn, outputFader.get(), outputReadout.get(), outputHeading);
 
         {
             auto content = channelsColumn.reduced(pad);
@@ -375,57 +446,64 @@ namespace Celine
             channelsBox.setBounds(content.removeFromTop(ControlStrip::fieldHeight));
         }
 
-        // The head between them.
-        head = { inputColumn.getRight() + columnGap, headTop, outputColumn.getX() - columnGap - inputColumn.getRight() - columnGap,
-                 headHeight };
-        grille = head.reduced(22, 0).withTrimmedTop(20).withHeight(118);
-        plate = grille.withSizeKeepingCentre(juce::jmin(400, grille.getWidth() - 40), 54);
-        panel = head.reduced(22, 0).withTrimmedTop(146).withHeight(178);
-        foot = panel.withTrimmedTop(panel.getHeight() - 32);
-        jack = { panel.getX() + 16, panel.getY() + 42, 30, 30 };
+        // The amp head between INPUT and OUTPUT, scaled cleanly to headH.
+        head = { inputColumn.getRight() + columnGap, headTop,
+                 outputColumn.getX() - columnGap - (inputColumn.getRight() + columnGap), headH };
+
+        const int panelH = 172;
+        const int grilleTop = 18;
+        const int grilleGap = 10;
+        const int grilleH = juce::jmax(64, head.getHeight() - grilleTop - grilleGap - panelH - 16);
+
+        grille = head.reduced(20, 0).withTrimmedTop(grilleTop).withHeight(grilleH);
+        plate = grille.withSizeKeepingCentre(juce::jmin(400, grille.getWidth() - 40),
+                                             juce::jmin(52, grille.getHeight() - 16));
+        panel = head.reduced(20, 0).withY(grille.getBottom() + grilleGap).withHeight(panelH);
+        foot = panel.withTrimmedTop(panel.getHeight() - 28);
+        jack = { panel.getX() + 16, panel.getY() + 40, 30, 30 };
 
         // STANDBY and POWER at the panel's right.
         {
-            const int x = panel.getRight() - 108;
-            standbyHeading.setBounds(x, panel.getY() + 18, 92, ControlStrip::labelHeight);
-            standby.setBounds(x, panel.getY() + 42, 92, ControlStrip::fieldHeight);
-            powerHeading.setBounds(x, panel.getY() + 78, 92, ControlStrip::labelHeight);
-            lamp = { x, panel.getY() + 104, 92, ControlStrip::fieldHeight };
+            const int x = panel.getRight() - 106;
+            standbyHeading.setBounds(x, panel.getY() + 16, 90, ControlStrip::labelHeight);
+            standby.setBounds(x, panel.getY() + 40, 90, ControlStrip::fieldHeight);
+            powerHeading.setBounds(x, panel.getY() + 76, 90, ControlStrip::labelHeight);
+            lamp = { x, panel.getY() + 100, 90, ControlStrip::fieldHeight };
         }
 
-        // The circuit's knobs, centred in the panel between the jack and STANDBY.
+        // The circuit's controls, centred in the panel between the jack and STANDBY.
         {
-            const int left = jack.getRight() + 24;
+            const int left = jack.getRight() + 20;
             const int right = standbyHeading.getX() - 16;
-            const int width = juce::jmin(strip.getPreferredWidth(), right - left);
-            strip.setBounds(left + juce::jmax(0, (right - left - width) / 2), panel.getY() + 18, juce::jmax(0, width),
-                            ControlStrip::ampHeadHeight);
+            const int width = juce::jmin(strip.getPreferredWidth(), juce::jmax(0, right - left));
+            strip.setBounds(left + juce::jmax(0, (right - left - width) / 2), panel.getY() + 16,
+                            width, ControlStrip::ampHeadHeight);
         }
 
-        // The cabinet, under the head, to the page's foot.
-        cabinet = juce::Rectangle<int>(area.getX(), head.getBottom() + 20, area.getWidth(),
-                                       juce::jmax(160, getHeight() - (head.getBottom() + 20) - 20));
+        // CABINET IR fills the entire bottom span with a sleek 38px header bar and a
+        // full-width, full-height frequency response plot below it.
+        cabinet = juce::Rectangle<int>(outer.getX(), head.getBottom() + rowGap, outer.getWidth(),
+                                       juce::jmax(180, outer.getBottom() - (head.getBottom() + rowGap)));
         {
-            auto content = cabinet.reduced(12);
-            auto title = content.removeFromTop(18);
-            cabinetOn.setBounds(title.removeFromRight(84).withSizeKeepingCentre(84, 20));
-            content.removeFromTop(12);
+            auto inner = cabinet.reduced(1);
+            cabinetHeader = inner.removeFromTop(40);
 
-            auto left = content.removeFromLeft(juce::jmin(650, content.getWidth() * 55 / 100));
-            content.removeFromLeft(24);
+            auto controls = cabinetHeader.reduced(12, 7);
+            controls.removeFromLeft(116); // Reserve room for "CABINET IR" title on the left.
 
-            irHeading.setBounds(left.removeFromTop(ControlStrip::labelHeight));
-            left.removeFromTop(8);
-            auto row = left.removeFromTop(28);
-            loadIr.setBounds(row.removeFromRight(84));
-            row.removeFromRight(8);
-            previousIr.setBounds(row.removeFromLeft(28));
-            nextIr.setBounds(row.removeFromRight(28));
-            irName.setBounds(row.reduced(2, 0));
+            cabinetOn.setBounds(controls.removeFromRight(48));
+            controls.removeFromRight(10);
+            loadIr.setBounds(controls.removeFromRight(66));
+            controls.removeFromRight(8);
 
-            responseHeading.setBounds(content.removeFromTop(ControlStrip::labelHeight));
-            content.removeFromTop(6);
-            response.setBounds(content);
+            const int navW = juce::jmin(420, juce::jmax(120, controls.getWidth()));
+            auto nav = controls.removeFromRight(navW);
+            previousIr.setBounds(nav.removeFromLeft(26));
+            nextIr.setBounds(nav.removeFromRight(26));
+            irName.setBounds(nav.reduced(2, 0));
+
+            inner.removeFromTop(1); // 1px hairline rule painted in paint()
+            response.setBounds(inner.reduced(8, 8));
         }
     }
 
@@ -433,14 +511,14 @@ namespace Celine
     {
         g.fillAll(Theme::phPage());
 
-        // INPUT, CHANNELS and OUTPUT's boxes.
-        g.setColour(Theme::panel());
+        // INPUT, CHANNELS and OUTPUT's boxes, framed with LEAN's 1px rule.
         for (const auto& box : { inputColumn, channelsColumn, outputColumn })
+        {
+            g.setColour(Theme::panel());
             g.fillRect(box);
-
-        // The field each fader's value is written in, under it.
-        for (const auto* fader : { &inputFader, &outputFader })
-            Ui::drawField(g, fader->getBounds().removeFromBottom(ControlStrip::fieldHeight).toFloat(), false, false);
+            g.setColour(Theme::phRule());
+            g.drawRect(box, 1);
+        }
 
         // The head: a handle on top, the cabinet with its corners, the grille with the name
         // plate, and the control panel under its accent line.
@@ -522,8 +600,10 @@ namespace Celine
             g.setColour(Theme::phRule());
             g.fillRect(foot.getX(), foot.getY(), foot.getWidth(), 1);
             const auto file = processorRef.presetFile;
-            Ui::text(g, file != juce::File{} ? file.getFileName() : juce::String("unsaved sheet"),
-                     foot.toFloat().reduced(16.0f, 0.0f), Ui::mono(7.2f), Theme::phDim());
+            const auto footLabel = file != juce::File{} ? file.getFileName()
+                                 : sheetName.isNotEmpty() ? sheetName.toLowerCase() + ".celsch"
+                                                          : juce::String("unsaved sheet");
+            Ui::text(g, footLabel, foot.toFloat().reduced(16.0f, 0.0f), Ui::mono(7.2f), Theme::phDim());
 
             juce::String running;
             running << processorRef.oversamplingFactor << juce::String::fromUTF8("\xc3\x97") << " OVERSAMPLED";
@@ -531,26 +611,20 @@ namespace Celine
                      juce::Justification::centredRight);
         }
 
-        // The cabinet's ground and title.
-        g.setColour(Theme::phTile().darker(0.15f));
+        // The cabinet's ground, border, header bar, and full-span response plot frame.
+        g.setColour(Theme::panel());
         g.fillRect(cabinet);
+        g.setColour(Theme::phRule());
+        g.drawRect(cabinet, 1);
 
-        auto title = cabinet.reduced(12).removeFromTop(18).toFloat();
-        Ui::text(g, "CABINET", title, Ui::spaced(Ui::heavy(8.0f), 2.0f), Theme::phInk());
-        Ui::text(g, "IR", title.withTrimmedRight(96.0f), captionFont(), Theme::phDim(), juce::Justification::centredRight);
+        g.setColour(Theme::phRule());
+        g.fillRect(cabinet.getX() + 1, cabinetHeader.getBottom(), cabinet.getWidth() - 2, 1);
 
-        // The note under the file: where the cabinet comes from.
-        {
-            const auto note = juce::Rectangle<float>((float) irHeading.getX(), (float) irName.getBottom() + 14.0f,
-                                                     (float) (loadIr.getRight() - irHeading.getX()), 32.0f);
-            g.setColour(Theme::phDim());
-            g.setFont(Ui::medium(7.4f));
-            g.drawFittedText("The sheet's Output terminal feeds the cabinet. A Speaker part on the sheet sets the load the "
-                             "amp drives; this is what the microphone hears of it.",
-                             note.toNearestInt(), juce::Justification::topLeft, 3);
-        }
+        const auto titleArea = cabinetHeader.reduced(12, 0).withWidth(112).toFloat();
+        Ui::text(g, "CABINET IR", titleArea, Ui::spaced(Ui::heavy(8.2f), 2.0f), Theme::phInk(),
+                 juce::Justification::centredLeft);
 
-        // The field the name sits in.
+        // The recessed field behind the IR filename button.
         Ui::drawField(g, irName.getBounds().toFloat().expanded(2.0f, 0.0f), false, false);
     }
 } // namespace Celine

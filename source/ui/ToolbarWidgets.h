@@ -122,4 +122,57 @@ namespace Celine
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PowerButton)
     };
+
+    //==========================================================================
+    /** The toolbar's REBUILD button: stays monochrome (`phControl` + `phRule`) while the
+        circuit is in sync, and switches to amber `pending` with a status dot whenever the
+        schematic needs rebuilding. Inherits `TextButton` with text `"Rebuild"`. */
+    class RebuildButton : public juce::TextButton
+    {
+       public:
+        RebuildButton() : juce::TextButton ("Rebuild")
+        {
+            setWantsKeyboardFocus (false);
+            setMouseClickGrabsKeyboardFocus (false);
+        }
+
+        void setPending (bool shouldBePending)
+        {
+            if (pending == shouldBePending)
+                return;
+
+            pending = shouldBePending;
+            repaint();
+        }
+
+        bool isPending() const noexcept { return pending; }
+
+        void paintButton (juce::Graphics& g, bool highlighted, bool down) override
+        {
+            const auto bounds = getLocalBounds().toFloat();
+            const auto base = pending ? Theme::pending() : Theme::phTile();
+            g.setColour (Theme::underPointer (base, highlighted, down));
+            g.fillRect (bounds);
+
+            if (pending)
+            {
+                g.setColour (Theme::pending().brighter (0.2f));
+                g.drawRect (bounds, 1.0f);
+            }
+            else if (highlighted || down)
+            {
+                g.setColour (Theme::phRule());
+                g.drawRect (bounds, 1.0f);
+            }
+
+            const auto ink = pending ? juce::Colours::white : Theme::phInk();
+            const auto font = Lean::spaced (Lean::bold (8.2f), 1.4f);
+            Lean::text (g, "REBUILD", bounds, font, ink, juce::Justification::centred);
+        }
+
+       private:
+        bool pending = false;
+
+        JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RebuildButton)
+    };
 } // namespace Celine

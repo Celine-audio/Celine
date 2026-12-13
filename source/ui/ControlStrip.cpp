@@ -6,28 +6,48 @@
 
 namespace Celine
 {
+    namespace
+    {
+        /** Draws an uppercase control caption that gracefully steps down in size and tracking
+            for long circuit labels, and cleanly ellipsises instead of slicing glyphs mid-letter. */
+        void drawFittedCaption(juce::Graphics& g, const juce::String& rawText, juce::Rectangle<float> area,
+                               float baseSize, float baseTracking, juce::Colour colour,
+                               juce::Justification justification)
+        {
+            const auto text = rawText.toUpperCase();
+            auto font = Ui::spaced(Ui::medium(baseSize), baseTracking);
+
+            if (juce::GlyphArrangement::getStringWidth(font, text) > area.getWidth())
+                font = Ui::spaced(Ui::medium(baseSize - 0.7f), baseTracking * 0.45f);
+
+            if (juce::GlyphArrangement::getStringWidth(font, text) > area.getWidth())
+                font = Ui::spaced(Ui::medium(baseSize - 1.2f), 0.15f);
+
+            g.setColour(colour);
+            g.setFont(font);
+            g.drawText(text, area.toNearestInt(), justification, true);
+        }
+    }
+
     void HeadingLabel::paint(juce::Graphics& g)
     {
-        // LEAN's sheet heading (Ui::Sheet::drawHeading), with Céline's accents: the words in
-        // the page's ink rather than the label grey, over a rule in the accent rather than
-        // the page's rule, so the band's captions carry the house purple.
+        // Exact LEAN sheet heading: spaced small capitals in the label grey over a 1px hairline rule.
         const auto area = getLocalBounds().toFloat();
-        Ui::textOnCaps(g, getText(), area.withTrimmedBottom(1.0f), Ui::spaced(Ui::medium(8.0f), 1.2f), Theme::phInk(),
-                       wordsJustification);
+        drawFittedCaption(g, getText(), area.withTrimmedBottom(3.0f), 7.8f, 1.1f, Theme::phLabel(),
+                          wordsJustification);
 
-        g.setColour(Theme::accent().withAlpha(0.55f));
+        g.setColour(Theme::phRule());
         g.fillRect(juce::Rectangle<float>(area.getX(), area.getBottom() - 1.0f, area.getWidth(), 1.0f));
     }
 
     void KnobCaption::paint(juce::Graphics& g)
     {
-        // White small capitals, centred over the knob, no rule: the design's caption. A name
-        // too long for the cell is cut, never squeezed.
-        Ui::textOnCaps(g, getText(), getLocalBounds().toFloat(), Ui::spaced(Ui::medium(7.4f), 1.2f), Theme::phInk(),
-                       juce::Justification::centred);
+        // Small capitals in label grey, centred over the knob, matching LEAN's control labels.
+        drawFittedCaption(g, getText(), getLocalBounds().toFloat(), 7.4f, 1.0f, Theme::phLabel(),
+                          juce::Justification::centred);
     }
 
-    ControlStrip::ControlStrip(PluginProcessor& processor, Style s) : processorRef(processor), style(s)
+    ControlStrip::ControlStrip(PluginProcessor& processor, Style s) : style(s), processorRef(processor)
     {
         // Horizontal scrolling only; never take keyboard focus from the sheet.
         viewport.setViewedComponent(&content, false);
@@ -73,12 +93,14 @@ namespace Celine
                 heading->wordsJustification = juce::Justification::centred;
                 widget.label = std::move(heading);
             }
+            widget.label->setTooltip(control.name);
             content.addAndMakeVisible(widget.label.get());
 
             if (control.kind == SchematicModel::LiveControl::Kind::Switch && control.positions == 3)
             {
                 widget.lever = std::make_unique<LeverSwitch>();
                 widget.lever->setTitle(control.name);
+                widget.lever->setTooltip(control.name + " (click or drag to select stop, double-click to reset)");
                 widget.lever->setWantsKeyboardFocus(false);
                 widget.lever->offPosition = control.offPosition;
 
@@ -109,6 +131,7 @@ namespace Celine
 
                 // Accessible name; the caption above shows it visually.
                 widget.toggle->setTitle(control.name);
+                widget.toggle->setTooltip(control.name);
                 widget.toggle->setWantsKeyboardFocus(false);
                 widget.toggle->getProperties().set(pillSwitchProperty, true);
 
@@ -132,32 +155,23 @@ namespace Celine
 
                 content.addAndMakeVisible(widget.toggle.get());
             }
-            else
+            else if (widget.parameter != nullptr)
             {
-                widget.slider = std::make_unique<juce::Slider>();
-                widget.slider->setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
+                widget.knob = std::make_unique<LeanKnob>(*widget.parameter);
+                widget.knob->setTitle(control.name);
+                widget.knob->setTooltip(control.name + " (drag vertically, Shift for fine, double-click to reset, right-click to type)");
+                widget.knob->setKnobDiameter(metrics().knob);
+                widget.knob->setValueAreaHeight(metrics().value);
+                widget.knob->setFormatAndParse(formatPosition, [](const juce::String& text)
+                                               { return juce::jlimit(0.0, 1.0, text.getDoubleValue() / 100.0); });
 
-
-                // The wheel scrolls the strip instead of turning knobs.
-                widget.slider->setScrollWheelEnabled(false);
-
-                content.addAndMakeVisible(widget.slider.get());
-
-                widget.attachment =
-                    std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
-                        processorRef.apvts, parameterId, *widget.slider);
-
-                // Position as a percentage; the % is optional when typing.
-                showValueBelow(*widget.slider, formatPosition, [](const juce::String& text)
-                               { return juce::jlimit(0.0, 1.0, text.getDoubleValue() / 100.0); });
-
-                // Fires for drags and host automation alike, so the drawing follows both.
-                widget.slider->onValueChange = [this, slider = widget.slider.get(),
-                                                ids = widget.elementIds]
+                widget.knob->onValueChanged = [this, ids = widget.elementIds](float value)
                 {
                     if (onControlMoved)
-                        onControlMoved(ids, static_cast<float>(slider->getValue()));
+                        onControlMoved(ids, value);
                 };
+
+                content.addAndMakeVisible(widget.knob.get());
             }
 
             widgets.push_back(std::move(widget));
@@ -301,11 +315,14 @@ namespace Celine
 
     void ControlStrip::paint(juce::Graphics& g)
     {
-        // The band's ground, square, as every LEAN panel is. The amp head's panel is its own.
+        // The band's ground, framed with LEAN's 1px rule. The amp head's panel is its own.
         if (style == Style::band)
         {
+            const auto b = getLocalBounds().toFloat();
             g.setColour(Theme::panel());
-            g.fillRect(getLocalBounds());
+            g.fillRect(b);
+            g.setColour(Theme::phRule());
+            g.drawRect(b, 1.0f);
         }
     }
 
@@ -355,10 +372,11 @@ namespace Celine
             cell.removeFromTop(m.captionGap);
             const auto area = cell.withHeight(juce::jmin(cell.getHeight(), m.knob + m.value));
 
-            if (widget.slider != nullptr)
+            if (widget.knob != nullptr)
             {
-                widget.slider->setTextBoxStyle(juce::Slider::TextBoxBelow, false, area.getWidth(), m.value);
-                widget.slider->setBounds(area);
+                widget.knob->setKnobDiameter(m.knob);
+                widget.knob->setValueAreaHeight(m.value);
+                widget.knob->setBounds(area);
             }
 
             const auto field = area.withHeight(m.knob).withSizeKeepingCentre(area.getWidth(), fieldHeight);
@@ -387,8 +405,10 @@ namespace Celine
 
     juce::Rectangle<float> LeverSwitch::trackBounds() const
     {
-        // The whole field.
-        return getLocalBounds().toFloat();
+        // Same 20px pill height as the 2-way switch, one stop wider (62px).
+        const auto bounds = getLocalBounds().toFloat();
+        const float h = juce::jmin(bounds.getHeight(), 20.0f);
+        return bounds.withSizeKeepingCentre(juce::jmin(bounds.getWidth(), 62.0f), h);
     }
 
     int LeverSwitch::stopAt(float x) const
@@ -403,46 +423,7 @@ namespace Celine
 
     void LeverSwitch::paint(juce::Graphics& g)
     {
-        // LEAN's Segments: three square stops side by side, the one the lever is on in the
-        // accent -- or, on the stop that connects nothing, in the field's grey with OFF in
-        // it, since nothing is lit there.
-        const auto track = trackBounds();
-
-        if (! isEnabled())
-            g.beginTransparencyLayer(0.45f);
-
-        for (int k = 0; k < positions; ++k)
-        {
-            const auto stop = track.withWidth(track.getWidth() / (float) positions)
-                                  .withX(track.getX() + track.getWidth() * (float) k / (float) positions)
-                                  .reduced(0.5f, 0.0f);
-            const bool on = k == position;
-            const bool lit = on && position != offPosition;
-
-            Ui::drawField(g, stop, false, false);
-
-            if (lit)
-            {
-                g.setColour(Theme::accent());
-                g.fillRect(stop);
-            }
-
-            // The throws lettered from the right, A first, as the drawings letter them; the
-            // stop that connects nothing is not a throw.
-            int throwsToTheRight = 0;
-            for (int j = k + 1; j < positions; ++j)
-                if (j != offPosition)
-                    ++throwsToTheRight;
-
-            const juce::String word = k == offPosition ? juce::String("OFF")
-                                                       : juce::String::charToString((juce::juce_wchar) ('A' + throwsToTheRight));
-            Ui::text(g, word, stop, on ? Ui::bold(9.0f) : Ui::medium(9.0f),
-                     lit ? juce::Colours::white : on ? Theme::phInk() : Theme::phDim(),
-                     juce::Justification::centred);
-        }
-
-        if (! isEnabled())
-            g.endTransparencyLayer();
+        PluginLookAndFeel::drawPillSwitch(g, trackBounds(), positions, position, offPosition, hoveredStop, isEnabled());
     }
 
     void LeverSwitch::mouseDown(const juce::MouseEvent& event)
@@ -459,5 +440,34 @@ namespace Celine
             return;
 
         setPosition(stopAt(event.position.x), juce::sendNotificationSync);
+    }
+
+    void LeverSwitch::mouseMove(const juce::MouseEvent& event)
+    {
+        const int next = isEnabled() && trackBounds().expanded(4.0f).contains(event.position)
+                             ? stopAt(event.position.x)
+                             : -1;
+        if (next != hoveredStop)
+        {
+            hoveredStop = next;
+            repaint();
+        }
+    }
+
+    void LeverSwitch::mouseExit(const juce::MouseEvent&)
+    {
+        if (hoveredStop != -1)
+        {
+            hoveredStop = -1;
+            repaint();
+        }
+    }
+
+    void LeverSwitch::mouseDoubleClick(const juce::MouseEvent&)
+    {
+        if (! isEnabled())
+            return;
+
+        setPosition(offPosition >= 0 ? offPosition : 1, juce::sendNotificationSync);
     }
 } // namespace Celine

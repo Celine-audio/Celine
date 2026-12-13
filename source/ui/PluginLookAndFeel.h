@@ -53,8 +53,14 @@ public:
                           float sliderPos, float minSliderPos, float maxSliderPos,
                           juce::Slider::SliderStyle, juce::Slider&) override;
 
-    /** A switch (`pillSwitchProperty`) is a LEAN toggle field: ON or OFF in a box whose
-        rule lights in the accent while on, its name, if it has one, to the left. */
+    /** Shared LEAN pill switch renderer used by both 2-position toggles (`pillSwitchProperty`)
+        and 3-position `LeverSwitch` controls. Pure pill + detent dots + sliding thumb, no text. */
+    static void drawPillSwitch(juce::Graphics&, juce::Rectangle<float> track,
+                               int positions, int activeStop, int offPosition,
+                               int hoveredStop, bool enabled);
+
+    /** A switch (`pillSwitchProperty`) is drawn with the shared LEAN pill switch; when
+        labelled, its name sits on the left and the pill on the right. */
     void drawToggleButton(juce::Graphics&, juce::ToggleButton&,
                           bool shouldDrawButtonAsHighlighted,
                           bool shouldDrawButtonAsDown) override;

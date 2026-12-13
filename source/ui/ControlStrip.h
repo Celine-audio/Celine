@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../PluginProcessor.h"
+#include "LeanControls.h"
 
 #include <functional>
 #include <vector>
@@ -36,7 +37,8 @@ namespace Celine
     //==========================================================================
     /** A three-position lever for ON-OFF-ON and ON-ON-ON switches (two-position switches
         use a toggle). Click or drag to a stop. Unlit on the position that connects nothing. */
-    class LeverSwitch : public juce::Component
+    class LeverSwitch : public juce::Component,
+                        public juce::SettableTooltipClient
     {
        public:
         /** The current stop, 0 to positions - 1; the top is throw A. */
@@ -51,6 +53,9 @@ namespace Celine
         void paint(juce::Graphics&) override;
         void mouseDown(const juce::MouseEvent&) override;
         void mouseDrag(const juce::MouseEvent&) override;
+        void mouseMove(const juce::MouseEvent&) override;
+        void mouseExit(const juce::MouseEvent&) override;
+        void mouseDoubleClick(const juce::MouseEvent&) override;
 
         static constexpr int positions = 3;
 
@@ -59,6 +64,7 @@ namespace Celine
         int stopAt(float x) const;
 
         int position = positions - 1;
+        int hoveredStop = -1;
     };
 
     //==========================================================================
@@ -121,7 +127,7 @@ namespace Celine
         std::function<void()> onContentChanged;
 
         /** Fixed cell width; the strip scrolls instead of squeezing. */
-        static constexpr int cellWidth = 92;
+        static constexpr int cellWidth = 96;
 
         /** Height of a value field: a switch, the lever, INPUT and OUTPUT. */
         static constexpr int fieldHeight = 24;
@@ -184,7 +190,7 @@ namespace Celine
         const Metrics& metrics() const noexcept
         {
             static constexpr Metrics band { cellWidth, cellGap, padding, captionHeight, captionGap, knobSize, valueHeight };
-            static constexpr Metrics head { 86, 10, 0, labelHeight, 10, 56, 22 };
+            static constexpr Metrics head { 96, 10, 0, labelHeight, 10, 56, 22 };
             return style == Style::band ? band : head;
         }
 
@@ -192,11 +198,10 @@ namespace Celine
 
         struct Widget
         {
-            std::unique_ptr<juce::Slider> slider;
+            std::unique_ptr<LeanKnob> knob;
             std::unique_ptr<juce::ToggleButton> toggle;
             std::unique_ptr<LeverSwitch> lever;
             std::unique_ptr<juce::Label> label;
-            std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
             juce::RangedAudioParameter* parameter = nullptr;
             std::vector<int> elementIds;
         };
