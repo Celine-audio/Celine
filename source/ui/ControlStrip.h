@@ -117,6 +117,19 @@ namespace Celine
             return count * metrics().cell + 2 * metrics().padding - metrics().gap;
         }
 
+        /** Extra height reserved underneath the controls when the strip scrolls horizontally,
+            so the slim scrollbar never shrinks the knobs or switches. */
+        static constexpr int scrollBarThickness = 8;
+        static constexpr int scrollBarAllowance = 12;
+
+        /** Height needed for `availableWidth`: grows by `scrollBarAllowance` only when
+            horizontal scrolling is actually required. */
+        int getPreferredHeight(int availableWidth) const noexcept
+        {
+            const int base = style == Style::band ? preferredHeight : ampHeadHeight;
+            return getPreferredWidth() > availableWidth ? base + scrollBarAllowance : base;
+        }
+
         /** Height the amp head's strip needs: heading, the larger knob and its value. */
         static constexpr int ampHeadHeight = 18 + 10 + 56 + 22;
 
