@@ -382,6 +382,26 @@ TEST_CASE ("One Switch and one Transformer in the palette; their kind is chosen 
 
         traceKind->setSelectedId (1, juce::sendNotificationSync);
         CHECK (sheet.findElement (probeId)->type == ElementType::Probe);
+
+        // Its first pin stays on the node it reads, whichever way the part is turned: the
+        // probe's tip and the scope's first pin are at different places on the symbol, so
+        // changing the type where the centre stands took the part off its wire.
+        for (int orientation = 0; orientation < 4; ++orientation)
+            for (bool mirrored : { false, true })
+            {
+                INFO ("orientation " << orientation << (mirrored ? ", mirrored" : ""));
+                part = sheet.findElement (probeId);
+                part->orientation = orientation;
+                part->mirrored = mirrored;
+                inspector->setElement (part);
+                const auto tip = part->getPinPosition (0);
+
+                traceKind->setSelectedId (2, juce::sendNotificationSync);
+                CHECK (sheet.findElement (probeId)->getPinPosition (0) == tip);
+
+                traceKind->setSelectedId (1, juce::sendNotificationSync);
+                CHECK (sheet.findElement (probeId)->getPinPosition (0) == tip);
+            }
     });
 }
 

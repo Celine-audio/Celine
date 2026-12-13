@@ -1865,7 +1865,7 @@ void PluginEditor::layOutToolbar (juce::Rectangle<int>& area)
     // The toolbar opens with the product's name, as AURA's and GALLERY's do: 12 px in
     // from the window's edge, its ordinary letters 14 px tall (Assets::xHeightFraction
     // sizes the box so a word with ascenders and descenders gets letters the same size as
-    // one without), then a group's gap before undo. Rotating, flipping, copying and
+    // one without). Undo and redo are on the card above the palette. Rotating, flipping, copying and
     // deleting are a right click on the part; the tools are keys (S, W, X).
     wordmarkBounds = {};
     if (wordmark != nullptr)

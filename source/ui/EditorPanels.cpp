@@ -547,7 +547,15 @@ namespace Celine
         if (element->type == target)
             return;
 
+        // The probe's tip and the scope's first pin are not at the same place on the symbol,
+        // so the part moves to keep its first pin on the node it reads; otherwise changing
+        // the type would take it off its wire.
+        const auto tip = element->getPinPosition(0);
         element->type = target;
+        const auto moved = element->getPinPosition(0);
+        element->x += tip.x - moved.x;
+        element->y += tip.y - moved.y;
+
         setElement(element);
 
         if (onEdited)
