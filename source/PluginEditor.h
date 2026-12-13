@@ -122,12 +122,13 @@ private:
         level when the dBu setting is on (see PluginProcessor::inputGainToDbu). */
     void applyLevelReadouts();
 
-    /** The smallest window size. resized() won't store a size below it. 1024 x 703 fits
-        the whole palette and the zoom card under it without scrolling (a palette row more
-        needs 35 px more, Theme::paletteRowHeight); the width may grow, see narrowestWindow(). */
+    /** The smallest window size. resized() won't store a size below it. 1024 x 752 fits
+        the undo card, the whole palette and the zoom card under it without scrolling (a
+        palette row more needs 35 px more, Theme::paletteRowHeight); the width may grow,
+        see narrowestWindow(). */
     int minimumWidth = 0;
     static constexpr int smallestWidth = 1024;
-    static constexpr int minimumHeight = 703;
+    static constexpr int minimumHeight = 752;
 
     /** The zoom card's gap under the palette. */
     static constexpr int zoomGap = 8;
@@ -236,10 +237,90 @@ private:
     /** The preset folder icon at the right end of the preset field. Always clickable. */
     std::unique_ptr<Celine::Vitalo::IconButton> presetFolderButton;
 
-    /** The undo/redo housing, drawn in paint() behind the two buttons. */
-    juce::Rectangle<int> undoRedoHousing;
+    /** The undo/redo card sitting directly above the palette, styled like ZoomStrip. */
+    class UndoBar : public juce::Component
+    {
+    public:
+        static constexpr int height = Celine::ZoomStrip::height;
 
-    /** The selection actions, laid out as a group. */
+        void paint (juce::Graphics& g) override
+        {
+            g.setColour (Celine::Theme::panel());
+            g.fillRoundedRectangle (getLocalBounds().toFloat(), Celine::Theme::paletteCornerRadius);
+        }
+    };
+
+    /** Undo / Redo button inside UndoBar: mirrors GlyphButton's hover pill on the light
+        panel card, showing icon + word when unfolded and icon alone when folded. */
+    class UndoActionButton : public Celine::Vitalo::IconButton
+    {
+    public:
+        UndoActionButton (const juce::String& name, const char* svgName)
+            : Celine::Vitalo::IconButton (name, std::unique_ptr<juce::Drawable>()), assetName (svgName), labelText (name)
+        {
+            setDrawsFrame (false);
+            setWantsKeyboardFocus (false);
+            setTooltip (name);
+            setMouseCursor (juce::MouseCursor::PointingHandCursor);
+            reloadArtwork();
+        }
+
+        void lookAndFeelChanged() override
+        {
+            reloadArtwork();
+            repaint();
+        }
+
+        void paintButton (juce::Graphics& g, bool highlighted, bool down) override
+        {
+            const auto bounds = getLocalBounds().toFloat();
+            const bool live = isEnabled();
+
+            if (live && (highlighted || down))
+            {
+                g.setColour (down ? Celine::Theme::pill().darker (0.08f) : Celine::Theme::pill());
+                g.fillRoundedRectangle (bounds, Celine::Theme::paletteEntryCornerRadius + 2.0f);
+            }
+
+            const float alpha = ! live ? 0.25f : (highlighted || down) ? 0.95f : 0.72f;
+            const bool showLabel = bounds.getWidth() >= 76.0f;
+            const auto font = Celine::Fonts::bold (12.0f);
+            constexpr float iconSize = 14.0f;
+            constexpr float gap = 6.0f;
+            const float textW = showLabel ? juce::GlyphArrangement::getStringWidth (font, labelText) : 0.0f;
+            const float totalW = iconSize + (showLabel ? gap + textW : 0.0f);
+            const float x0 = bounds.getCentreX() - totalW * 0.5f;
+
+            if (artwork != nullptr)
+                artwork->drawWithin (g, { x0, bounds.getCentreY() - iconSize * 0.5f, iconSize, iconSize },
+                                     juce::RectanglePlacement::centred, alpha);
+
+            if (showLabel)
+            {
+                g.setColour (Celine::Theme::textOnPanel().withAlpha (alpha));
+                g.setFont (font);
+                g.drawText (labelText,
+                            juce::Rectangle<float> (x0 + iconSize + gap, bounds.getY(), textW + 4.0f, bounds.getHeight()).toNearestInt(),
+                            juce::Justification::centredLeft, false);
+            }
+        }
+
+    private:
+        void reloadArtwork()
+        {
+            artwork = Celine::Assets::drawable (assetName);
+            if (artwork != nullptr)
+                Celine::Assets::tint (*artwork, Celine::Theme::textOnPanel());
+        }
+
+        const char* assetName;
+        juce::String labelText;
+        std::unique_ptr<juce::Drawable> artwork;
+    };
+
+    UndoBar undoBar;
+
+    /** The selection actions, placed inside undoBar above the palette. */
     enum class Action { Undo, Redo, count };
     std::array<std::unique_ptr<Celine::Vitalo::IconButton>,
                static_cast<size_t> (Action::count)> actionButtons;

@@ -137,11 +137,10 @@ void PluginEditor::buildToolbar()
         for (const auto& spec : specs)
         {
             auto& slot = actionButtons[static_cast<size_t> (spec.action)];
-            slot = std::make_unique<Celine::Vitalo::IconButton> (
-                spec.name, Celine::Assets::drawable (spec.file));
+            slot = std::make_unique<UndoActionButton> (spec.name, spec.file);
             slot->onClick = spec.click;
             slot->setWantsKeyboardFocus (false);
-            addAndMakeVisible (*slot);
+            undoBar.addAndMakeVisible (*slot);
         }
     }
 
@@ -225,6 +224,7 @@ void PluginEditor::buildPanels()
 {
     // The sheet first, so the floating panels are in front. The console starts hidden.
     addAndMakeVisible (canvas);
+    addAndMakeVisible (undoBar);
     addChildComponent (traceWindow);
     addChildComponent (traceButton);
     addChildComponent (console);
@@ -634,7 +634,7 @@ void PluginEditor::updateActionButtons()
     actionButton (Action::Redo).setEnabled (history.canRedo());
 
     // The housing is painted by the editor, so repaint it too.
-    repaint (undoRedoHousing);
+    undoBar.repaint();
 }
 
 void PluginEditor::markPending()
@@ -1835,22 +1835,6 @@ void PluginEditor::paint (juce::Graphics& g)
     // The frame: one colour from the toolbar down the rulers to the inspector.
     g.fillAll (Celine::Theme::headerBackground());
 
-    // The shared housing for undo and redo, with a divider between them.
-    if (! undoRedoHousing.isEmpty())
-    {
-        const auto housing = undoRedoHousing.toFloat().reduced (Celine::Theme::borderWidth * 0.5f);
-
-        // Fill only, dimmed when neither undo nor redo is available.
-        g.setColour (history.canUndo() || history.canRedo()
-                         ? Celine::Theme::button()
-                         : Celine::Theme::button().withMultipliedAlpha (0.5f));
-        g.fillRoundedRectangle (housing, Celine::Theme::cornerRadius);
-
-        g.setColour (Celine::Theme::line().withAlpha (0.25f));
-        g.drawLine (housing.getCentreX(), housing.getY() + 1.0f,
-                    housing.getCentreX(), housing.getBottom() - 1.0f, 1.0f);
-    }
-
     if (logo != nullptr && ! logoBounds.isEmpty())
         logo->drawWithin (g, logoBounds.toFloat(), juce::RectanglePlacement::centred, 1.0f);
 
@@ -1896,11 +1880,6 @@ void PluginEditor::layOutToolbar (juce::Rectangle<int>& area)
         wordmarkBounds = toolbar.removeFromLeft (width).withSizeKeepingCentre (width, height);
         toolbar.removeFromLeft (groupGap);
     }
-
-    // Undo and redo abut inside one housing painted by the editor.
-    undoRedoHousing = toolbar.removeFromLeft (size * 2).withSizeKeepingCentre (size * 2, size);
-    actionButton (Action::Undo).setBounds (undoRedoHousing.withWidth (size));
-    actionButton (Action::Redo).setBounds (undoRedoHousing.withTrimmedLeft (size));
 
     // --------------------------------------------------------------------------
     // The right-hand cluster, laid out from the far corner inwards.
@@ -2077,9 +2056,11 @@ void PluginEditor::layOutFloatingPanels()
     // --------------------------------------------------------------------------
     // The palette down the left and the inspector down the right, both from the top.
     const auto wanted = inspector.getPreferredSize();
-    // The zoom card goes under the palette, so the palette's room is that much shorter.
+    // The undo card sits above the palette and the zoom card under it, so the palette's
+    // room is that much shorter.
+    const int undoBlock = UndoBar::height + zoomGap;
     const int zoomBlock = Celine::ZoomStrip::height + zoomGap;
-    const auto tallPalette = palette.getPreferredSize (room.getHeight() - zoomBlock);
+    const auto tallPalette = palette.getPreferredSize (room.getHeight() - undoBlock - zoomBlock);
     const int paletteFootprint = juce::jmin (tallPalette.x, room.getWidth() / 2);
 
     const int columnWidth = juce::jmin (room.getRight() - (room.getX() + paletteFootprint) - margin,
@@ -2092,11 +2073,12 @@ void PluginEditor::layOutFloatingPanels()
     const bool consoleBetween = betweenWidth >= Celine::MessageConsole::minimumWidth;
 
     const auto paletteSize = consoleBetween ? tallPalette
-                                            : palette.getPreferredSize (room.getHeight() - margin - consoleLine - zoomBlock);
-    // The palette and the zoom card under it centred together in their room, the
+                                            : palette.getPreferredSize (room.getHeight() - margin - consoleLine - undoBlock - zoomBlock);
+    // The undo card, palette and zoom card centred together in their room, the
     // inspector in its own.
     const int paletteRoom = consoleBetween ? room.getHeight() : room.getHeight() - margin - consoleLine;
-    paletteHome = { room.getX(), room.getY() + juce::jmax (0, (paletteRoom - paletteSize.y - zoomBlock) / 2),
+    const int stackTop = room.getY() + juce::jmax (0, (paletteRoom - undoBlock - paletteSize.y - zoomBlock) / 2);
+    paletteHome = { room.getX(), stackTop + undoBlock,
                     juce::jmin (paletteSize.x, room.getWidth() / 2), paletteSize.y };
 
     // The inspector grows and shrinks to what it shows, from its centre; a change of
@@ -2114,10 +2096,22 @@ void PluginEditor::layOutFloatingPanels()
 
     palette.setBounds (paletteHome);
 
+    const int bodyWidth = juce::jmax (0, palette.getBodyBounds().getWidth());
+
+    // The undo card above the palette, as wide as its body, matching ZoomStrip below.
+    undoBar.setBounds (paletteHome.getX(), paletteHome.getY() - undoBlock, bodyWidth, UndoBar::height);
+    {
+        auto inner = undoBar.getLocalBounds().reduced (10, 5);
+        constexpr int gap = 4;
+        const int half = juce::jmax (0, (inner.getWidth() - gap) / 2);
+        actionButton (Action::Undo).setBounds (inner.removeFromLeft (half));
+        actionButton (Action::Redo).setBounds (inner.removeFromRight (half));
+    }
+
     // The zoom card under the palette, as wide as its body, so it narrows as the palette
     // folds.
     zoomStrip.setBounds (paletteHome.getX(), paletteHome.getBottom() + zoomGap,
-                         juce::jmax (0, palette.getBodyBounds().getWidth()), Celine::ZoomStrip::height);
+                         bodyWidth, Celine::ZoomStrip::height);
 
     inspector.setBounds (inspectorHome);
 

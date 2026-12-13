@@ -175,8 +175,9 @@ TEST_CASE ("The toolbar is clean, and the actions float by the part", "[controls
 
         CHECK (toolbarButton ("Rotate a quarter turn") == nullptr);
         CHECK (toolbarButton ("Delete (X)") == nullptr);
-        REQUIRE (toolbarButton ("Undo") != nullptr);
-        CHECK (toolbarButton ("Undo")->isVisible());
+        auto* undoBtn = find<Celine::Vitalo::IconButton> (*editor, [] (Celine::Vitalo::IconButton& b) { return b.getName() == "Undo"; });
+        REQUIRE (undoBtn != nullptr);
+        CHECK (undoBtn->isVisible());
 
         // The preset group is centred on the window.
         CHECK (presetGroupOffCentre (*editor) <= 2);

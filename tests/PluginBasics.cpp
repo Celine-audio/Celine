@@ -647,7 +647,8 @@ TEST_CASE ("The floating panels sit on the sheet and clear of one another", "[pl
                 CHECK_FALSE (zoom->getBounds().intersects (console->getBounds()));
                 CHECK_FALSE (zoom->getBounds().intersects (inspector->getBounds()));
 
-                const int above = palette->getY() - open.getY() - margin;
+                const int undoBlock = Celine::ZoomStrip::height + 8;
+                const int above = palette->getY() - undoBlock - open.getY() - margin;
                 const int below = bandTop - margin - zoom->getBottom();
                 CHECK (std::abs (above - below) <= 1);
 
