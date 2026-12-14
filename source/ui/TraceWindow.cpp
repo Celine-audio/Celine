@@ -1,4 +1,5 @@
 #include "TraceWindow.h"
+#include "Lean.h"
 
 
 #include <CelineUI/Fonts.h>
@@ -21,6 +22,18 @@ namespace Celine
 
             const double whole = std::round (seconds);
             return (std::abs (seconds - whole) < 1.0e-9 ? juce::String (static_cast<int> (whole)) : juce::String (seconds, 1)) + " s";
+        }
+
+        // The design's type: Inter for words, JetBrains Mono for every number, captions in
+        // spaced capitals.
+        juce::Font nameFont() { return Ui::medium (8.3f); }
+        juce::Font readingFont() { return Ui::mono (7.4f); }
+        juce::Font captionFont() { return Ui::spaced (Ui::medium (7.4f), 1.2f); }
+        juce::Font wordFont() { return Ui::spaced (Ui::medium (7.6f), 1.1f); }
+
+        int widthOf (const juce::Font& font, const juce::String& text)
+        {
+            return juce::roundToInt (std::ceil (juce::GlyphArrangement::getStringWidth (font, text)));
         }
 
         SchematicModel::ElementType symbolOf (TraceWindow::Kind kind)
@@ -428,7 +441,7 @@ namespace Celine
 
     int TraceWindow::nameWidth (const juce::String& name)
     {
-        return juce::roundToInt (std::ceil (juce::GlyphArrangement::getStringWidth (Fonts::light (legendFontHeight), name)));
+        return widthOf (nameFont(), name);
     }
 
     std::vector<juce::Rectangle<int>> TraceWindow::legendSlots (Kind which, int width) const
@@ -436,7 +449,7 @@ namespace Celine
         // Each entry as wide as its name and a reading at its widest, so a swing that
         // changes from frame to frame never moves the entries after it.
         // The widest either reading gets: a swing, or (in AC) a DC level, which can be negative.
-        static const int readingWidth = std::max (nameWidth ("000 mV p-p"), nameWidth ("-000 mV DC"));
+        static const int readingWidth = std::max (widthOf (readingFont(), "-000.0 mV p-p"), widthOf (readingFont(), "-000.0 mV DC"));
         constexpr int gapAfter = 16;
 
         std::vector<juce::Rectangle<int>> slots;
@@ -493,65 +506,63 @@ namespace Celine
 
     void TraceWindow::paint (juce::Graphics& g)
     {
-        const auto ink = Theme::textOnPanel();
         const auto body = card().toFloat();
         const auto list = tabs();
 
-        // The card and the shown kind's tab are one fill, as the palette and its tab are; the
-        // other tab sits back, a shade lighter.
-        juce::Path shape;
-        shape.addRoundedRectangle (body, Theme::inspectorCornerRadius);
+        // The card is a flat tile with the page's one-pixel rule, as every panel of the design.
+        g.setColour (Theme::panel());
+        g.fillRect (body);
+        g.setColour (Theme::phRule());
+        g.drawRect (body, 1.0f);
 
+        // A tab for each kind hangs off the card's left edge, square like everything else. The
+        // shown kind's is the card's own fill, open into it, with the accent down its outer
+        // edge; the other sits back a step, in the control grey.
         for (size_t i = 0; i < list.size(); ++i)
         {
+            const bool current = list[i] == kind;
             const auto tab = tabArea (i).toFloat();
-            juce::Path p;
-            p.addRoundedRectangle (tab.getX(), tab.getY(), tab.getWidth() + 1.0f, tab.getHeight(), 8.0f, 8.0f, true, false, true, false);
 
-            if (list[i] == kind)
-                shape.addPath (p);
-            else
+            g.setColour (current ? Theme::panel() : Theme::phControl());
+            g.fillRect (tab);
+            g.setColour (Theme::phRule());
+            g.drawRect (tab, 1.0f);
+
+            if (current)
             {
-                g.setColour (Theme::panel().withMultipliedAlpha (0.78f));
-                g.fillPath (p);
+                g.setColour (Theme::panel());
+                g.fillRect (tab.getRight() - 1.0f, tab.getY() + 1.0f, 2.0f, tab.getHeight() - 2.0f);
+                g.setColour (Theme::accent());
+                g.fillRect (tab.getX(), tab.getY(), 2.0f, tab.getHeight());
             }
+
+            SymbolPainter::drawPreview (g, symbolOf (list[i]), tab.withTrimmedLeft (3.0f).withTrimmedRight (1.0f).reduced (4.0f, 5.0f),
+                                        current ? Theme::phInk() : Theme::phDim());
         }
-
-        g.setColour (Theme::panel());
-        g.fillPath (shape);
-
-        for (size_t i = 0; i < list.size(); ++i)
-            SymbolPainter::drawPreview (g, symbolOf (list[i]), tabArea (i).toFloat().withTrimmedLeft (2.0f).reduced (3.0f),
-                                        ink.withAlpha (list[i] == kind ? 0.9f : 0.5f));
 
         auto area = card().reduced (pad);
         auto header = area.removeFromTop (headerHeight);
+        const auto band = header;
 
-        g.setColour (ink.withAlpha (0.55f));
-        g.setFont (Fonts::bold (11.0f).withExtraKerningFactor (0.08f));
-        g.drawText (kind == Kind::probes ? "PROBES" : "SCOPES", header.removeFromLeft (80), juce::Justification::centredLeft, false);
+        // The section's title, and the accent rule that runs under it across the card, as the
+        // inspector's sections have.
+        Ui::textOnCaps (g, kind == Kind::probes ? "PROBES" : "SCOPES", header.removeFromLeft (110).toFloat(), captionFont(), Theme::phInk());
+        g.setColour (Theme::accent());
+        g.fillRect (static_cast<float> (band.getX()), static_cast<float> (band.getBottom()) - 1.0f, static_cast<float> (band.getWidth()), 1.0f);
 
-        // The span, between its steps.
-        g.setColour (ink.withAlpha (0.85f));
-        g.setFont (Fonts::light (12.5f));
-        g.drawText (getSpanText(), spanArea, juce::Justification::centred, false);
+        // The span, between its steps, as a number is drawn: in mono.
+        Ui::text (g, Ui::upper (getSpanText()), spanArea.toFloat(), Ui::mono (8.0f), Theme::phInk(), juce::Justification::centred);
 
         // The hide button: a chevron pointing down, where the window folds to.
         {
             const auto h = hideArea.toFloat();
             if (overHide)
             {
-                g.setColour (Theme::pill());
-                g.fillRoundedRectangle (h, 6.0f);
+                g.setColour (Theme::phControl());
+                g.fillRect (h);
             }
 
-            juce::Path chevron;
-            const auto c = h.getCentre();
-            chevron.startNewSubPath (c.x - 5.0f, c.y - 2.5f);
-            chevron.lineTo (c.x, c.y + 2.5f);
-            chevron.lineTo (c.x + 5.0f, c.y - 2.5f);
-            g.setColour (ink.withAlpha (overHide ? 0.9f : 0.55f));
-            g.strokePath (chevron, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            Ui::drawChevron (g, h.getCentre(), overHide ? Theme::phInk() : Theme::phDim());
         }
 
         paintTraces (g, area);
@@ -693,7 +704,8 @@ namespace Celine
         // Draws what refresh() last worked out, and reads nothing: a repaint the sheet
         // beneath asks for shows the same frame, so the traces move at the display's pace
         // whatever else is redrawn.
-        const auto ink = Theme::textOnPanel();
+        const auto ink = Theme::phInk();
+        const auto dim = Theme::phDim();
         const auto& list = listFor (kind);
         const auto o = options[static_cast<int> (kind)];
         const auto& stats = frame.stats;
@@ -706,7 +718,6 @@ namespace Celine
             const auto slots = legendSlots (kind, area.getWidth());
             const int rows = slots.empty() ? 1 : slots.back().getBottom() / legendHeight;
             const auto legend = area.removeFromTop (rows * legendHeight);
-            g.setFont (Fonts::light (legendFontHeight));
             legendItems.clear();
 
             for (size_t i = 0; i < list.size() && i < slots.size(); ++i)
@@ -716,66 +727,95 @@ namespace Celine
                 auto item = slots[i].translated (legend.getX(), legend.getY());
                 legendItems.push_back ({ item, list[i].elementId });
 
+                // A square mark in the trace's colour, hollow when it is switched off.
                 const auto mark = item.removeFromLeft (8).withSizeKeepingCentre (8, 8).toFloat();
                 g.setColour (colourFor (static_cast<int> (i)));
                 if (on)
-                    g.fillRoundedRectangle (mark, 2.0f);
+                    g.fillRect (mark);
                 else
-                    g.drawRoundedRectangle (mark.reduced (0.75f), 2.0f, 1.5f);
+                    g.drawRect (mark, 1.0f);
 
                 item.removeFromLeft (6);
-                g.setColour (ink.withAlpha (on ? 1.0f : 0.4f));
-                g.drawText (list[i].name, item.removeFromLeft (nameWidth (list[i].name)), juce::Justification::centredLeft, false);
+                Ui::text (g, list[i].name, item.removeFromLeft (nameWidth (list[i].name)).toFloat(), nameFont(),
+                          on ? ink : Theme::phFaint());
 
                 const auto reading = ! on    ? juce::String ("off")
                                    : ! live  ? juce::String ("--")
                                    : o.acCoupled ? volts (stats[i].mean) + " DC"
                                                  : volts (stats[i].high - stats[i].low) + " p-p";
-                g.setColour (ink.withAlpha (on ? 0.6f : 0.4f));
-                g.drawText (reading, item.withTrimmedLeft (6), juce::Justification::centredLeft, false);
+                Ui::text (g, reading, item.withTrimmedLeft (6).toFloat(), readingFont(), on ? dim : Theme::phFaint());
             }
         }
 
         area.removeFromTop (6);
 
-        const auto labelFont = Fonts::light (11.0f);
+        const auto labelFont = Ui::mono (6.6f);
         const auto plot = area.withTrimmedLeft (52).toFloat();
         lastPlot = plot;
 
         if (! frame.anyShown)
         {
-            g.setColour (ink.withAlpha (0.45f));
-            g.setFont (labelFont);
+            // Nothing to measure yet, so no axis to leave room for: the screen takes it all.
+            const auto empty = area.toFloat();
+            g.setColour (Theme::phWell());
+            g.fillRect (empty);
+            g.setColour (Theme::phRule());
+            g.drawRect (empty, 1.0f);
+
             // Two different empties: nothing running yet, or everything switched off.
             const juce::String what = kind == Kind::probes ? "probe" : "scope";
             const auto text = frame.anyLive ? (list.size() == 1 ? "The " + what + " is off. Click its name above to show it."
                                                            : "Every " + what + " is off. Click a name above to show it.")
                                       : "Rebuild to see the " + what + "s.";
-            g.drawFittedText (text, plot.toNearestInt(), juce::Justification::centred, 1);
+            Ui::text (g, text, empty, nameFont(), dim, juce::Justification::centred);
             return;
         }
 
+        // The screen: a well, ruled, that the graticule and the traces sit in.
+        g.setColour (Theme::phWell());
+        g.fillRect (plot);
+
         const auto low = static_cast<float> (range.low), high = static_cast<float> (range.high);
         const float ySpan = high > low ? high - low : 1.0f;
-
         const auto toY = [&] (float v) { return plot.getBottom() - (v - low) / ySpan * plot.getHeight(); };
 
-        g.setFont (labelFont);
+        // Ten divisions across, as a scope's graticule, then the volts down the side with 0 V
+        // drawn a step brighter.
+        for (int d = 1; d < 10; ++d)
+        {
+            g.setColour (Theme::phRule().withMultipliedAlpha (d == 5 ? 1.0f : 0.55f));
+            g.fillRect (std::round (plot.getX() + plot.getWidth() * (float) d / 10.0f), plot.getY(), 1.0f, plot.getHeight());
+        }
+
         for (const double t : ticksBetween (range.low, range.high))
         {
             const float y = toY ((float) t);
-            g.setColour (ink.withAlpha (std::abs (t) < 1.0e-12 ? 0.25f : 0.08f));
+            const bool zero = std::abs (t) < 1.0e-12;
+            g.setColour (zero ? Theme::phDim().withAlpha (0.55f) : Theme::phRule().withMultipliedAlpha (0.8f));
             g.fillRect (plot.getX(), std::round (y), plot.getWidth(), 1.0f);
-            g.setColour (ink.withAlpha (0.55f));
-            g.drawText (volts (t), juce::Rectangle<float> ((float) area.getX(), y - 7.0f, plot.getX() - 6.0f - (float) area.getX(), 14.0f),
-                        juce::Justification::centredRight, false);
+
+            Ui::text (g, Ui::upper (volts (t)),
+                      juce::Rectangle<float> ((float) area.getX(), y - 7.0f, plot.getX() - 7.0f - (float) area.getX(), 14.0f),
+                      labelFont, zero ? ink : dim, juce::Justification::centredRight);
         }
 
-        // Ten divisions across, as a scope's graticule.
-        for (int d = 0; d <= 10; ++d)
+        // The time across the foot of the screen: how far back it reaches at the left, now at
+        // the right. Each on a plate of the screen's own colour, so a trace running through it
+        // does not cut the word.
         {
-            g.setColour (ink.withAlpha (d == 0 || d == 10 ? 0.25f : 0.08f));
-            g.fillRect (std::round (plot.getX() + plot.getWidth() * (float) d / 10.0f), plot.getY(), 1.0f, plot.getHeight());
+            const auto foot = juce::Rectangle<float> (plot.getX() + 3.0f, plot.getBottom() - 16.0f, plot.getWidth() - 6.0f, 13.0f);
+            const auto back = Ui::upper ("-" + timeText (windowSeconds[static_cast<int> (kind)]));
+            const std::pair<juce::String, juce::Justification> ends[] = { { back, juce::Justification::centredLeft },
+                                                                          { "NOW", juce::Justification::centredRight } };
+
+            for (const auto& [word, side] : ends)
+            {
+                const float w = (float) widthOf (labelFont, word) + 6.0f;
+                const auto plate = side == juce::Justification::centredLeft ? foot.withWidth (w) : foot.withLeft (foot.getRight() - w);
+                g.setColour (Theme::phWell().withAlpha (0.88f));
+                g.fillRect (plate);
+                Ui::text (g, word, plate, labelFont, dim, juce::Justification::centred);
+            }
         }
 
         // Each trace, oldest column on the left, as one thin line down through every column's
@@ -848,6 +888,9 @@ namespace Celine
             g.setColour (colourFor (frame.firstShown));
             g.fillPath (mark);
         }
+
+        g.setColour (Theme::phRule());
+        g.drawRect (plot, 1.0f);
 
         paintCursor (g, plot, low, high);
     }
@@ -928,7 +971,7 @@ namespace Celine
         if (! cursor.has_value() || ! plot.contains (cursor->toFloat()) || shown.columns < 2)
             return;
 
-        const auto ink = Theme::textOnPanel();
+        const auto ink = Theme::phInk();
         const auto& list = listFor (kind);
         const float columnWidth = plot.getWidth() / (float) (shown.columns - 1);
 
@@ -936,7 +979,7 @@ namespace Celine
         const int k = juce::jlimit (0, shown.columns - 1, juce::roundToInt (((float) cursor->x - plot.getX()) / columnWidth));
         const float x = plot.getX() + columnWidth * (float) k;
 
-        g.setColour (ink.withAlpha (0.4f));
+        g.setColour (ink.withAlpha (0.45f));
         g.fillRect (std::round (x), plot.getY(), 1.0f, plot.getHeight());
 
         const float span = highest > lowest ? highest - lowest : 1.0f;
@@ -945,7 +988,7 @@ namespace Celine
         struct Row
         {
             juce::Colour colour;
-            juce::String text;
+            juce::String name, value;
         };
 
         std::vector<Row> rows;
@@ -971,13 +1014,13 @@ namespace Celine
             // A column that swung through more than a little of the scale reads as its
             // range; otherwise as the one value it held. As drawn: about its average in AC.
             const auto value = hi - lo > 0.02f * span ? volts (lo) + " to " + volts (hi) : volts (0.5 * (lo + hi));
-            rows.push_back ({ colour, list[i].name + "  " + value });
+            rows.push_back ({ colour, list[i].name, value });
 
             const juce::Point<float> at (x, toY (0.5f * (lo + hi)));
-            g.setColour (Theme::panel());
-            g.fillEllipse (juce::Rectangle<float> (12.0f, 12.0f).withCentre (at));
+            g.setColour (Theme::phWell());
+            g.fillEllipse (juce::Rectangle<float> (11.0f, 11.0f).withCentre (at));
             g.setColour (colour);
-            g.fillEllipse (juce::Rectangle<float> (8.0f, 8.0f).withCentre (at));
+            g.fillEllipse (juce::Rectangle<float> (7.0f, 7.0f).withCentre (at));
         }
 
         if (rows.empty())
@@ -986,22 +1029,25 @@ namespace Celine
         // When, counted back from the newest column the ring holds.
         const int age = shown.from + k;
         const double ago = windowSeconds[static_cast<int> (kind)] * (double) (ring - 1 - age) / (double) shown.columns;
-        const juce::String heading = ago <= 0.0 ? juce::String ("Now") : "-" + timeText (ago);
+        const juce::String heading = ago <= 0.0 ? juce::String ("NOW") : Ui::upper ("-" + timeText (ago));
 
         // The box may float over the legend and the header, but never past the card: as
         // many rows as the card is tall, and the rest in further columns beside them.
-        constexpr float headingHeight = 16.0f, rowHeight = 15.0f, padX = 8.0f, padY = 5.0f, columnGap = 14.0f;
+        constexpr float headingHeight = 18.0f, rowHeight = 16.0f, padX = 9.0f, padY = 6.0f, columnGap = 16.0f;
         const auto room = card().toFloat().reduced (6.0f);
         const int fit = juce::jmax (1, (int) ((room.getHeight() - 2.0f * padY - headingHeight) / rowHeight));
         const int columnsNeeded = (static_cast<int> (rows.size()) + fit - 1) / fit;
         const int perColumn = (static_cast<int> (rows.size()) + columnsNeeded - 1) / columnsNeeded; // balanced
 
-        const auto font = Fonts::light (11.0f);
-        float rowWidth = 0.0f;
+        const auto nameFace = nameFont(), valueFace = readingFont();
+        constexpr float swatchWidth = 8.0f, swatchGap = 6.0f, valueGap = 8.0f;
+        float rowWidth = 0.0f, nameColumn = 0.0f;
         for (const auto& r : rows)
-            rowWidth = juce::jmax (rowWidth, 14.0f + juce::GlyphArrangement::getStringWidth (font, r.text));
+            nameColumn = juce::jmax (nameColumn, juce::GlyphArrangement::getStringWidth (nameFace, r.name));
+        for (const auto& r : rows)
+            rowWidth = juce::jmax (rowWidth, swatchWidth + swatchGap + nameColumn + valueGap + juce::GlyphArrangement::getStringWidth (valueFace, r.value));
 
-        const float contentWidth = juce::jmax (juce::GlyphArrangement::getStringWidth (Fonts::bold (11.0f), heading),
+        const float contentWidth = juce::jmax (juce::GlyphArrangement::getStringWidth (captionFont(), heading),
                                                (float) columnsNeeded * rowWidth + (float) (columnsNeeded - 1) * columnGap);
         const float width = contentWidth + 2.0f * padX;
         const float height = 2.0f * padY + headingHeight + rowHeight * (float) perColumn;
@@ -1012,27 +1058,29 @@ namespace Celine
         const auto box = juce::Rectangle<float> (juce::jlimit (room.getX(), juce::jmax (room.getX(), room.getRight() - width), bx),
                                                  juce::jmax (room.getY(), by), width, height);
 
+        // A flat card on the screen, ruled, its heading under the accent.
         g.setColour (Theme::panel());
-        g.fillRoundedRectangle (box, 6.0f);
-        g.setColour (ink.withAlpha (0.15f));
-        g.drawRoundedRectangle (box.reduced (0.5f), 6.0f, 1.0f);
+        g.fillRect (box);
+        g.setColour (Theme::phRule());
+        g.drawRect (box, 1.0f);
 
         auto inner = box.reduced (padX, padY);
-        g.setColour (ink);
-        g.setFont (Fonts::bold (11.0f));
-        g.drawText (heading, inner.removeFromTop (headingHeight), juce::Justification::centredLeft, false);
+        auto top = inner.removeFromTop (headingHeight);
+        Ui::textOnCaps (g, heading, top, captionFont(), ink);
+        g.setColour (Theme::accent());
+        g.fillRect (top.getX(), top.getBottom() - 1.0f, top.getWidth(), 1.0f);
 
-        g.setFont (font);
         for (size_t i = 0; i < rows.size(); ++i)
         {
             const int column = static_cast<int> (i) / perColumn, row = static_cast<int> (i) % perColumn;
             auto line = juce::Rectangle<float> (inner.getX() + (float) column * (rowWidth + columnGap),
                                                 inner.getY() + (float) row * rowHeight, rowWidth, rowHeight);
             g.setColour (rows[i].colour);
-            g.fillRoundedRectangle (line.removeFromLeft (8.0f).withSizeKeepingCentre (8.0f, 8.0f), 2.0f);
-            line.removeFromLeft (6.0f);
-            g.setColour (ink);
-            g.drawText (rows[i].text, line, juce::Justification::centredLeft, false);
+            g.fillRect (line.removeFromLeft (swatchWidth).withSizeKeepingCentre (swatchWidth, 8.0f));
+            line.removeFromLeft (swatchGap);
+            Ui::text (g, rows[i].name, line.removeFromLeft (nameColumn), nameFace, ink);
+            line.removeFromLeft (valueGap);
+            Ui::text (g, rows[i].value, line, valueFace, Theme::phDim());
         }
     }
 
@@ -1047,7 +1095,7 @@ namespace Celine
 
     int TraceWindow::HeaderToggle::getPreferredWidth() const
     {
-        return pauseGlyph ? 24 : juce::roundToInt (std::ceil (juce::GlyphArrangement::getStringWidth (Fonts::light (11.5f), text))) + 18;
+        return pauseGlyph ? 24 : widthOf (wordFont(), Ui::upper (text)) + 18;
     }
 
     void TraceWindow::HeaderToggle::paintButton (juce::Graphics& g, bool highlighted, bool down)
@@ -1055,35 +1103,31 @@ namespace Celine
         const auto bounds = getLocalBounds().toFloat();
         const bool on = getToggleState();
 
-        // Lit as the palette's armed entry is; else bare, the pill only under the pointer.
-        if (on || highlighted || down)
-        {
-            g.setColour (on ? Theme::accent() : down ? Theme::pill().darker (0.08f) : Theme::pill());
-            g.fillRoundedRectangle (bounds, Theme::paletteEntryCornerRadius + 2.0f);
-        }
-
-        const auto ink = on ? Theme::text() : Theme::textOnPanel().withAlpha (highlighted || down ? 0.95f : 0.7f);
-        g.setColour (ink);
+        // A field, as the design's switches are: the rule turns to the accent while it is on, and
+        // so does its word.
+        Ui::drawField (g, bounds, highlighted || down, on);
+        const auto ink = on ? Theme::accent() : highlighted || down ? Theme::phInk() : Theme::phDim();
 
         if (! pauseGlyph)
         {
-            g.setFont (Fonts::light (11.5f));
-            g.drawText (text, getLocalBounds(), juce::Justification::centred, false);
+            Ui::text (g, Ui::upper (text), bounds, wordFont(), ink, juce::Justification::centred);
             return;
         }
 
         // Two bars, or once paused, the triangle that runs it again.
         const auto c = bounds.getCentre();
+        g.setColour (ink);
+
         if (on)
         {
             juce::Path play;
-            play.addTriangle (c.x - 3.5f, c.y - 5.0f, c.x - 3.5f, c.y + 5.0f, c.x + 5.0f, c.y);
+            play.addTriangle (c.x - 3.0f, c.y - 4.5f, c.x - 3.0f, c.y + 4.5f, c.x + 4.5f, c.y);
             g.fillPath (play);
         }
         else
         {
-            g.fillRoundedRectangle (juce::Rectangle<float> (2.4f, 10.0f).withCentre ({ c.x - 2.6f, c.y }), 1.0f);
-            g.fillRoundedRectangle (juce::Rectangle<float> (2.4f, 10.0f).withCentre ({ c.x + 2.6f, c.y }), 1.0f);
+            g.fillRect (juce::Rectangle<float> (2.2f, 9.0f).withCentre ({ c.x - 2.6f, c.y }));
+            g.fillRect (juce::Rectangle<float> (2.2f, 9.0f).withCentre ({ c.x + 2.6f, c.y }));
         }
     }
 
@@ -1110,18 +1154,21 @@ namespace Celine
     int TraceWindowButton::getPreferredWidth() const
     {
         const int icons = (withProbes ? 1 : 0) + (withScopes ? 1 : 0);
-        return 14 + icons * 24 + 6 + juce::roundToInt (std::ceil (juce::GlyphArrangement::getStringWidth (Fonts::light (12.0f), text()))) + 20;
+        return 12 + icons * 24 + 6 + widthOf (wordFont(), Ui::upper (text())) + 16;
     }
 
     void TraceWindowButton::paintButton (juce::Graphics& g, bool highlighted, bool down)
     {
-        const auto ink = Theme::textOnPanel();
         const auto bounds = getLocalBounds().toFloat();
 
-        g.setColour (down ? Theme::pill() : highlighted ? Theme::panel().darker (0.03f) : Theme::panel());
-        g.fillRoundedRectangle (bounds, bounds.getHeight() * 0.5f);
+        // The same flat tile the card it opens into is, ruled in the accent under the pointer.
+        g.setColour (Theme::underPointer (Theme::panel(), highlighted, down));
+        g.fillRect (bounds);
+        g.setColour (highlighted || down ? Theme::accent() : Theme::phRule());
+        g.drawRect (bounds.reduced (0.5f), 1.0f);
 
-        auto area = getLocalBounds().reduced (14, 0);
+        auto area = getLocalBounds().reduced (12, 0);
+        const auto ink = highlighted || down ? Theme::phInk() : Theme::phDim();
 
         if (withProbes)
             SymbolPainter::drawPreview (g, SchematicModel::ElementType::Probe, area.removeFromLeft (24).toFloat(), ink);
@@ -1129,9 +1176,8 @@ namespace Celine
             SymbolPainter::drawPreview (g, SchematicModel::ElementType::Scope, area.removeFromLeft (24).toFloat(), ink);
 
         area.removeFromLeft (6);
-        g.setColour (ink);
-        g.setFont (Fonts::light (12.0f));
-        g.drawText (text(), area, juce::Justification::centredLeft, false);
+        Ui::text (g, Ui::upper (text()), area.toFloat(), wordFont(), highlighted || down ? Theme::phInk() : Theme::phInk().withAlpha (0.85f),
+                  juce::Justification::centredLeft);
     }
 } // namespace Celine
 

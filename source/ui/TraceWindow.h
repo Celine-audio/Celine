@@ -272,7 +272,6 @@ namespace Celine
         int legendItemAt (juce::Point<int> p) const;
 
         static constexpr int legendHeight = 18;
-        static constexpr float legendFontHeight = 11.5f;
         static int nameWidth (const juce::String& name);
 
         /** Every legend entry of the kind shown, flowed into rows across this width, from the

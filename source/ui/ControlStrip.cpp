@@ -365,9 +365,17 @@ namespace Celine
 
         auto row = content.getLocalBounds();
 
-        for (auto& widget : widgets)
+        for (size_t index = 0; index < widgets.size(); ++index)
         {
-            auto cell = row.removeFromLeft(m.cell).withTrimmedRight(m.gap);
+            auto& widget = widgets[index];
+
+            // The gap lies between cells. The row is one gap short of a whole number of them, so
+            // the last cell has already lost its share: trimming it again left a lone knob half
+            // a gap left of the middle of its box.
+            auto cell = row.removeFromLeft(m.cell);
+
+            if (index + 1 < widgets.size())
+                cell = cell.withTrimmedRight(m.gap);
 
             // Every cell shares the same caption baseline and fixed control height.
             widget.label->setBounds(cell.removeFromTop(m.caption));
