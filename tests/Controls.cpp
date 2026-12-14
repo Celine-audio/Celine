@@ -57,8 +57,9 @@ namespace
     /** Save to Import, the toolbar's middle group: its centre's distance from the window's. */
     int presetGroupOffCentre (juce::Component& editor)
     {
+        auto& content = Celine::UiScale::contentOf (editor);
         int start = -1, end = -1;
-        for (auto* child : editor.getChildren())
+        for (auto* child : content.getChildren())
             if (auto* b = dynamic_cast<Celine::Vitalo::IconButton*> (child))
             {
                 if (b->getName() == "Save")
@@ -67,7 +68,7 @@ namespace
                     end = b->getRight();
             }
 
-        return start < 0 || end < 0 ? 9999 : std::abs ((start + end) / 2 - editor.getWidth() / 2);
+        return start < 0 || end < 0 ? 9999 : std::abs ((start + end) / 2 - content.getWidth() / 2);
     }
 
     template <typename Type>
@@ -167,7 +168,7 @@ TEST_CASE ("The toolbar is clean, and the actions float by the part", "[controls
         // No rotate, flip, copy or tool buttons; undo stays.
         const auto toolbarButton = [editor] (const juce::String& name)
         {
-            for (auto* child : editor->getChildren())
+            for (auto* child : Celine::UiScale::contentOf (*editor).getChildren())
                 if (auto* b = dynamic_cast<Celine::Vitalo::IconButton*> (child); b != nullptr && b->getName() == name)
                     return b;
             return (Celine::Vitalo::IconButton*) nullptr;

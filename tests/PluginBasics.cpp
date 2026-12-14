@@ -333,7 +333,7 @@ TEST_CASE ("The smallest window shows the whole palette", "[plugin][ui]")
 
         Celine::ElementPalette* palette = nullptr;
 
-        for (auto* child : editor->getChildren())
+        for (auto* child : Celine::UiScale::contentOf (*editor).getChildren())
             if (auto* p = dynamic_cast<Celine::ElementPalette*> (child))
                 palette = p;
 
@@ -365,7 +365,7 @@ TEST_CASE ("Resizing the editor gives every extra pixel to the canvas", "[plugin
 
         auto hasChildAt = [editor] (juce::Rectangle<int> bounds)
         {
-            for (auto* child : editor->getChildren())
+            for (auto* child : Celine::UiScale::contentOf (*editor).getChildren())
                 if (child->getBounds() == bounds)
                     return true;
 
@@ -556,7 +556,9 @@ TEST_CASE ("The floating panels sit on the sheet and clear of one another", "[pl
         Celine::ElementInspector* inspector = nullptr;
         Celine::MessageConsole* console = nullptr;
 
-        for (auto* child : editor->getChildren())
+        auto& content = Celine::UiScale::contentOf (*editor);
+
+        for (auto* child : content.getChildren())
         {
             if (auto* c = dynamic_cast<Celine::SchematicCanvas*> (child)) canvas = c;
             if (auto* p = dynamic_cast<Celine::ElementPalette*> (child)) palette = p;
@@ -570,7 +572,7 @@ TEST_CASE ("The floating panels sit on the sheet and clear of one another", "[pl
         REQUIRE (console != nullptr);
 
         // In front of the sheet, or the sheet takes their clicks.
-        auto index = [editor] (juce::Component* c) { return editor->getIndexOfChildComponent (c); };
+        auto index = [&content] (juce::Component* c) { return content.getIndexOfChildComponent (c); };
         CHECK (index (palette) > index (canvas));
         CHECK (index (inspector) > index (canvas));
         CHECK (index (console) > index (canvas));
@@ -635,7 +637,7 @@ TEST_CASE ("The floating panels sit on the sheet and clear of one another", "[pl
                 // The palette and the zoom card under it are centred together, the card as wide
                 // as the palette's body and clear of everything else.
                 Celine::ZoomStrip* zoom = nullptr;
-                for (auto* child : editor->getChildren())
+                for (auto* child : Celine::UiScale::contentOf (*editor).getChildren())
                     if (auto* z = dynamic_cast<Celine::ZoomStrip*> (child))
                         zoom = z;
                 REQUIRE (zoom != nullptr);
@@ -795,7 +797,7 @@ TEST_CASE ("Input and output can read as calibration levels in dBu", "[plugin][u
 
     const auto findKnob = [] (juce::Component& editor, const juce::String& tooltipStart) -> juce::Slider*
     {
-        for (auto* child : editor.getChildren())
+        for (auto* child : Celine::UiScale::contentOf (editor).getChildren())
             if (auto* slider = dynamic_cast<juce::Slider*> (child))
                 if (slider->getTooltip().startsWith (tooltipStart))
                     return slider;
@@ -877,7 +879,7 @@ TEST_CASE ("A tooltip sits at its control's corner, not at the pointer", "[plugi
         Celine::ElementPalette* palette = nullptr;
         juce::Button* rebuild = nullptr;
 
-        for (auto* child : editor->getChildren())
+        for (auto* child : Celine::UiScale::contentOf (*editor).getChildren())
         {
             if (auto* p = dynamic_cast<Celine::ElementPalette*> (child)) palette = p;
             if (auto* b = dynamic_cast<juce::TextButton*> (child); b != nullptr && b->getButtonText() == "Rebuild") rebuild = b;
@@ -3199,7 +3201,7 @@ TEST_CASE ("A bare letter names a part", "[plugin]")
 
         auto* canvas = [editor]() -> SchematicCanvas*
         {
-            for (auto* child : editor->getChildren())
+            for (auto* child : Celine::UiScale::contentOf (*editor).getChildren())
                 if (auto* c = dynamic_cast<SchematicCanvas*> (child))
                     return c;
 

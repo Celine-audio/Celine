@@ -8,6 +8,7 @@
 #include "ui/EditorPanels.h"
 #include "ui/SchematicCanvas.h"
 #include <CelineUI/Theme.h>
+#include "ui/UiScale.h"
 #include <CelineUI/UpdatePrompts.h>
 #include <CelineUI/Vitalo/Windows.h>
 #include "ui/ToolbarWidgets.h"
@@ -73,6 +74,9 @@ public:
     static void setInspectorShortcutsShown (bool shown);
 
 private:
+    /** Paints the scaled chrome (header background, logo, wordmark) inside `root`. */
+    void paintContent (juce::Graphics&);
+
     /** The top toolbar; takes its height off `area`. */
     void layOutToolbar (juce::Rectangle<int>& area);
 
@@ -220,6 +224,12 @@ private:
 
     // Needed for any tooltip to show.
     juce::TooltipWindow tooltips { this, 600 };
+
+    // Scaled inner container so the editor stays at identity transform while the whole
+    // interface scales cleanly from 50% to 200%, keeping the 45 px header identical to
+    // AURA, GALLERY, and PHONICS at every scale.
+    Celine::UiScale::ScaledContent root;
+    Celine::UiScale::Host scaleHost;
 
     // ==========================================================================
     // Resizing gives all the extra space to the sheet.

@@ -29,8 +29,12 @@ PluginEditor::PluginEditor (PluginProcessor& p)
     // must fill every pixel.
     tooltips.setOpaque (false);
 
-    // One palette per process: a colour change reaches every window.
+    root.onPaint = [this] (juce::Graphics& g) { paintContent (g); };
+    addAndMakeVisible (root);
+
+    // One palette and one UI scale per process: a change reaches every window.
     Celine::Theme::palette().addChangeListener (this);
+    Celine::UiScale::settings().addChangeListener (this);
 
     // Pick up a theme another instance may have saved.
     Celine::Theme::palette().refreshFromDisk();
@@ -93,21 +97,16 @@ PluginEditor::PluginEditor (PluginProcessor& p)
     reportedInputFileLoads = processorRef.getInputFilePlayer().getStatus().loadsFinished;
     updateActionButtons();
 
-    setResizable (true, true);
     minimumWidth = narrowestWindow();
     const int minWidth = minimumWidth;
     const int minHeight = minimumHeight;
 
-    // Read before setResizeLimits: that call fires resized(), which overwrites the stored
-    // size with the minimum.
+    // Read before configure(): that call fires resized(), which stores the size.
     const auto storedWidth = processorRef.editorWidth.load();
     const auto storedHeight = processorRef.editorHeight.load();
 
-    setResizeLimits (minWidth, minHeight, 4000, 3000);
-
-    // Clamped, so a stored size from another screen stays usable.
-    setSize (juce::jlimit (minWidth, 4000, storedWidth),
-             juce::jlimit (minHeight, 3000, storedHeight));
+    scaleHost.setLimits ({ minWidth, minHeight, 4000, 3000 });
+    scaleHost.configure (*this, root, storedWidth, storedHeight);
 
     juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<PluginEditor> (this)]
     {
@@ -158,7 +157,7 @@ void PluginEditor::buildToolbar()
             *spec.slot = std::make_unique<Celine::Vitalo::IconButton> (
                 spec.name, Celine::Assets::drawable (spec.file));
             (*spec.slot)->setWantsKeyboardFocus (false);
-            addAndMakeVisible (**spec.slot);
+            root.addAndMakeVisible (**spec.slot);
         }
     }
 
@@ -171,7 +170,7 @@ void PluginEditor::buildToolbar()
              &presetsButton, settingsButton.get(), &rebuildButton })
     {
         button->setWantsKeyboardFocus (false);
-        addAndMakeVisible (button);
+        root.addAndMakeVisible (button);
     }
 
     saveButton->onClick       = [this] { showSaveMenu(); };
@@ -188,7 +187,7 @@ void PluginEditor::buildToolbar()
     presetFolderButton->setWantsKeyboardFocus (false);
     presetFolderButton->setTooltip ("Choose the folder your presets are kept in. Right-click the library to reveal it.");
     presetFolderButton->onClick = [this] { choosePresetFolder(); };
-    addAndMakeVisible (*presetFolderButton);
+    root.addAndMakeVisible (*presetFolderButton);
 
     // The library drops down from the field; hidden until asked for (see
     // showPresetLibrary).
@@ -203,8 +202,8 @@ void PluginEditor::buildToolbar()
     presetLibrary.onPreferredHeightChanged = [this] { if (isPresetLibraryShowing()) placePresetLibrary(); };
     libraryDismisser.onClick = [this] { closePresetLibrary(); };
 
-    addChildComponent (libraryDismisser);
-    addChildComponent (presetLibrary);
+    root.addChildComponent (libraryDismisser);
+    root.addChildComponent (presetLibrary);
     settingsButton->onClick   = [this] { showSettingsMenu(); };
 
     rebuildButton.setTooltip ("Sends the current schematic to the audio engine");
@@ -223,11 +222,11 @@ void PluginEditor::buildToolbar()
 void PluginEditor::buildPanels()
 {
     // The sheet first, so the floating panels are in front. The console starts hidden.
-    addAndMakeVisible (canvas);
-    addAndMakeVisible (undoBar);
-    addChildComponent (traceWindow);
-    addChildComponent (traceButton);
-    addChildComponent (console);
+    root.addAndMakeVisible (canvas);
+    root.addAndMakeVisible (undoBar);
+    root.addChildComponent (traceWindow);
+    root.addChildComponent (traceButton);
+    root.addChildComponent (console);
 
     traceWindow.reader = [this] (int elementId, Celine::ScopeReading& out) { return readScopeTrace (elementId, out); };
     traceWindow.onWindowChanged = [this] (Celine::TraceWindow::Kind kind, double seconds)
@@ -272,10 +271,10 @@ void PluginEditor::buildPanels()
         tracesOpen.setTarget (1.0f, isShowing());
         layOutFloatingPanels();
     };
-    addAndMakeVisible (inspector);
-    addAndMakeVisible (palette);
-    addAndMakeVisible (zoomStrip);
-    addChildComponent (actionBar);
+    root.addAndMakeVisible (inspector);
+    root.addAndMakeVisible (palette);
+    root.addAndMakeVisible (zoomStrip);
+    root.addChildComponent (actionBar);
 
     // The floating actions: each acts on the selection, as the toolbar's did. Delete takes
     // the selection with it, which puts the bar away (onSelectionChanged).
@@ -398,8 +397,8 @@ void PluginEditor::buildPanels()
 void PluginEditor::buildBottomBand()
 {
     // First, so the knobs and captions are in front of their bars.
-    addAndMakeVisible (inputBar);
-    addAndMakeVisible (outputBar);
+    root.addAndMakeVisible (inputBar);
+    root.addAndMakeVisible (outputBar);
 
     // Tooltips are set with the readouts (see applyLevelReadouts).
     for (auto* slider : { &inputSlider, &outputSlider })
@@ -410,21 +409,21 @@ void PluginEditor::buildBottomBand()
         slider->getProperties().set (digitalGainProperty, true);
         slider->setScrollWheelEnabled (false);
 
-        addAndMakeVisible (slider);
+        root.addAndMakeVisible (slider);
     }
 
     bypassButton = std::make_unique<Celine::PowerButton> (
         "Bypass", Celine::Assets::drawable ("power-off-solid-full.svg"));
     bypassButton->setWantsKeyboardFocus (false);
-    addAndMakeVisible (*bypassButton);
+    root.addAndMakeVisible (*bypassButton);
 
     channelModeBox.setTooltip ("Channel selector. Stereo is twice as computationally heavy.");
     channelModeBox.addItemList ({ "Stereo", "Mono L", "Mono R", "Mono L+R" }, 1);
     channelModeBox.setWantsKeyboardFocus (false);
 
-    addAndMakeVisible (channelModeBox);
+    root.addAndMakeVisible (channelModeBox);
 
-    addAndMakeVisible (controlStrip);
+    root.addAndMakeVisible (controlStrip);
 
     // A different number of controls changes the bar's width.
     controlStrip.onContentChanged = [this] { resized(); };
@@ -437,7 +436,7 @@ void PluginEditor::buildBottomBand()
     {
         label->setFont (Celine::Fonts::light (Celine::Theme::bandCaptionFontHeight));
         label->setJustificationType (juce::Justification::centred);
-        addAndMakeVisible (label);
+        root.addAndMakeVisible (label);
     }
 
     inputAttachment  = std::make_unique<SliderAttachment> (processorRef.apvts, "input",  inputSlider);
@@ -460,6 +459,7 @@ PluginEditor::~PluginEditor()
     // Dismiss any open popup menu before our lookAndFeel and callbacks go away.
     juce::PopupMenu::dismissAllActiveMenus();
 
+    Celine::UiScale::settings().removeChangeListener (this);
     Celine::Theme::palette().removeChangeListener (this);
 
     // The preset question still up goes with the window: it is a desktop window of its own,
@@ -1131,7 +1131,7 @@ void PluginEditor::showPresetLibrary()
     // Re-read every time: files may have changed on disk.
     refreshPresetLibrary();
 
-    libraryDismisser.setBounds (getLocalBounds());
+    libraryDismisser.setBounds (root.getLocalBounds());
     libraryDismisser.setVisible (true);
     libraryDismisser.toFront (false);
 
@@ -1168,10 +1168,10 @@ void PluginEditor::placePresetLibrary()
 
     presetLibrary.setFieldArea (field.withZeroOrigin());
 
-    const int height = juce::jmin (presetLibrary.getPreferredHeight(), getHeight() - field.getY() - edge);
+    const int height = juce::jmin (presetLibrary.getPreferredHeight(), root.getHeight() - field.getY() - edge);
 
     presetLibrary.setBounds (field.withHeight (height));
-    libraryDismisser.setBounds (getLocalBounds());
+    libraryDismisser.setBounds (root.getLocalBounds());
 }
 
 void PluginEditor::refreshPresetLibrary()
@@ -1631,6 +1631,8 @@ void PluginEditor::showSettingsMenu()
     // Whether to check for updates at launch (CelineUI/UpdatePrompts.h).
     menu.addItem (updates.menuItem());
 
+    Celine::UiScale::settings().addToMenu (menu);
+
     juce::PopupMenu::Item theme ("Theme" + ellipsis);
     theme.setAction ([safe]
     {
@@ -1809,8 +1811,14 @@ void PluginEditor::placeTraces()
     traceButton.setVisible (open < 1.0f);
 }
 
-void PluginEditor::changeListenerCallback (juce::ChangeBroadcaster*)
+void PluginEditor::changeListenerCallback (juce::ChangeBroadcaster* source)
 {
+    if (source == &Celine::UiScale::settings())
+    {
+        scaleHost.applyScale (*this, root);
+        return;
+    }
+
     // First: applyColours reads colours back out of it. Re-reads every colour JUCE was
     // told (see PluginLookAndFeel::applyPalette).
     lookAndFeel.applyPalette();
@@ -1820,6 +1828,7 @@ void PluginEditor::changeListenerCallback (juce::ChangeBroadcaster*)
     // Let every child that cached a colour take it again (lookAndFeelChanged()).
     sendLookAndFeelChange();
 
+    root.repaint();
     repaint();
 }
 
@@ -1831,6 +1840,11 @@ void PluginEditor::showAboutDialog()
 
 // ==============================================================================
 void PluginEditor::paint (juce::Graphics& g)
+{
+    g.fillAll (Celine::Theme::headerBackground());
+}
+
+void PluginEditor::paintContent (juce::Graphics& g)
 {
     // The frame: one colour from the toolbar down the rulers to the inspector.
     g.fillAll (Celine::Theme::headerBackground());
@@ -1923,7 +1937,7 @@ void PluginEditor::layOutToolbar (juce::Rectangle<int>& area)
 
         const int lowest = toolbar.getX() + sideMargin;
         const int highest = juce::jmax (lowest, toolbar.getRight() - sideMargin - groupWidth);
-        const int left = juce::jlimit (lowest, highest, getWidth() / 2 - groupWidth / 2);
+        const int left = juce::jlimit (lowest, highest, root.getWidth() / 2 - groupWidth / 2);
         toolbar.removeFromLeft (left - toolbar.getX());
 
         place (*saveButton);
@@ -2192,16 +2206,21 @@ int PluginEditor::narrowestWindow() const
 
 void PluginEditor::resized()
 {
-    // Store the size for the next window, here since a host may save while the editor is
-    // open. Only sizes at or above the minimum: hosts may shrink an editor while closing
-    // it.
-    if (getWidth() >= minimumWidth && getHeight() >= minimumHeight)
+    const auto logical = scaleHost.updateRootBounds (*this, root);
+
+    if (logical.x <= 0 || logical.y <= 0)
+        return;
+
+    // Store the logical size for the next window, here since a host may save while the
+    // editor is open. Only sizes at or above the minimum: hosts may shrink an editor
+    // while closing it.
+    if (! scaleHost.isApplyingScale() && logical.x >= minimumWidth && logical.y >= minimumHeight)
     {
-        processorRef.editorWidth = getWidth();
-        processorRef.editorHeight = getHeight();
+        processorRef.editorWidth = logical.x;
+        processorRef.editorHeight = logical.y;
     }
 
-    auto area = getLocalBounds();
+    auto area = root.getLocalBounds();
     layOutToolbar (area);
     layOutPanels (area);
 
