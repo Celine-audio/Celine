@@ -304,13 +304,13 @@ TEST_CASE ("Editor size rides with the session, not with a preset", "[plugin]")
 }
 
 
-TEST_CASE ("The window is never smaller than 1024 x 796", "[plugin]")
+TEST_CASE ("The window is never smaller than 1024 x 761", "[plugin]")
 {
     runWithinPluginEditor ([] (PluginProcessor& plugin) {
         auto* limits = plugin.getActiveEditor()->getConstrainer();
         REQUIRE (limits != nullptr);
         CHECK (limits->getMinimumWidth() == 1024);
-        CHECK (limits->getMinimumHeight() == 796);
+        CHECK (limits->getMinimumHeight() == 761);
     });
 
     // A size below the current minimum opens at the minimum.
@@ -320,7 +320,7 @@ TEST_CASE ("The window is never smaller than 1024 x 796", "[plugin]")
 
     std::unique_ptr<juce::AudioProcessorEditor> editor (plugin.createEditor());
     CHECK (editor->getWidth() == 1024);
-    CHECK (editor->getHeight() == 796);
+    CHECK (editor->getHeight() == 761);
 }
 
 TEST_CASE ("The smallest window shows the whole palette", "[plugin][ui]")
@@ -4304,6 +4304,11 @@ TEST_CASE ("The wheel scrolls the control strip rather than turning a knob", "[e
                     if (slider->isScrollWheelEnabled())
                         ++live;
                 }
+
+                // INPUT and OUTPUT are LEAN's level fields now, not sliders; they take no
+                // wheel handler of their own, so the wheel passes up to the strip.
+                if (dynamic_cast<Celine::LeanLevelField*> (child) != nullptr)
+                    ++sliders;
 
                 walk (*child);
             }
