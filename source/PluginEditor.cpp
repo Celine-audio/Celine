@@ -1907,27 +1907,33 @@ void PluginEditor::layOutToolbar (juce::Rectangle<int>& area)
     rebuildButton.setVisible (designing);
     importButton->setVisible (designing);
 
-    // Left end: [CÉLINE | DESIGNER 2]  [DESIGN  PLAY  TEST]  |  [Save] [Load] [Preset...] [Import]
-    int x = mastheadWidth() + groupGap;
+    // Left end: [CÉLINE | DESIGNER 2]  [DESIGN  PLAY  TEST]
+    int leftLimit = mastheadWidth() + groupGap;
     const int tabsW = workflowTabs.getPreferredWidth();
-    workflowTabs.setBounds (x, toolbar.getY(), tabsW, toolbar.getHeight());
-    x += tabsW + 10;
+    workflowTabs.setBounds (leftLimit, toolbar.getY(), tabsW, toolbar.getHeight());
+    leftLimit += tabsW + groupGap;
 
-    toolbarDividers.push_back (x);
-    x += 1 + 10;
+    // Centre group: [Save] [Load] [Preset...] ([Import] on DESIGN), centred on the window
+    // when there is room and clamped cleanly between the left tabs and right actions.
+    const int buttonsCount = designing ? 3 : 2;
+    const int buttonsW = buttonsCount * (barH + gap);
+    const int avail = juce::jmax (0, rightLimit - groupGap - leftLimit - buttonsW);
+    const int fieldW = juce::jmin (340, avail);
+    const bool showField = fieldW >= 56;
+    const int groupW = buttonsW + (showField ? fieldW : 0) - (designing ? gap : (showField ? 0 : gap));
+
+    const int lowest = leftLimit;
+    const int highest = juce::jmax (lowest, rightLimit - groupGap - groupW);
+    int x = juce::jlimit (lowest, highest, getWidth() / 2 - groupW / 2);
 
     saveButton->setBounds (x, barY, barH, barH);
     x += barH + gap;
     loadButton->setBounds (x, barY, barH, barH);
     x += barH + gap;
 
-    const int rightReserve = groupGap + (designing ? (barH + gap) : 0);
-    const int available = juce::jmax (0, rightLimit - rightReserve - x);
-    const int fieldW = juce::jmin (360, available);
-
-    presetsButton.setVisible (fieldW >= 56);
-    presetsButton.setBounds (x, barY, fieldW, barH);
-    x += (presetsButton.isVisible() ? fieldW + gap : 0);
+    presetsButton.setVisible (showField);
+    presetsButton.setBounds (x, barY, showField ? fieldW : 0, barH);
+    x += (showField ? fieldW + gap : 0);
 
     if (designing)
         importButton->setBounds (x, barY, barH, barH);
@@ -2073,10 +2079,12 @@ void PluginEditor::layOutBand()
     const int centred = area.getCentreX() - width / 2;
     const int x = juce::jlimit (between.getX(), juce::jmax (between.getX(), between.getRight() - width), centred);
 
+    // Anchor the strip's top at row.getY() so the controls never jump upwards when the
+    // horizontal scrollbar appears; the extra scrollBarAllowance extends cleanly below.
     const bool designing = workflow == Celine::Workflow::design;
     const int stripH = controlStrip.getPreferredHeight (between.getWidth());
     controlStrip.setVisible (designing && ! controlStrip.isEmpty() && width > 0);
-    controlStrip.setBounds (x, row.getBottom() - stripH, juce::jmax (0, width), stripH);
+    controlStrip.setBounds (x, row.getY(), juce::jmax (0, width), stripH);
 }
 
 void PluginEditor::layOutFloatingPanels()

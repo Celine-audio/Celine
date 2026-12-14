@@ -118,9 +118,9 @@ namespace Celine
         }
 
         /** Extra height reserved underneath the controls when the strip scrolls horizontally,
-            so the slim scrollbar never shrinks the knobs or switches. */
-        static constexpr int scrollBarThickness = 8;
-        static constexpr int scrollBarAllowance = 12;
+            so the slim scrollbar sits cleanly below without shrinking or shifting the controls. */
+        static constexpr int scrollBarThickness = 7;
+        static constexpr int scrollBarAllowance = 10;
 
         /** Height needed for `availableWidth`: grows by `scrollBarAllowance` only when
             horizontal scrolling is actually required. */

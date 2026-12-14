@@ -371,21 +371,27 @@ namespace Celine
     void TraceWindow::resized()
     {
         auto header = card().reduced (pad, 0).removeFromTop (headerHeight + pad).withTrimmedTop (pad - 2);
-        hideArea = header.removeFromRight (24).withSizeKeepingCentre (24, 24);
-        header.removeFromRight (6);
-        // - 40 ms +: the span between its two steps.
+        const bool compact = header.getWidth() < 365;
+        const int btn = compact ? 22 : 24;
+        const int spanW = compact ? 48 : 54;
+        const int groupGap = compact ? 6 : 10;
+
+        hideArea = header.removeFromRight (btn).withSizeKeepingCentre (btn, 22);
         header.removeFromRight (4);
-        longer.setBounds (header.removeFromRight (24).withSizeKeepingCentre (24, 24));
-        spanArea = header.removeFromRight (56);
-        shorter.setBounds (header.removeFromRight (24).withSizeKeepingCentre (24, 24));
+        // - 40 ms +: the span between its two steps.
+        longer.setBounds (header.removeFromRight (btn).withSizeKeepingCentre (btn, 22));
+        spanArea = header.removeFromRight (spanW);
+        shorter.setBounds (header.removeFromRight (btn).withSizeKeepingCentre (btn, 22));
 
         // AC, Trigger and pause, a group's gap before the span.
-        header.removeFromRight (14);
-        pauseButton.setBounds (header.removeFromRight (24).withSizeKeepingCentre (24, 22));
-        header.removeFromRight (6);
-        triggerButton.setBounds (header.removeFromRight (triggerButton.getPreferredWidth()).withSizeKeepingCentre (triggerButton.getPreferredWidth(), 22));
+        header.removeFromRight (groupGap);
+        pauseButton.setBounds (header.removeFromRight (btn).withSizeKeepingCentre (btn, 22));
         header.removeFromRight (4);
-        acButton.setBounds (header.removeFromRight (acButton.getPreferredWidth()).withSizeKeepingCentre (acButton.getPreferredWidth(), 22));
+        const int trigW = triggerButton.getPreferredWidth();
+        triggerButton.setBounds (header.removeFromRight (trigW).withSizeKeepingCentre (trigW, 22));
+        header.removeFromRight (4);
+        const int acW = acButton.getPreferredWidth();
+        acButton.setBounds (header.removeFromRight (acW).withSizeKeepingCentre (acW, 22));
     }
 
     void TraceWindow::mouseMove (const juce::MouseEvent& e)
@@ -544,9 +550,20 @@ namespace Celine
         auto header = area.removeFromTop (headerHeight);
         const auto band = header;
 
-        // The section's title, and the accent rule that runs under it across the card, as the
-        // inspector's sections have.
-        Ui::textOnCaps (g, kind == Kind::probes ? "PROBES" : "SCOPES", header.removeFromLeft (110).toFloat(), captionFont(), Theme::phInk());
+        // The section's title, kept strictly clear of the right-hand controls so it is
+        // never overlapped or clipped on narrow windows.
+        const int titleRight = juce::jmax (header.getX(), acButton.getX() - 6);
+        const auto titleArea = header.withRight (juce::jmin (header.getRight(), titleRight)).toFloat();
+        if (titleArea.getWidth() > 16.0f)
+        {
+            const juce::String title = kind == Kind::probes ? "PROBES" : "SCOPES";
+            auto font = captionFont();
+            if (juce::GlyphArrangement::getStringWidth (font, title) > titleArea.getWidth())
+                font = Ui::spaced (Ui::medium (7.2f), 0.6f);
+            g.setColour (Theme::phInk());
+            g.setFont (font);
+            g.drawText (title, titleArea.toNearestInt(), juce::Justification::centredLeft, true);
+        }
         g.setColour (Theme::accent());
         g.fillRect (static_cast<float> (band.getX()), static_cast<float> (band.getBottom()) - 1.0f, static_cast<float> (band.getWidth()), 1.0f);
 
