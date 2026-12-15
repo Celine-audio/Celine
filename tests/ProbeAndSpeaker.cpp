@@ -49,7 +49,8 @@ TEST_CASE ("A probe is read against ground and shares the probes' screen", "[pro
 
         Celine::TraceWindow* display = nullptr;
         Celine::TraceWindowButton* button = nullptr;
-        for (auto* child : editor->getChildren())
+        auto& content = Celine::UiScale::contentOf (*editor);
+        for (auto* child : content.getChildren())
         {
             if (auto* d = dynamic_cast<Celine::TraceWindow*> (child))
                 display = d;
@@ -68,11 +69,11 @@ TEST_CASE ("A probe is read against ground and shares the probes' screen", "[pro
         CHECK_FALSE (button->isVisible());
         CHECK (display->has (Celine::TraceWindow::Kind::probes));
         CHECK_FALSE (display->has (Celine::TraceWindow::Kind::scopes));
-        CHECK (editor->getLocalBounds().contains (display->getBounds()));
+        CHECK (content.getLocalBounds().contains (display->getBounds()));
 
         // The card is centred on the sheet; its tabs hang off its left edge.
         Celine::SchematicCanvas* canvas = nullptr;
-        for (auto* child : editor->getChildren())
+        for (auto* child : content.getChildren())
             if (auto* c = dynamic_cast<Celine::SchematicCanvas*> (child))
                 canvas = c;
         REQUIRE (canvas != nullptr);
@@ -95,7 +96,7 @@ TEST_CASE ("A probe is read against ground and shares the probes' screen", "[pro
         display->onHideRequested();
         CHECK_FALSE (display->isVisible());
         CHECK (button->isVisible());
-        CHECK (button->getBounds().getBottom() < editor->getHeight());
+        CHECK (button->getBounds().getBottom() < content.getHeight());
         button->onClick();
         CHECK (display->isVisible());
         CHECK_FALSE (button->isVisible());

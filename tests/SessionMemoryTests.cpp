@@ -40,12 +40,14 @@ TEST_CASE ("the editor's size survives the editor", "[session]")
     PluginProcessor plugin;
 
     auto* first = plugin.createEditorAndMakeActive();
-    first->setSize (1400, 820);
+    // Inside what a 1280 x 1024 screen allows: the editor keeps a window to 94% of the
+    // display's width, so a larger size would come back smaller on the CI display.
+    first->setSize (1100, 820);
     plugin.editorBeingDeleted (first);
     delete first;
 
     auto* second = plugin.createEditorAndMakeActive();
-    CHECK (second->getWidth() == 1400);
+    CHECK (second->getWidth() == 1100);
     CHECK (second->getHeight() == 820);
     plugin.editorBeingDeleted (second);
     delete second;

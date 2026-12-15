@@ -359,7 +359,9 @@ TEST_CASE ("The preset field drops the library down, and a preset picked in it l
         Celine::PresetButton* field = nullptr;
         Celine::PresetLibraryPanel* library = nullptr;
 
-        for (auto* child : editor->getChildren())
+        auto& content = Celine::UiScale::contentOf (*editor);
+
+        for (auto* child : content.getChildren())
         {
             if (auto* f = dynamic_cast<Celine::PresetButton*> (child)) field = f;
             if (auto* l = dynamic_cast<Celine::PresetLibraryPanel*> (child)) library = l;
@@ -381,13 +383,13 @@ TEST_CASE ("The preset field drops the library down, and a preset picked in it l
         CHECK (library->getX() == field->getX());
         CHECK (library->getWidth() == field->getWidth());
         CHECK (library->getListArea().getY() + library->getY() > field->getBottom());
-        CHECK (editor->getLocalBounds().contains (library->getBounds()));
+        CHECK (content.getLocalBounds().contains (library->getBounds()));
         CHECK (field->getBounds() == fieldBefore);
 
         // The folder icon stays in the field's right end, above the library when open.
         juce::Component* folderIcon = nullptr;
 
-        for (auto* child : editor->getChildren())
+        for (auto* child : content.getChildren())
             if (child->getName() == "Choose the preset folder")
                 folderIcon = child;
 
@@ -395,7 +397,7 @@ TEST_CASE ("The preset field drops the library down, and a preset picked in it l
         CHECK (folderIcon->isVisible());
         CHECK (field->getBounds().contains (folderIcon->getBounds()));
         CHECK (folderIcon->getRight() > field->getBounds().getCentreX());
-        CHECK (editor->getIndexOfChildComponent (folderIcon) > editor->getIndexOfChildComponent (library));
+        CHECK (content.getIndexOfChildComponent (folderIcon) > content.getIndexOfChildComponent (library));
 
         // Clicking again closes it.
         field->onClick();

@@ -4865,14 +4865,16 @@ TEST_CASE ("The editor opens at the size it was left at", "[ui]")
     // overwrites it with the minimum.
     juce::ScopedJuceInitialiser_GUI gui;
 
+    // Above the 1024 minimum and inside what a 1280 x 1024 screen allows (the editor keeps
+    // a window to 94% of the display's width and 92% of its height), the CI display.
     PluginProcessor plugin;
-    plugin.editorWidth = 1280;
+    plugin.editorWidth = 1100;
     plugin.editorHeight = 820;
 
     std::unique_ptr<juce::AudioProcessorEditor> editor (plugin.createEditor());
     REQUIRE (editor != nullptr);
 
-    CHECK (editor->getWidth() == 1280);
+    CHECK (editor->getWidth() == 1100);
     CHECK (editor->getHeight() == 820);
 }
 

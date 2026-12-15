@@ -4,6 +4,7 @@
 #include <Schematic/ExampleSchematics.h>
 #include <dsp/BypassFade.h>
 #include <ui/ToolbarWidgets.h>
+#include <ui/UiScale.h>
 #include <catch2/catch_test_macros.hpp>
 #include <juce_audio_formats/juce_audio_formats.h>
 
@@ -176,7 +177,7 @@ TEST_CASE ("The power button follows a bypass pressed in the host", "[bypass][gu
 
         Celine::PowerButton* power = nullptr;
 
-        for (auto* child : editor->getChildren())
+        for (auto* child : Celine::UiScale::contentOf (*editor).getChildren())
             if (auto* button = dynamic_cast<Celine::PowerButton*> (child))
                 power = button;
 

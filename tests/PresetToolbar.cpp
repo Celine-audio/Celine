@@ -125,7 +125,7 @@ TEST_CASE ("The preset library opens on the whole list, not the last search", "[
     Celine::PresetButton* field = nullptr;
     Celine::PresetLibraryPanel* library = nullptr;
 
-    for (auto* child : editor->getChildren())
+    for (auto* child : Celine::UiScale::contentOf (*editor).getChildren())
     {
         if (auto* f = dynamic_cast<Celine::PresetButton*> (child))
             field = f;
