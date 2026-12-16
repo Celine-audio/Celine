@@ -34,6 +34,7 @@ namespace Celine
             Scope,
             MosfetN, MosfetP, PowerAmp,
             Probe,
+            LfoSine, LfoTriangle, LfoSquare, CurrentSource,
             count,
         };
 
@@ -50,6 +51,7 @@ namespace Celine
             "scope",
             "mosfet-n", "mosfet-p", "power-amp",
             "probe",
+            "lfo-sine", "lfo-triangle", "lfo-square", "current-source",
         };
 
         static_assert(std::size(assetNames) == (size_t) assetCount,
@@ -446,6 +448,23 @@ namespace Celine
             return variantFromTable(ElementType::Diode, modelIndex, (int) Asset::Diode, table);
         }
 
+        int lfoAsset(int modelIndex)
+        {
+            // From the model's id, as the builder picks the waveform: the symbol shows the
+            // wave the engine runs.
+            const auto& table = modelTable(ElementType::LfoSource, [](int model)
+            {
+                const auto id = getModelId(ElementType::LfoSource, model);
+
+                if (id == "celine:lfo-triangle") return (int) Asset::LfoTriangle;
+                if (id == "celine:lfo-square")   return (int) Asset::LfoSquare;
+
+                return (int) Asset::LfoSine;
+            });
+
+            return variantFromTable(ElementType::LfoSource, modelIndex, (int) Asset::LfoSine, table);
+        }
+
         int polarityAsset(ElementType type, int modelIndex, Asset forward, Asset reverse)
         {
             const auto& table = modelTable(type, [type, forward, reverse](int model)
@@ -474,6 +493,8 @@ namespace Celine
                 case ElementType::OpAmp:         return (int) Asset::OpAmp;
                 case ElementType::PowerAmp:      return (int) Asset::PowerAmp;
                 case ElementType::Probe:         return (int) Asset::Probe;
+                case ElementType::CurrentSource: return (int) Asset::CurrentSource;
+                case ElementType::LfoSource:     return lfoAsset(element.modelIndex);
                 case ElementType::VacuumDiode:   return (int) Asset::VacuumDiode;
                 case ElementType::Pentode:       return (int) Asset::Pentode;
 

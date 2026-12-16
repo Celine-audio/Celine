@@ -106,6 +106,10 @@ namespace Interchange
             case ElementType::Switch:
             case ElementType::Spdt: return wirePads(e.getPinCount());
 
+            // Bench instruments: pads to wire an LFO or a current source to.
+            case ElementType::LfoSource:
+            case ElementType::CurrentSource: return wirePads(2);
+
             // A 6.35 mm jack soldered to the board: Neutrik's mono, switched, the only
             // 6.35 mm PCB jack KiCad has. Its tip and sleeve pads (T, S) are the AudioJack2
             // symbol's pins; the switch contacts are left free.

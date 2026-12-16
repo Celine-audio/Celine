@@ -220,7 +220,7 @@ namespace Celine
                                 "Middle-click a part to place another like it."};
 
         /** Every caption label. */
-        std::array<juce::Label*, 13> captionLabels();
+        std::array<juce::Label*, 14> captionLabels();
 
         void rebuildForElement();
 
@@ -295,6 +295,12 @@ namespace Celine
         juce::Label traceKindCaption;
         juce::ComboBox traceKindBox;
         void chooseTraceKind(int itemId);
+
+        /** One Voltage source in the palette: chooses between a voltage source, an LFO and a
+            current source, turning the part into the other type where it stands. */
+        juce::Label sourceKindCaption;
+        juce::ComboBox sourceKindBox;
+        void chooseSourceKind(int itemId);
 
         /** Shown under the model box only when the sheet names a model this build lacks. */
         juce::Label modelDescription;

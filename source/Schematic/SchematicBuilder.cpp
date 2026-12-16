@@ -6,6 +6,21 @@ namespace SchematicModel
 {
     namespace
     {
+        /** An LFO's waveform, by model id rather than position, so the table's order is free
+            and an unknown model is the sine it falls back to everywhere else. */
+        Circuit::Waveform waveformFor(int modelIndex)
+        {
+            const auto id = getModelId(ElementType::LfoSource, modelIndex);
+
+            if (id == "celine:lfo-triangle")
+                return Circuit::Waveform::Triangle;
+
+            if (id == "celine:lfo-square")
+                return Circuit::Waveform::Square;
+
+            return Circuit::Waveform::Sine;
+        }
+
         Circuit::DiodeModel diodeModelFor(int index)
         {
             switch (index)
@@ -654,6 +669,16 @@ namespace SchematicModel
 
                 case ElementType::VoltageSource:
                     circuit.addVoltageSource(net(0), net(1), element.value);
+                    break;
+
+                case ElementType::LfoSource:
+                    circuit.addLfoSource(net(0), net(1), element.value, element.valueB,
+                                         waveformFor(element.modelIndex));
+                    break;
+
+                case ElementType::CurrentSource:
+                    // Out of pin 0, where the arrow points: through the source from pin 1.
+                    circuit.addCurrentSource(net(1), net(0), element.value);
                     break;
 
                 case ElementType::Diode:
