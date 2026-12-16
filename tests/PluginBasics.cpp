@@ -4881,8 +4881,9 @@ TEST_CASE ("The editor opens at the size it was left at", "[ui]")
     std::unique_ptr<juce::AudioProcessorEditor> editor (plugin.createEditor());
     REQUIRE (editor != nullptr);
 
-    CHECK (editor->getWidth() == 1100);
-    CHECK (editor->getHeight() == 820);
+    auto& content = Celine::UiScale::contentOf (*editor);
+    CHECK (content.getWidth() == 1100);
+    CHECK (content.getHeight() == 820);
 }
 
 TEST_CASE ("Host setStateInformation preserves preset metadata while an editor is open", "[plugin][ui]")
@@ -4963,9 +4964,10 @@ TEST_CASE ("Resizing on PLAY or TEST never resurfaces DESIGN controls", "[plugin
         Celine::ControlStrip* strip = nullptr;
         Celine::TraceWindow* traces = nullptr;
 
-        for (int i = 0; i < editor->getNumChildComponents(); ++i)
+        auto& content = Celine::UiScale::contentOf (*editor);
+        for (int i = 0; i < content.getNumChildComponents(); ++i)
         {
-            auto* child = editor->getChildComponent (i);
+            auto* child = content.getChildComponent (i);
             if (auto* t = dynamic_cast<Celine::WorkflowTabs*> (child)) tabs = t;
             if (auto* s = dynamic_cast<Celine::ControlStrip*> (child)) strip = s;
             if (auto* w = dynamic_cast<Celine::TraceWindow*> (child)) traces = w;
