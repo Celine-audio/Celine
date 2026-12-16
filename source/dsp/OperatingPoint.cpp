@@ -296,6 +296,8 @@ namespace Bench
                 case ElementType::Potentiometer:
                 case ElementType::Switch:
                 case ElementType::VoltageSource:
+                case ElementType::LfoSource:
+                case ElementType::CurrentSource:
                 case ElementType::Transformer:
                 case ElementType::CenterTapTransformer:
                 case ElementType::Text:
