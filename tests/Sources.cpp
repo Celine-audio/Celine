@@ -490,6 +490,43 @@ TEST_CASE("One Voltage source in the palette; the inspector makes it an LFO or a
         CHECK(kind->isVisible());
         CHECK(kind->getSelectedId() == 1);
 
+        // The palette entry is named "Source", not "Voltage source".
+        bool foundSourceEntry = false, foundVoltageSourceEntry = false;
+        std::function<void(juce::Component&)> findPaletteEntry = [&](juce::Component& c)
+        {
+            if (auto* b = dynamic_cast<juce::Button*>(&c))
+            {
+                if (b->getName() == "Source") foundSourceEntry = true;
+                if (b->getName() == "Voltage source") foundVoltageSourceEntry = true;
+            }
+            for (auto* child : c.getChildren())
+                findPaletteEntry(*child);
+        };
+        findPaletteEntry(*editor);
+        CHECK(foundSourceEntry);
+        CHECK_FALSE(foundVoltageSourceEntry);
+
+        // The Type selector sits at the top, directly below Label and above Value.
+        juce::TextEditor* labelField = nullptr;
+        juce::TextEditor* valueField = nullptr;
+        std::function<void(juce::Component&)> findEditors = [&](juce::Component& c)
+        {
+            if (auto* ed = dynamic_cast<juce::TextEditor*>(&c); ed != nullptr && ed->isVisible())
+            {
+                if (labelField == nullptr || ed->getY() < labelField->getY())
+                    labelField = ed;
+                if (valueField == nullptr || ed->getY() > valueField->getY())
+                    valueField = ed;
+            }
+            for (auto* child : c.getChildren())
+                findEditors(*child);
+        };
+        findEditors(*inspector);
+        REQUIRE(labelField != nullptr);
+        REQUIRE(valueField != nullptr);
+        CHECK(kind->getY() > labelField->getBottom());
+        CHECK(kind->getBottom() < valueField->getY());
+
         for (int orientation = 0; orientation < 4; ++orientation)
         {
             INFO("orientation " << orientation);

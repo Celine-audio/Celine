@@ -135,15 +135,20 @@ namespace Celine
             setWantsKeyboardFocus(false);
         }
 
-        explicit Entry(ElementType t) : juce::Button(getElementInfo(t).name), type(t)
+        static juce::String paletteNameFor(ElementType t)
         {
-            setTooltip(getElementInfo(t).name);
+            return t == ElementType::VoltageSource ? "Source" : getElementInfo(t).name;
+        }
+
+        explicit Entry(ElementType t) : juce::Button(paletteNameFor(t)), type(t)
+        {
+            setTooltip(paletteNameFor(t));
 
             // The canvas keeps keyboard focus, so R and F still reach it.
             setWantsKeyboardFocus(false);
         }
 
-        juce::String getLabel() const { return isWire ? "Wire" : getElementInfo(type).name; }
+        juce::String getLabel() const { return isWire ? "Wire" : paletteNameFor(type); }
 
         /** The name's width at a given size. */
         float getNameWidth(float size) const
@@ -1798,8 +1803,10 @@ namespace Celine
                 c.setBounds(next(height));
         };
 
-        // Label, then model, then value.
+        // Label, then type (for grouped parts), then model, then value.
         field(labelCaption, labelEditor);
+        field(sourceKindCaption, sourceKindBox);
+        field(traceKindCaption, traceKindBox);
         field(modelCaption, modelBox);
 
         if (modelDescription.isVisible())
@@ -1822,8 +1829,6 @@ namespace Celine
         field(valueCaptionB, valueEditorB);
         field(taperCaption, taperBox);
         field(actionCaption, actionBox);
-        field(traceKindCaption, traceKindBox);
-        field(sourceKindCaption, sourceKindBox);
         field(knobCaption, knobEditor);
         row(polarisedButton, 24);
         row(centreTapButton, 24);
