@@ -49,8 +49,8 @@ PluginEditor::PluginEditor (PluginProcessor& p)
     buildBottomBand();
 
     // PLAY and TEST, each over the page while it is in front (see showWorkflow).
-    addChildComponent (playPage);
-    addChildComponent (testPage);
+    root.addChildComponent (playPage);
+    root.addChildComponent (testPage);
 
     playPage.onControlMoved = [this] (const std::vector<int>& ids, float position)
     { writeControlPositionToSchematic (ids, position); };
@@ -63,7 +63,7 @@ PluginEditor::PluginEditor (PluginProcessor& p)
     };
 
     workflowTabs.onChange = [this] (Celine::Workflow w) { showWorkflow (w); };
-    addAndMakeVisible (workflowTabs);
+    root.addAndMakeVisible (workflowTabs);
 
     // Turning update checks on or off, from the menu or a question, is reported on the status line.
     updates.onChecksChanged = [safe = juce::Component::SafePointer<PluginEditor> (this)] (bool enabled)
@@ -1895,7 +1895,7 @@ void PluginEditor::layOutToolbar (juce::Rectangle<int>& area)
     const bool designing = workflow == Celine::Workflow::design;
 
     // Right end: [REBUILD]   [BYPASS] [SETTINGS]
-    settingsButton->setBounds (getWidth() - 12 - barH, barY, barH, barH);
+    settingsButton->setBounds (toolbar.getRight() - 12 - barH, barY, barH, barH);
     bypassButton->setBounds (settingsButton->getX() - gap - barH, barY, barH, barH);
 
     int rightLimit = bypassButton->getX();
@@ -1924,7 +1924,7 @@ void PluginEditor::layOutToolbar (juce::Rectangle<int>& area)
 
     const int lowest = leftLimit;
     const int highest = juce::jmax (lowest, rightLimit - groupGap - groupW);
-    int x = juce::jlimit (lowest, highest, getWidth() / 2 - groupW / 2);
+    int x = juce::jlimit (lowest, highest, toolbar.getCentreX() - groupW / 2);
 
     saveButton->setBounds (x, barY, barH, barH);
     x += barH + gap;
@@ -1965,7 +1965,7 @@ void PluginEditor::paintMasthead (juce::Graphics& g)
 {
     // Ui::drawMasthead, line for line, with the name above rather than JucePlugin_Name:
     // a rule under the band, the mark, a hairline, the name in heavy spaced capitals.
-    const auto width = (float) getWidth();
+    const auto width = (float) root.getWidth();
     const auto height = (float) Celine::Theme::toolbarHeight;
 
     g.setColour (Celine::Theme::phControl());
