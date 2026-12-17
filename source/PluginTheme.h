@@ -130,6 +130,10 @@
         /** Fixed width of the inspector card. */
         inline constexpr int inspectorWidth = 260;
 
+        /** BENCH's settings rail, on SWEEP, HAMMERSTEIN and WAVEFORM alike: wide enough for
+            SWEEP's kept responses under its settings. */
+        inline constexpr int benchRailWidth = 264;
+
         /** Palette row pitch; the pill inside is 4 px shorter. */
         inline constexpr int paletteRowHeight = 35;
 

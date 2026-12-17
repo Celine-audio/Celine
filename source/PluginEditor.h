@@ -21,6 +21,7 @@
 #include "ui/WorkflowTabs.h"
 #include "ui/PlayPage.h"
 #include "ui/TestPage.h"
+#include "ui/PaneDivider.h"
 
 // Forward-declared: only the standalone build has the definition.
 namespace juce
@@ -113,6 +114,10 @@ private:
     /** One frame of whatever is moving (see Motion.h); runs on the display's refresh. */
     void animationFrame();
 
+    /** Frames the whole drawing where it is shown: between DESIGN's panels, or in BENCH's
+        pane (DESIGN's framing then kept for the way back). */
+    void frameDrawing();
+
     /** The mouse lines of the inspector's shortcut list. */
     void applyMouseHints();
 
@@ -128,8 +133,33 @@ private:
         as far as tracesOpen has got. */
     void placeTraces();
 
-    /** Shows DESIGN, PLAY or TEST: the sheet and its panels, the amp, or the bench. */
+    /** Shows DESIGN, BENCH or PLAY: the sheet and its panels, the sheet in a pane beside
+        the bench, or the amp. DESIGN and BENCH slide into each other (benchOpen); PLAY
+        comes and goes at once. */
     void showWorkflow (Celine::Workflow);
+
+    /** The sheet, DESIGN's panels and the bench, as far as benchOpen has got: the sheet
+        stays the whole page, the bench slides in over its right-hand side, the drawing
+        glides into the pane left of it, and the palette, the inspector, the zoom card, the
+        traces and the band's level boxes fade. The knob strip stays where it is, centred
+        in the band on the sheet: it is BENCH's as much as DESIGN's. */
+    void placeSheetAndBench();
+
+    /** Lets a click on the sheet pick while BENCH's operating point is shown. */
+    void refreshPicking();
+
+    /** The knob strip where layOutBand put it, on DESIGN and BENCH alike. */
+    void placeStrip();
+
+    /** BENCH's two halves of the page: the pane down the left where the drawing is framed,
+        and the bench flush beside it, stopping just above the knob strip when there is one
+        so the sheet runs on under the strip. */
+    juce::Rectangle<int> benchSheetArea() const;
+    juce::Rectangle<int> benchPageArea() const;
+
+    /** Where the drawing is framed on BENCH, as insets of the whole sheet: in the pane, clear
+        of the rulers and the bench, and of the strip where a wide one reaches over the pane. */
+    juce::BorderSize<int> benchFraming() const;
 
     /** The circuit's controls changed: both strips, the band's and the amp head's. */
     void refreshControls();
@@ -159,6 +189,16 @@ private:
 
     /** The zoom card's gap under the palette. */
     static constexpr int zoomGap = 8;
+
+    /** BENCH's sheet pane: the processor's share of the page (this to start with, and on a
+        double-click of the divider), never narrower than the first nor so wide that the
+        bench has less than the second. */
+    static constexpr float defaultBenchSheetShare = 0.36f;
+    static constexpr int benchSheetMinimum = 300, benchPageMinimum = 600;
+
+    /** Gives the sheet pane this x, as the divider is dragged: kept within the limits, and
+        the view left as it is, so a wider pane shows more of the circuit. */
+    void moveBenchDivider (int x);
 
     /** The narrowest window that still fits the console between palette and inspector. */
     int narrowestWindow() const;
@@ -455,11 +495,14 @@ private:
     /** The circuit's controls (see ControlStrip). */
     Celine::ControlStrip controlStrip;
 
-    /** DESIGN | PLAY | TEST beside the masthead, and the two pages besides the sheet. Each
-        page covers the page area while it is in front. */
+    /** DESIGN | BENCH | PLAY beside the masthead, and the two pages besides the sheet. PLAY
+        covers the page while it is in front; BENCH shares it with the sheet's pane. */
     Celine::WorkflowTabs workflowTabs;
     Celine::PlayPage playPage;
     Celine::TestPage testPage;
+
+    /** The edge between BENCH's sheet and the bench, dragged to give either more room. */
+    Celine::PaneDivider benchDivider;
     Celine::Workflow workflow = Celine::Workflow::design;
 
     /** Whether the inspector and the console were up when DESIGN was left, to put them back. */
@@ -474,6 +517,29 @@ private:
     // What moves, and how far it has got (see Motion.h): the inspector's height, which
     // follows what it shows, the trace window opening, and the floating actions.
     Celine::Motion::Tween inspectorHeight { -1.0f }, tracesOpen { 1.0f }, actionsOpen;
+
+    /** 0 on DESIGN, 1 on BENCH: how far the bench has slid in and the drawing into its pane. */
+    Celine::Motion::Tween benchOpen;
+
+    /** The two ends of that move as the sheet is looked at: DESIGN's view as it was left,
+        and the drawing framed in BENCH's pane (or as panned there). In between, the view is
+        the one mixed with the other, so the drawing glides into the pane. */
+    Celine::SchematicCanvas::View designView, benchView;
+
+    /** Where the knob strip goes, as layOutBand works it out: the same on DESIGN and BENCH. */
+    juce::Rectangle<int> stripOnDesign;
+
+    /** The sheet gliding to an operating point row that was clicked, from one view to the
+        other. */
+    Celine::Motion::Tween viewGlide;
+    Celine::SchematicCanvas::View glideFrom, glideTo;
+
+    /** The pane size benchView was framed for, to frame again when the window resizes. */
+    juce::Point<int> benchFramedFor;
+
+    /** What the palette, inspector and traces cover on DESIGN, which zoomToFit frames
+        between; given to the canvas only on DESIGN. */
+    juce::BorderSize<int> designFraming;
 
     /** Set while the inspector's own content changes its size, so that resizes and not
         the window's do. */

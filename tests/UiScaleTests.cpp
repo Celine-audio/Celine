@@ -17,10 +17,11 @@ TEST_CASE ("UiScale clamps, formats, and persists scale settings", "[uiscale]")
     struct Guard
     {
         juce::File file;
+        juce::File previous = Settings::storedFile(); // the suite's own, never the real one
         ~Guard()
         {
             settings().reset();
-            Settings::useFileForTesting ({});
+            Settings::useFileForTesting (previous);
             file.deleteFile();
         }
     } guard { tempFile };
@@ -59,10 +60,11 @@ TEST_CASE ("Editor scales cleanly and resizes freely with consistent header heig
     struct Guard
     {
         juce::File file;
+        juce::File previous = Settings::storedFile(); // the suite's own, never the real one
         ~Guard()
         {
             settings().reset();
-            Settings::useFileForTesting ({});
+            Settings::useFileForTesting (previous);
             file.deleteFile();
         }
     } guard { tempFile };

@@ -32,6 +32,10 @@ namespace Celine
         {
             juce::String label;
             juce::String tooltip;
+
+            /** Shown instead of the label when the bar is too narrow for every label at full
+                size ("OP. POINT" for "OPERATING POINT"). Empty: the label is kept. */
+            juce::String shortLabel = {};
         };
 
         TabBar()
@@ -57,8 +61,11 @@ namespace Celine
             else
                 selected = juce::jlimit (0, static_cast<int> (items.size()) - 1, selected < 0 ? 0 : selected);
             hovered = -1;
+            fitToWidth();
             repaint();
         }
+
+        void resized() override { fitToWidth(); }
 
         void setSelected (int index, juce::NotificationType notification = juce::dontSendNotification)
         {
@@ -77,6 +84,7 @@ namespace Celine
         }
 
         int getSelected() const noexcept { return selected; }
+        const std::vector<Item>& getItems() const noexcept { return items; }
 
         int getPreferredWidth() const
         {
@@ -85,12 +93,23 @@ namespace Celine
 
             float total = 0.0f;
             for (size_t i = 0; i < items.size(); ++i)
-                total += tabWidth (i);
+                total += naturalWidth (i);
 
             return juce::roundToInt (std::ceil (total));
         }
 
         std::function<void (int)> onSelect;
+
+        /** The width the tabs take as fitted to the bar (see fitToWidth). */
+        float getFittedWidth() const
+        {
+            float total = 0.0f;
+            for (size_t i = 0; i < items.size(); ++i)
+                total += tabWidth (i);
+            return total;
+        }
+
+        bool isUsingShortLabels() const noexcept { return useShortLabels; }
 
         void paint (juce::Graphics& g) override
         {
@@ -122,9 +141,9 @@ namespace Celine
 
                 const auto ink = active ? Theme::phInk()
                                         : (isHovered ? Theme::phInk().withAlpha (0.88f) : Theme::phDim());
-                const auto font = Ui::spaced (active ? Ui::bold (8.4f) : Ui::medium (8.4f), 1.4f);
+                const auto font = Ui::spaced (active ? Ui::bold (8.4f * fontScale) : Ui::medium (8.4f * fontScale), 1.4f * fontScale);
 
-                Ui::text (g, item.label, tab.withTrimmedBottom (1.0f), font, ink,
+                Ui::text (g, labelOf (item), tab.withTrimmedBottom (1.0f), font, ink,
                           juce::Justification::centred);
             }
         }
@@ -160,13 +179,79 @@ namespace Celine
         }
 
     private:
+        /** The room around a label, either side together. */
+        float padding() const noexcept { return style == Style::Masthead ? 26.0f : 30.0f; }
+
+        const juce::String& labelOf (const Item& item) const noexcept
+        {
+            return useShortLabels && item.shortLabel.isNotEmpty() ? item.shortLabel : item.label;
+        }
+
+        float textWidth (size_t i, bool shortened, float scale) const
+        {
+            const auto& item = items[i];
+            const auto& text = shortened && item.shortLabel.isNotEmpty() ? item.shortLabel : item.label;
+            return juce::GlyphArrangement::getStringWidth (Ui::spaced (Ui::bold (8.4f * scale), 1.4f * scale), text);
+        }
+
+        float naturalWidth (size_t i) const { return std::ceil (textWidth (i, false, 1.0f) + padding()); }
+
+        /** What the width gives every tab, with nothing cut: the padding shrinks first, to
+            a minimum, then the short labels stand in, then the type gets smaller, to three
+            quarters of its size at least. */
+        void fitToWidth()
+        {
+            useShortLabels = false;
+            fontScale = 1.0f;
+            padScale = 1.0f;
+
+            const float width = static_cast<float> (getWidth());
+            const float count = static_cast<float> (items.size());
+            if (items.empty() || width <= 0.0f)
+                return;
+
+            constexpr float tightest = 12.0f;
+
+            const auto textTotal = [this] (bool shortened, float scale)
+            {
+                float total = 0.0f;
+                for (size_t i = 0; i < items.size(); ++i)
+                    total += std::ceil (textWidth (i, shortened, scale));
+                return total;
+            };
+
+            const auto fits = [&] (bool shortened, float scale)
+            {
+                const float text = textTotal (shortened, scale);
+                if (text + count * padding() <= width)
+                {
+                    padScale = 1.0f;
+                    return true;
+                }
+                if (text + count * tightest > width)
+                    return false;
+                padScale = (width - text) / (count * padding());
+                return true;
+            };
+
+            if (fits (false, 1.0f))
+                return;
+
+            useShortLabels = true;
+            if (fits (true, 1.0f))
+                return;
+
+            padScale = tightest / padding();
+            for (fontScale = 0.97f; fontScale > 0.75f; fontScale -= 0.03f)
+                if (fits (true, fontScale))
+                    return;
+
+            fontScale = 0.75f;
+        }
+
         float tabWidth (size_t i) const
         {
-            const auto font = Ui::spaced (Ui::bold (8.4f), 1.4f);
-            const float textW = juce::GlyphArrangement::getStringWidth (font, items[i].label);
-            return style == Style::Masthead
-                       ? std::ceil (textW + 26.0f)
-                       : std::ceil (textW + 30.0f);
+            return std::ceil (textWidth (i, useShortLabels, fontScale) + padding() * padScale);
         }
 
         juce::Rectangle<float> tabBounds (size_t i) const
@@ -204,6 +289,10 @@ namespace Celine
         std::vector<Item> items;
         int selected = -1;
         int hovered = -1;
+
+        /** How fitToWidth() made the labels fit. */
+        bool useShortLabels = false;
+        float fontScale = 1.0f, padScale = 1.0f;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TabBar)
     };

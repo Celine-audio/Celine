@@ -44,7 +44,9 @@ namespace Celine
     {
         closeInlineEdit();
         tool = newTool;
-        setMouseCursor(tool == Tool::Select ? juce::MouseCursor::NormalCursor : juce::MouseCursor::CrosshairCursor);
+        setMouseCursor(viewOnly                ? juce::MouseCursor::DraggingHandCursor
+                       : tool == Tool::Select ? juce::MouseCursor::NormalCursor
+                                              : juce::MouseCursor::CrosshairCursor);
 
         // The sheet takes the keyboard, so shortcuts work without a click on the canvas.
         if (isShowing())
@@ -341,12 +343,10 @@ namespace Celine
 
     //==========================================================================
 
-    void SchematicCanvas::zoomToFit()
+    SchematicCanvas::View SchematicCanvas::fitView(juce::Rectangle<int> area) const
     {
-        if (schematic.isEmpty() || getWidth() < 20 || getHeight() < 20)
-            return;
-
-        closeInlineEdit();
+        if (schematic.isEmpty() || area.getWidth() < 20 || area.getHeight() < 20)
+            return {};
 
         juce::Rectangle<int> bounds;
         bool first = true;
@@ -364,25 +364,77 @@ namespace Celine
             include(juce::Rectangle<int>(wire.a, wire.b).expanded(1));
 
         if (first)
-            return;
+            return {};
 
         // Margin for captions and terminal labels drawn outside the pin bounds.
         bounds = bounds.expanded(5);
 
-        const auto area = getFramingArea().toFloat();
-        const float scaleX = area.getWidth() / static_cast<float>(juce::jmax(1, bounds.getWidth()));
-        const float scaleY = area.getHeight() / static_cast<float>(juce::jmax(1, bounds.getHeight()));
+        const auto frame = area.toFloat();
+        const float scaleX = frame.getWidth() / static_cast<float>(juce::jmax(1, bounds.getWidth()));
+        const float scaleY = frame.getHeight() / static_cast<float>(juce::jmax(1, bounds.getHeight()));
 
-        painter.gridSize = juce::jlimit(minGrid(), maxGrid(), juce::jmin(scaleX, scaleY));
-        painter.origin = {area.getCentreX() - (static_cast<float>(bounds.getCentreX()) * painter.gridSize),
-                          area.getCentreY() - (static_cast<float>(bounds.getCentreY()) * painter.gridSize)};
+        View view;
+        view.gridSize = juce::jlimit(minGrid(), maxGrid(), juce::jmin(scaleX, scaleY));
+        view.origin = {frame.getCentreX() - (static_cast<float>(bounds.getCentreX()) * view.gridSize),
+                       frame.getCentreY() - (static_cast<float>(bounds.getCentreY()) * view.gridSize)};
+        return view;
+    }
 
+    void SchematicCanvas::setView(View view, bool notify)
+    {
+        if (! view.isValid())
+            return;
+
+        painter.gridSize = juce::jlimit(minGrid(), maxGrid(), view.gridSize);
+        painter.origin = view.origin;
         repaint();
+
+        if (! notify)
+            return;
 
         if (onZoomChanged)
             onZoomChanged();
         if (onViewMoved)
             onViewMoved();
+    }
+
+    void SchematicCanvas::zoomToFit()
+    {
+        if (getWidth() < 20 || getHeight() < 20)
+            return;
+
+        const auto view = fitView(getFramingArea());
+
+        if (! view.isValid())
+            return;
+
+        closeInlineEdit();
+        setView(view);
+    }
+
+    void SchematicCanvas::setViewOnly(bool shouldBeViewOnly)
+    {
+        if (viewOnly == shouldBeViewOnly)
+            return;
+
+        viewOnly = shouldBeViewOnly;
+
+        // Whatever was in hand is put down: nothing half-done waits under a sheet nobody
+        // can finish it on.
+        closeInlineEdit();
+        panning = draggingWire = boxSelecting = false;
+        draggingElement = resizingElement = false;
+        resizingWireEnd = -1;
+        pendingClick = PendingClick::none;
+
+        setWantsKeyboardFocus(! viewOnly);
+        if (viewOnly && hasKeyboardFocus(true))
+            giveAwayKeyboardFocus();
+
+        setMouseCursor(viewOnly                ? juce::MouseCursor::DraggingHandCursor
+                       : tool == Tool::Select ? juce::MouseCursor::NormalCursor
+                                              : juce::MouseCursor::CrosshairCursor);
+        repaint();
     }
 
     juce::Rectangle<int> SchematicCanvas::getFramingArea() const
@@ -468,8 +520,19 @@ namespace Celine
         {
             const auto& element = elements[i];
             if (element.type == ElementType::Rectangle && cachedElementBounds[i].intersects(boxClipGrid))
-                painter.draw(g, element, isSelected(element.id) ? Theme::selected() : Theme::element());
+                painter.draw(g, element, partColour(element.id));
         }
+
+        // Parts pointed out from elsewhere sit on a soft tile, under their wires and them.
+        for (const int id : highlightedIds)
+            if (const auto* element = schematic.findElement(id))
+            {
+                const auto grid = painter.elementBounds(*element).expanded(0.6f);
+                const juce::Rectangle<float> area(painter.toPixel(grid.getX(), grid.getY()),
+                                                  painter.toPixel(grid.getRight(), grid.getBottom()));
+                g.setColour(Theme::selected().withAlpha(0.16f));
+                g.fillRoundedRectangle(area, juce::jmax(2.0f, painter.gridSize * 0.3f));
+            }
 
         // Wires under parts, batched into two paths (unselected, then selected on top).
         const float wireWidth = wireThickness();
@@ -487,7 +550,9 @@ namespace Celine
                 || juce::jmax(pA.y, pB.y) < wireClip.getY() || juce::jmin(pA.y, pB.y) > wireClip.getBottom())
                 continue;
 
-            const bool selected = anyWireSelected && isWireSelected(wire.id);
+            const bool pointedOut = ! highlightedWireIds.empty()
+                                 && std::find(highlightedWireIds.begin(), highlightedWireIds.end(), wire.id) != highlightedWireIds.end();
+            const bool selected = pointedOut || (! viewOnly && anyWireSelected && isWireSelected(wire.id));
             auto& target = selected ? selectedWires : unselectedWires;
             target.startNewSubPath(pA);
             target.lineTo(pB);
@@ -563,7 +628,7 @@ namespace Celine
         {
             const auto& element = elements[i];
             if (element.type != ElementType::Rectangle && cachedElementBounds[i].intersects(elementClipGrid))
-                painter.draw(g, element, isSelected(element.id) ? Theme::selected() : Theme::element());
+                painter.draw(g, element, partColour(element.id));
         }
 
         // Each probe and scope marked in its trace's colour, so the trace window's legend can
@@ -729,14 +794,21 @@ namespace Celine
 
         paintGrid(g);
         paintDrawing(g);
-        paintSelection(g);
-        paintInFlight(g);
+        // A view-only sheet shows the circuit, not what was being done to it.
+        if (! viewOnly)
+        {
+            paintSelection(g);
+            paintInFlight(g);
+        }
 
         // The rulers are child components, so their cursor markers repaint without the sheet.
     }
 
     void SchematicCanvas::mouseDoubleClick(const juce::MouseEvent& event)
     {
+        if (viewOnly)
+            return;
+
         // Only the Select tool: with the wire tool both clicks already mean something.
         if (tool != Tool::Select)
             return;
@@ -1039,6 +1111,16 @@ namespace Celine
         if (isMidGesture() || panning || boxSelecting)
             return;
 
+        // View only: any button moves the sheet, and nothing else happens -- but a left
+        // click that does not move picks, while picking.
+        if (viewOnly)
+        {
+            pickPressed = picking && event.mods.isLeftButtonDown();
+            panning = true;
+            panOrigin = painter.origin - event.position;
+            return;
+        }
+
         // Ignores the tests' offscreen synthetic clicks.
         if (isShowing())
             grabKeyboardFocus();
@@ -1273,6 +1355,20 @@ namespace Celine
 
     void SchematicCanvas::mouseUp(const juce::MouseEvent& event)
     {
+        if (viewOnly)
+        {
+            panning = false;
+
+            if (std::exchange(pickPressed, false) && picking && onPicked
+                && static_cast<float>(event.getDistanceFromDragStart()) < dragThreshold)
+            {
+                const auto [elementId, wireId] = pickAt(event.position);
+                onPicked(elementId, wireId);
+            }
+
+            return;
+        }
+
         // A right or middle press that never became a pan is a click.
         if (pendingClick != PendingClick::none)
         {
@@ -1437,6 +1533,20 @@ namespace Celine
 
     void SchematicCanvas::mouseMove(const juce::MouseEvent& event)
     {
+        if (viewOnly)
+        {
+            updateRulerCursor(event.position);
+
+            if (picking)
+            {
+                const auto [elementId, wireId] = pickAt(event.position);
+                setMouseCursor(elementId > 0 || wireId > 0 ? juce::MouseCursor::PointingHandCursor
+                                                           : juce::MouseCursor::DraggingHandCursor);
+            }
+
+            return;
+        }
+
         const auto grid = gridAt(event.position);
 
         // The markers are cheap; the ghost repaints only when its snapped position changes.
@@ -1500,6 +1610,83 @@ namespace Celine
         // Nothing to offer for a selection of wires, boxes and notes, which do not turn.
         if (selectionHasActions() && onActionsRequested)
             onActionsRequested(at.toInt());
+    }
+
+    void SchematicCanvas::setPicking(bool shouldPick)
+    {
+        picking = shouldPick;
+        pickPressed = false;
+
+        if (! picking && viewOnly)
+            setMouseCursor(juce::MouseCursor::DraggingHandCursor);
+    }
+
+    std::pair<int, int> SchematicCanvas::pickAt(juce::Point<float> pixel) const
+    {
+        // A note or a group box has nothing to read.
+        if (const int hit = elementAt(pixel); hit > 0)
+            if (const auto* element = schematic.findElement(hit); element != nullptr && element->getPinCount() > 0)
+                return {hit, -1};
+
+        if (const int wire = wireAt(pixel); wire > 0)
+            return {-1, wire};
+
+        return {-1, -1};
+    }
+
+    void SchematicCanvas::setHighlighted(std::vector<int> elementIds, std::vector<int> wireIds)
+    {
+        if (elementIds == highlightedIds && wireIds == highlightedWireIds)
+            return;
+
+        highlightedIds = std::move(elementIds);
+        highlightedWireIds = std::move(wireIds);
+        repaint();
+    }
+
+    SchematicCanvas::View SchematicCanvas::viewShowing(const std::vector<int>& elementIds, const std::vector<int>& wireIds) const
+    {
+        juce::Rectangle<float> bounds;
+        bool first = true;
+
+        const auto include = [&](juce::Rectangle<float> r)
+        {
+            bounds = first ? r : bounds.getUnion(r);
+            first = false;
+        };
+
+        for (const int id : elementIds)
+            if (const auto* element = schematic.findElement(id))
+                include(painter.elementBounds(*element));
+
+        for (const int id : wireIds)
+            if (const auto* wire = schematic.findWire(id))
+                include(juce::Rectangle<float>(wire->a.toFloat(), wire->b.toFloat()));
+
+        const auto frame = getFramingArea().toFloat();
+
+        if (first || frame.getWidth() < 20.0f || frame.getHeight() < 20.0f)
+            return {};
+
+        // Room around it for its captions.
+        bounds = bounds.expanded(3.0f);
+
+        View view;
+        view.gridSize = juce::jlimit(minGrid(), maxGrid(),
+                                     juce::jmin(painter.gridSize,
+                                                frame.getWidth() / juce::jmax(1.0f, bounds.getWidth()),
+                                                frame.getHeight() / juce::jmax(1.0f, bounds.getHeight())));
+        view.origin = {frame.getCentreX() - bounds.getCentreX() * view.gridSize,
+                       frame.getCentreY() - bounds.getCentreY() * view.gridSize};
+        return view;
+    }
+
+    juce::Colour SchematicCanvas::partColour(int elementId) const
+    {
+        if (std::find(highlightedIds.begin(), highlightedIds.end(), elementId) != highlightedIds.end())
+            return Theme::selected();
+
+        return ! viewOnly && isSelected(elementId) ? Theme::selected() : Theme::element();
     }
 
     juce::Rectangle<float> SchematicCanvas::getSelectionArea() const
@@ -1670,6 +1857,10 @@ namespace Celine
 
     bool SchematicCanvas::keyPressed(const juce::KeyPress& key)
     {
+        // View only: no key edits the sheet; they go on to the window.
+        if (viewOnly)
+            return false;
+
         if (key == juce::KeyPress::deleteKey || key == juce::KeyPress::backspaceKey)
         {
             deleteSelection();
