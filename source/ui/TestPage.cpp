@@ -1699,7 +1699,11 @@ namespace Celine
 
     void TestPage::showExportMenu()
     {
-        exportMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&exportButton));
+        // In the page's look and feel: a menu has no parent to inherit one from, and without
+        // it a host shows JUCE's default menu.
+        auto menu = exportMenu();
+        menu.setLookAndFeel (&exportButton.getLookAndFeel());
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&exportButton));
     }
 
     void TestPage::refreshReadouts()
@@ -1786,7 +1790,8 @@ namespace Celine
             return;
         }
 
-        // Sweep & Hammerstein: fixed 228 px LEAN left rail + recessed main plot well.
+        // Sweep & Hammerstein: the settings rail, Theme::benchRailWidth wide, then the
+        // recessed plot well.
         opKpiBar = {};
         opDevicesPane = {};
         opNodesPane = {};
