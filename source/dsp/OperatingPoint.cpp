@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
+#include <optional>
 #include <set>
 
 namespace Bench
@@ -39,6 +41,54 @@ namespace Bench
             }
 
             return "UNKNOWN";
+        }
+
+        /** A part's value as the sheet writes it: "100k", "22nF", "4.7uH". */
+        juce::String formatPartValue (double value, const juce::String& unit)
+        {
+            struct Prefix { double scale; const char* suffix; };
+            static const Prefix prefixes[] = { { 1.0e6, "M" }, { 1.0e3, "k" }, { 1.0, "" },
+                                               { 1.0e-3, "m" }, { 1.0e-6, "u" }, { 1.0e-9, "n" }, { 1.0e-12, "p" } };
+
+            if (! (value > 0.0))
+                return "0" + unit;
+
+            for (const auto& prefix : prefixes)
+            {
+                if (value >= prefix.scale * 0.999)
+                {
+                    auto text = juce::String (value / prefix.scale, 2);
+                    while (text.containsChar ('.') && (text.endsWithChar ('0') || text.endsWithChar ('.')))
+                        text = text.dropLastCharacters (1);
+                    return text + prefix.suffix + unit;
+                }
+            }
+
+            return juce::String (value) + unit;
+        }
+
+        /** What a device's pin is called, for naming the net it is on. Empty for parts whose
+            pins are not worth naming (a resistor's two ends). */
+        juce::String pinName (ElementType type, int pin)
+        {
+            const auto pick = [pin] (std::initializer_list<const char*> names) -> juce::String
+            {
+                return juce::isPositiveAndBelow (pin, static_cast<int> (names.size())) ? juce::String (names.begin()[pin]) : juce::String();
+            };
+
+            if (type == ElementType::Triode)                                    return pick ({ "plate", "grid", "cathode" });
+            if (type == ElementType::Pentode)                                   return pick ({ "plate", "screen", "grid", "cathode" });
+            if (type == ElementType::VacuumDiode)                               return pick ({ "plate", "cathode" });
+            if (type == ElementType::Transistor)                                return pick ({ "base", "collector", "emitter" });
+            if (type == ElementType::Jfet || type == ElementType::Mosfet)       return pick ({ "drain", "gate", "source" });
+            if (type == ElementType::OpAmp || type == ElementType::PowerAmp)    return pick ({ "+in", "-in", "out" });
+            if (type == ElementType::Diode)                                     return pick ({ "anode", "cathode" });
+            return {};
+        }
+
+        bool isEngineName (const juce::String& name)
+        {
+            return name.startsWithChar ('n') && name.length() > 1 && name.substring (1).containsOnly ("0123456789");
         }
 
         juce::String formatCapacitance (double farads)
@@ -117,6 +167,7 @@ namespace Bench
         };
 
         std::set<juce::String> railNets;
+        std::map<int, juce::String> designators; // element id -> "V1", for naming nets
         int valveOrd = 0, transOrd = 0, diodeOrd = 0, opAmpOrd = 0, capOrd = 0;
 
         for (size_t i = 0; i < elements.size(); ++i)
@@ -310,10 +361,15 @@ namespace Bench
             }
         }
 
-        // Collect all non-ground solved nets, rails first, then sorted by magnitude.
+        for (const auto& d : out.devices)
+            designators[d.elementId] = d.designator;
+
+        // Collect all non-ground solved nets, rails first, then sorted by magnitude, each
+        // named for what is on it.
         std::set<juce::String> seenNets;
-        for (const auto& name : nets.netNames)
+        for (size_t netIdx = 0; netIdx < nets.netNames.size(); ++netIdx)
         {
+            const auto& name = nets.netNames[netIdx];
             if (name.isEmpty() || name == "gnd" || ! seenNets.insert (name).second)
                 continue;
 
@@ -321,6 +377,92 @@ namespace Bench
             node.name = name;
             node.volts = circuit.getNodeVoltage (name);
             node.isRail = railNets.count (name) > 0;
+
+            juce::StringArray terminals, values, supplies;
+
+            for (size_t i = 0; i < elements.size() && i < nets.netOfPin.size(); ++i)
+            {
+                const auto& e = elements[i];
+                const int pins = juce::jmin (e.getPinCount(), static_cast<int> (nets.netOfPin[i].size()));
+
+                for (int pin = 0; pin < pins; ++pin)
+                {
+                    const int on = nets.netOfPin[i][static_cast<size_t> (pin)];
+                    if (on < 0 || nets.netNames[static_cast<size_t> (on)] != name)
+                        continue;
+
+                    if (std::find (node.elementIds.begin(), node.elementIds.end(), e.id) == node.elementIds.end())
+                        node.elementIds.push_back (e.id);
+
+                    if (e.type == ElementType::VoltageSource && pin == 0)
+                        supplies.addIfNotAlreadyThere ((e.value >= 0.0 ? "+" : "-") + formatPartValue (std::abs (e.value), "V").replace ("V", " V"));
+                    else if (const auto designator = designators.find (e.id); designator != designators.end() && pinName (e.type, pin).isNotEmpty())
+                        terminals.add (designator->second + " " + pinName (e.type, pin));
+                    else if (e.type == ElementType::Capacitor && e.polarised)
+                        terminals.add (designators.count (e.id) > 0 ? designators[e.id] + (pin == 0 ? " +" : " -") : formatPartValue (e.value, "F"));
+                    else if (e.hasNumericValue())
+                        values.add (formatPartValue (e.value, getElementInfo (e.type).unit));
+                }
+            }
+
+            // The wires: grown out from the net's pins, a wire joining when a point already on
+            // the net lies on it or one of its ends lies on a wire already taken, as the net
+            // extraction joins them. Two wires that only cross do not join.
+            {
+                std::vector<juce::Point<int>> points;
+                for (size_t i = 0; i < elements.size() && i < nets.netOfPin.size(); ++i)
+                    for (int pin = 0; pin < juce::jmin (elements[i].getPinCount(), static_cast<int> (nets.netOfPin[i].size())); ++pin)
+                        if (const int on = nets.netOfPin[i][static_cast<size_t> (pin)]; on >= 0 && nets.netNames[static_cast<size_t> (on)] == name)
+                            points.push_back (elements[i].getPinPosition (pin));
+
+                const auto& wires = schematic.getWires();
+                std::vector<bool> taken (wires.size(), false);
+
+                for (bool grew = true; grew;)
+                {
+                    grew = false;
+
+                    for (size_t w = 0; w < wires.size(); ++w)
+                    {
+                        if (taken[w])
+                            continue;
+
+                        const auto& wire = wires[w];
+                        bool joins = std::any_of (points.begin(), points.end(), [&wire] (auto p) { return wire.contains (p); });
+
+                        // An end of this one partway along a wire already taken.
+                        for (size_t t = 0; ! joins && t < wires.size(); ++t)
+                            joins = taken[t] && (wires[t].contains (wire.a) || wires[t].contains (wire.b));
+
+                        if (joins)
+                        {
+                            taken[w] = true;
+                            node.wireIds.push_back (wire.id);
+                            points.push_back (wire.a);
+                            points.push_back (wire.b);
+                            grew = true;
+                        }
+                    }
+                }
+            }
+
+            const auto list = [] (const juce::StringArray& items)
+            {
+                constexpr int shown = 3;
+                auto text = items.joinIntoString (", ", 0, shown);
+                if (items.size() > shown)
+                    text << " +" << juce::String (items.size() - shown);
+                return text;
+            };
+
+            node.description = name == "in"            ? juce::String ("Input")
+                             : name == "out"           ? juce::String ("Output")
+                             : ! isEngineName (name)   ? name
+                             : ! supplies.isEmpty()    ? list (supplies)
+                             : ! terminals.isEmpty()   ? list (terminals)
+                             : ! values.isEmpty()      ? list (values)
+                                                       : name;
+
             out.nodes.push_back (std::move (node));
         }
 
@@ -332,6 +474,233 @@ namespace Bench
                               return std::abs (a.volts) > std::abs (b.volts);
                           });
 
+        // Every part with pins, for the inspector: its pins' nets and what follows from them.
+        {
+            std::map<juce::String, juce::String> describe;
+            for (const auto& node : out.nodes)
+                describe[node.name] = node.description;
+
+            const auto netOf = [&] (size_t i, int pin) -> juce::String
+            {
+                if (i >= nets.netOfPin.size() || pin < 0 || static_cast<size_t> (pin) >= nets.netOfPin[i].size())
+                    return {};
+                const int on = nets.netOfPin[i][static_cast<size_t> (pin)];
+                return on >= 0 && static_cast<size_t> (on) < nets.netNames.size() ? nets.netNames[static_cast<size_t> (on)] : juce::String();
+            };
+
+            // The current a pin draws into its part, by Kirchhoff's law at its net: what every
+            // other pin there puts in. Known only when every other pin's current is.
+            const auto currentInto = [&] (size_t self, int selfPin) -> std::optional<double>
+            {
+                const auto net = netOf (self, selfPin);
+                if (net.isEmpty() || net == "gnd")
+                    return std::nullopt;
+
+                double into = 0.0;
+
+                for (size_t i = 0; i < elements.size(); ++i)
+                {
+                    const auto& e = elements[i];
+
+                    for (int pin = 0; pin < e.getPinCount(); ++pin)
+                    {
+                        if ((i == self && pin == selfPin) || netOf (i, pin) != net)
+                            continue;
+
+                        if (i == self)
+                            return std::nullopt; // two of its own pins on one net
+
+                        if (e.type == ElementType::Resistor)
+                        {
+                            if (! (e.value > 0.0))
+                                return std::nullopt;
+                            // From pin 0 to pin 1 through the resistor.
+                            const double amps = (pinVoltage (i, 0) - pinVoltage (i, 1)) / e.value;
+                            into += pin == 0 ? -amps : amps;
+                        }
+                        else if (e.type != ElementType::Capacitor && e.type != ElementType::Probe && e.type != ElementType::Scope
+                                 && e.type != ElementType::Node && e.type != ElementType::Output)
+                        {
+                            // Anything else may carry a current nothing here knows: a source, an
+                            // inductor, another device.
+                            return std::nullopt;
+                        }
+                    }
+                }
+
+                return into;
+            };
+
+            // Each device pin's current: its name, and whether it is read flowing out (a
+            // cathode, an emitter, a source, an output), so a working part reads positive.
+            struct PinCurrent { int pin; const char* key; bool out; };
+            const auto pinCurrents = [] (ElementType type) -> std::vector<PinCurrent>
+            {
+                if (type == ElementType::Triode)      return { { 0, "Ia", false }, { 1, "Ig", false }, { 2, "Ik", true } };
+                if (type == ElementType::Pentode)     return { { 0, "Ia", false }, { 1, "Ig2", false }, { 2, "Ig1", false }, { 3, "Ik", true } };
+                if (type == ElementType::VacuumDiode) return { { 0, "Ia", false }, { 1, "Ik", true } };
+                if (type == ElementType::Transistor)  return { { 1, "Ic", false }, { 0, "Ib", false }, { 2, "Ie", true } };
+                if (type == ElementType::Jfet || type == ElementType::Mosfet)
+                    return { { 0, "Id", false }, { 1, "Ig", false }, { 2, "Is", true } };
+                if (type == ElementType::Diode)       return { { 0, "If", false } };
+                if (type == ElementType::OpAmp || type == ElementType::PowerAmp)
+                    return { { 2, "Iout", true } };
+                return {};
+            };
+
+            const auto genericPinName = [] (const Element& e, int pin) -> juce::String
+            {
+                if (const auto named = pinName (e.type, pin); named.isNotEmpty())
+                    return named;
+
+                if ((e.type == ElementType::Capacitor && e.polarised) || e.type == ElementType::VoltageSource
+                    || e.type == ElementType::LfoSource || e.type == ElementType::CurrentSource)
+                    return pin == 0 ? "+" : "-";
+
+                if (e.type == ElementType::Potentiometer)
+                    return pin == 1 ? juce::String ("wiper") : juce::String (pin + 1);
+
+                return juce::String (pin + 1);
+            };
+
+            for (size_t i = 0; i < elements.size(); ++i)
+            {
+                const auto& e = elements[i];
+                if (e.getPinCount() == 0)
+                    continue;
+
+                const auto& info = getElementInfo (e.type);
+
+                PartOperatingPoint part;
+                part.elementId = e.id;
+
+                if (const auto designator = designators.find (e.id); designator != designators.end())
+                    part.title = designator->second;
+                else
+                    part.title = e.label.trim().isNotEmpty() ? e.label.trim() : juce::String (info.name);
+
+                juce::StringArray detail;
+                if (const auto model = modelName (e); model.isNotEmpty())
+                    detail.add (model);
+                if (e.hasNumericValue())
+                    detail.add (formatPartValue (e.value, info.unit));
+                part.detail = detail.joinIntoString (", ");
+
+                for (int pin = 0; pin < e.getPinCount(); ++pin)
+                {
+                    const auto net = netOf (i, pin);
+                    const auto described = describe.find (net);
+                    part.pins.push_back ({ genericPinName (e, pin),
+                                           net == "gnd" ? juce::String ("Ground")
+                                           : described != describe.end() ? described->second
+                                                                         : juce::String ("Not connected"),
+                                           net, pinVoltage (i, pin) });
+                }
+
+                if (e.type == ElementType::Resistor && e.value > 0.0)
+                {
+                    const double across = pinVoltage (i, 0) - pinVoltage (i, 1);
+                    part.readings = { { "Across", across, "V" },
+                                      { "Current", across / e.value, "A" },
+                                      { "Power", across * across / e.value, "W" } };
+                }
+                else if (e.type == ElementType::Capacitor || e.type == ElementType::Potentiometer)
+                {
+                    part.readings = { { "Across", pinVoltage (i, 0) - pinVoltage (i, e.type == ElementType::Potentiometer ? 2 : 1), "V" } };
+                }
+                else
+                {
+                    std::map<juce::String, double> amps;
+
+                    for (const auto& c : pinCurrents (e.type))
+                        if (const auto into = currentInto (i, c.pin))
+                        {
+                            amps[c.key] = c.out ? -*into : *into;
+                            part.readings.push_back ({ c.key, amps[c.key], "A" });
+                        }
+
+                    // What it dissipates, where the current that does it is known.
+                    const auto across = [&] (int a, int b) { return pinVoltage (i, a) - pinVoltage (i, b); };
+                    const auto power = [&] (const char* key, double volts, const char* current)
+                    {
+                        if (const auto found = amps.find (current); found != amps.end())
+                            part.readings.push_back ({ key, volts * found->second, "W" });
+                    };
+
+                    if (e.type == ElementType::Triode)           power ("Pa", across (0, 2), "Ia");
+                    else if (e.type == ElementType::Pentode)     { power ("Pa", across (0, 3), "Ia"); power ("Pg2", across (1, 3), "Ig2"); }
+                    else if (e.type == ElementType::VacuumDiode) power ("Pa", across (0, 1), "Ia");
+                    else if (e.type == ElementType::Transistor)  power ("Pc", across (1, 2), "Ic");
+                    else if (e.type == ElementType::Jfet || e.type == ElementType::Mosfet)
+                        power ("Pd", across (0, 2), "Id");
+                    else if (e.type == ElementType::Diode)       power ("P", across (0, 1), "If");
+                }
+
+                out.parts.push_back (std::move (part));
+            }
+        }
+
         return out;
+    }
+
+    const PartOperatingPoint* OperatingPointResult::findPart (int elementId) const noexcept
+    {
+        for (const auto& p : parts)
+            if (p.elementId == elementId)
+                return &p;
+        return nullptr;
+    }
+
+    const DeviceOperatingPoint* OperatingPointResult::findDevice (int elementId) const noexcept
+    {
+        for (const auto& d : devices)
+            if (d.elementId == elementId)
+                return &d;
+        return nullptr;
+    }
+
+    int OperatingPointResult::nodeWithWire (int wireId) const noexcept
+    {
+        for (size_t i = 0; i < nodes.size(); ++i)
+            if (std::find (nodes[i].wireIds.begin(), nodes[i].wireIds.end(), wireId) != nodes[i].wireIds.end())
+                return static_cast<int> (i);
+        return -1;
+    }
+
+    int OperatingPointResult::nodeNamed (const juce::String& name) const noexcept
+    {
+        for (size_t i = 0; i < nodes.size(); ++i)
+            if (nodes[i].name == name)
+                return static_cast<int> (i);
+        return -1;
+    }
+
+    juce::String formatQuantity (double value, const juce::String& unit)
+    {
+        if (! std::isfinite (value))
+            return "NaN";
+
+        const double magnitude = std::abs (value);
+        if (magnitude < 1.0e-12)
+            return "0 " + unit;
+
+        struct Prefix { double scale; const char* name; };
+        static const Prefix prefixes[] = { { 1.0e3, "k" }, { 1.0, "" }, { 1.0e-3, "m" }, { 1.0e-6, "u" }, { 1.0e-9, "n" }, { 1.0e-12, "p" } };
+
+        for (const auto& prefix : prefixes)
+        {
+            // The smallest takes whatever is left.
+            if (magnitude >= prefix.scale * 0.9995 || &prefix == &prefixes[std::size (prefixes) - 1])
+            {
+                const double scaled = value / prefix.scale;
+                const double size = std::abs (scaled);
+                const int decimals = size >= 99.95 ? 0 : size >= 9.995 ? 1 : 2;
+                // String (x, 0) would write every digit there is.
+                const auto number = decimals == 0 ? juce::String (juce::roundToInt (scaled)) : juce::String (scaled, decimals);
+                return number + " " + prefix.name + unit;
+            }
+        }
+
+        return juce::String (value) + " " + unit;
     }
 } // namespace Bench

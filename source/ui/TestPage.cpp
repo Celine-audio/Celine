@@ -12,6 +12,18 @@ namespace Celine
     {
         juce::Font monoFont() { return Ui::mono (7.4f); }
 
+        /** A result's phase at the point of its grid nearest `hz`; NaN outside it. */
+        double phaseAt (const Bench::Result& r, double hz)
+        {
+            const auto& f = r.frequencies;
+            if (f.size() < 2 || r.phaseDegrees.size() != f.size() || hz < f.front() || hz > f.back())
+                return std::numeric_limits<double>::quiet_NaN();
+
+            const auto i = static_cast<size_t> (juce::jlimit (0, static_cast<int> (f.size()) - 1,
+                juce::roundToInt (std::log (hz / f.front()) / std::log (f.back() / f.front()) * static_cast<double> (f.size() - 1))));
+            return r.phaseDegrees[i];
+        }
+
         juce::String hzText (double hz)
         {
             if (hz >= 1000.0)
@@ -29,7 +41,6 @@ namespace Celine
             return (tenths > 0 ? "+" : "") + juce::String (tenths / 10.0, 1) + " DB";
         }
 
-        constexpr std::array<double, 10> gridHz { 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000 };
         constexpr int opDeviceRowHeight = 36;
         constexpr int opNodeRowHeight = 28;
         constexpr int opColHeaderHeight = 24;
@@ -43,16 +54,44 @@ namespace Celine
             float statusW = 84.0f;
         };
 
+        /** The columns at this width. The terminals' voltages need about 58 px a reading and
+            go first when there is not room for them, then the bias: the inspector has both for
+            the part picked, so a narrow table keeps what names a row and its state. */
         DeviceColumns computeDeviceColumns (float totalWidth)
         {
             DeviceColumns c;
             c.partW = juce::jlimit (54.0f, 80.0f, totalWidth * 0.10f);
             c.deviceW = juce::jlimit (104.0f, 165.0f, totalWidth * 0.19f);
             c.statusW = juce::jlimit (76.0f, 108.0f, totalWidth * 0.14f);
-            const float rem = std::max (120.0f, totalWidth - c.partW - c.deviceW - c.statusW);
-            c.termsW = rem * 0.63f;
-            c.biasW = rem - c.termsW;
+            const float rem = std::max (0.0f, totalWidth - c.partW - c.deviceW - c.statusW);
+
+            constexpr float perReading = 58.0f;
+            if (rem >= 5.0f * perReading)
+            {
+                c.termsW = rem * 0.63f;
+                c.biasW = rem - c.termsW;
+            }
+            else if (rem >= 2.0f * perReading)
+            {
+                c.termsW = 0.0f;
+                c.biasW = rem;
+            }
+            else
+            {
+                c.termsW = c.biasW = 0.0f;
+                c.statusW += rem;
+            }
             return c;
+        }
+
+        /** The first of these that fits the width in the font, else nothing: a heading's
+            wording from the fullest to the barest. */
+        juce::String fitting (std::initializer_list<juce::String> wordings, const juce::Font& font, float width)
+        {
+            for (const auto& wording : wordings)
+                if (juce::GlyphArrangement::getStringWidth (font, wording) <= width)
+                    return wording;
+            return {};
         }
 
         bool isActiveSemiconductorOrTube (const juce::String& kind)
@@ -120,6 +159,35 @@ namespace Celine
         repaint();
     }
 
+    void BenchPlot::setLiveShown (bool shouldBeShown)
+    {
+        if (liveShown == shouldBeShown)
+            return;
+
+        liveShown = shouldBeShown;
+        fitRange();
+        repaint();
+    }
+
+    void BenchPlot::setOverlays (std::vector<Overlay> o)
+    {
+        overlays = std::move (o);
+        fitRange();
+        repaint();
+    }
+
+    const Bench::Result* BenchPlot::axisResult() const noexcept
+    {
+        if (result != nullptr && result->ok())
+            return result.get();
+
+        for (const auto& overlay : overlays)
+            if (overlay.result != nullptr && overlay.result->ok())
+                return overlay.result.get();
+
+        return nullptr;
+    }
+
     void BenchPlot::setCursor (double hz)
     {
         if (! juce::exactlyEqual (hz, cursorHz))
@@ -135,19 +203,93 @@ namespace Celine
                                          .withTrimmedTop (10.0f).withTrimmedBottom (22.0f);
     }
 
+    double BenchPlot::getVisibleFromHz() const noexcept
+    {
+        const auto* r = axisResult();
+        const double from = r != nullptr ? r->settings.fromHz : 20.0;
+        const double to = r != nullptr ? r->settings.toHz : 20000.0;
+        return from * std::pow (to / from, frequencyLo);
+    }
+
+    double BenchPlot::getVisibleToHz() const noexcept
+    {
+        const auto* r = axisResult();
+        const double from = r != nullptr ? r->settings.fromHz : 20.0;
+        const double to = r != nullptr ? r->settings.toHz : 20000.0;
+        return from * std::pow (to / from, frequencyHi);
+    }
+
+    void BenchPlot::setFrequencyView (double lo, double hi)
+    {
+        frequencyLo = juce::jlimit (0.0, 1.0, lo);
+        frequencyHi = juce::jlimit (frequencyLo, 1.0, hi);
+        repaint();
+    }
+
+    void BenchPlot::setValueView (double lo, double hi)
+    {
+        valueLo = juce::jlimit (0.0, 1.0, lo);
+        valueHi = juce::jlimit (valueLo, 1.0, hi);
+        applyValueView();
+        repaint();
+    }
+
+    void BenchPlot::applyValueView()
+    {
+        low = fullLow + (fullHigh - fullLow) * valueLo;
+        high = fullLow + (fullHigh - fullLow) * valueHi;
+
+        // About five lines whatever the zoom, on round numbers: degrees in steps that divide a
+        // right angle, decibels in 1-2-5.
+        const double span = std::max (1.0e-6, high - low);
+        const auto phaseSteps = { 1.0, 5.0, 10.0, 15.0, 30.0, 45.0, 90.0 };
+        const auto dbSteps = { 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0 };
+
+        step = kind == Kind::phase ? 90.0 : 50.0;
+        for (const auto candidate : kind == Kind::phase ? phaseSteps : dbSteps)
+            if (span / candidate <= 6.0)
+            {
+                step = candidate;
+                break;
+            }
+    }
+
+    std::vector<double> BenchPlot::frequencyTicks() const
+    {
+        // 1, 2 and 5 in each decade; 1 to 9 when that leaves too few on a narrow view.
+        const double from = getVisibleFromHz(), to = getVisibleToHz();
+        std::vector<double> ticks;
+
+        for (const auto* mantissas : { "125", "123456789" })
+        {
+            ticks.clear();
+
+            for (int decade = static_cast<int> (std::floor (std::log10 (from))); decade <= static_cast<int> (std::ceil (std::log10 (to))); ++decade)
+                for (const auto* m = mantissas; *m != 0; ++m)
+                {
+                    const double hz = (*m - '0') * std::pow (10.0, decade);
+                    if (hz >= from * 0.999 && hz <= to * 1.001)
+                        ticks.push_back (hz);
+                }
+
+            if (ticks.size() >= 4)
+                break;
+        }
+
+        return ticks;
+    }
+
     float BenchPlot::xFor (double hz) const
     {
         const auto area = plotArea();
-        const double from = result != nullptr ? result->settings.fromHz : 20.0;
-        const double to = result != nullptr ? result->settings.toHz : 20000.0;
+        const double from = getVisibleFromHz(), to = getVisibleToHz();
         return area.getX() + area.getWidth() * static_cast<float> (std::log (hz / from) / std::log (to / from));
     }
 
     double BenchPlot::hzAt (float x) const
     {
         const auto area = plotArea();
-        const double from = result != nullptr ? result->settings.fromHz : 20.0;
-        const double to = result != nullptr ? result->settings.toHz : 20000.0;
+        const double from = getVisibleFromHz(), to = getVisibleToHz();
         const double p = juce::jlimit (0.0, 1.0, static_cast<double> ((x - area.getX()) / area.getWidth()));
         return from * std::pow (to / from, p);
     }
@@ -160,30 +302,67 @@ namespace Celine
 
     void BenchPlot::fitRange()
     {
+        // The whole range, fitted to the result; what is shown is the part of it the scale
+        // bar leaves.
+        fitFullRange();
+        fullLow = low;
+        fullHigh = high;
+        applyValueView();
+    }
+
+    void BenchPlot::fitFullRange()
+    {
         if (kind == Kind::phase)
         {
-            low = -180.0;
-            high = 180.0;
+            // A turn either way of zero, where the unwrapped phase sits; further only for a
+            // circuit whose phase really runs further, on whole quarter turns.
+            low = -360.0;
+            high = 360.0;
             step = 90.0;
+
+            const auto widen = [this] (const Bench::Result& r)
+            {
+                for (const auto degrees : r.phaseDegrees)
+                    if (std::isfinite (degrees))
+                    {
+                        low = std::min (low, std::floor (degrees / 90.0) * 90.0);
+                        high = std::max (high, std::ceil (degrees / 90.0) * 90.0);
+                    }
+            };
+
+            if (result != nullptr && (liveShown || overlays.empty()))
+                widen (*result);
+            for (const auto& overlay : overlays)
+                if (overlay.result != nullptr)
+                    widen (*overlay.result);
+
             return;
         }
 
         double lowest = std::numeric_limits<double>::max();
         double highest = std::numeric_limits<double>::lowest();
 
-        if (result != nullptr)
-            for (size_t n = 0; n < result->levelDb.size(); ++n)
+        const auto take = [&] (const Bench::Result& r, bool linearOnly)
+        {
+            for (size_t n = 0; n < r.levelDb.size(); ++n)
             {
-                if (kind == Kind::magnitude && n > 0)
+                if (linearOnly && n > 0)
                     break;
 
-                for (const auto v : result->levelDb[n])
+                for (const auto v : r.levelDb[n])
                     if (std::isfinite (v))
                     {
                         lowest = std::min (lowest, v);
                         highest = std::max (highest, v);
                     }
             }
+        };
+
+        if (result != nullptr && (liveShown || overlays.empty()))
+            take (*result, kind == Kind::magnitude);
+        for (const auto& overlay : overlays)
+            if (overlay.result != nullptr)
+                take (*overlay.result, true);
 
         if (lowest > highest)
         {
@@ -218,36 +397,65 @@ namespace Celine
         if (area.getWidth() < 30.0f || area.getHeight() < 24.0f)
             return;
 
-        const double from = result != nullptr ? result->settings.fromHz : 20.0;
-        const double to = result != nullptr ? result->settings.toHz : 20000.0;
+        // Grid lines, on the round values the shown range holds.
+        const auto levels = [this]
+        {
+            std::vector<double> v;
+            for (double at = std::ceil (low / step - 1.0e-6) * step; at <= high + 1.0e-6; at += step)
+                v.push_back (std::abs (at) < step * 1.0e-6 ? 0.0 : at);
+            return v;
+        }();
+        const auto ticks = frequencyTicks();
 
-        // Grid lines.
         g.setColour (Theme::phRule().withAlpha (0.7f));
-        for (double v = low; v <= high + 1.0e-6; v += step)
+        for (const auto v : levels)
             g.fillRect (area.getX(), std::round (yFor (v)), area.getWidth(), 1.0f);
 
-        for (const auto hz : gridHz)
-            if (hz >= from * 0.999 && hz <= to * 1.001)
-                g.fillRect (std::round (xFor (hz)), area.getY(), 1.0f, area.getHeight());
+        for (const auto hz : ticks)
+            g.fillRect (std::round (xFor (hz)), area.getY(), 1.0f, area.getHeight());
 
-        // Axis labels.
-        for (double v = low; v <= high + 1.0e-6; v += step)
+        // Axis labels, with a decimal only when the step needs one.
+        const int decimals = step < 1.0 ? 1 : 0;
+        for (const auto v : levels)
         {
+            const auto number = decimals > 0 ? juce::String (v, decimals) : juce::String (juce::roundToInt (v));
             const auto label = kind == Kind::phase
-                                   ? juce::String (juce::roundToInt (v)) + juce::String::fromUTF8 ("\xc2\xb0")
-                                   : (v > 0 ? "+" : "") + juce::String (juce::roundToInt (v));
+                                   ? number + juce::String::fromUTF8 ("\xc2\xb0")
+                                   : (v > 0 ? "+" : "") + number;
             Ui::text (g, label, { 0.0f, yFor (v) - 6.0f, area.getX() - 6.0f, 12.0f }, monoFont(), Theme::phLabel(),
                       juce::Justification::centredRight);
         }
 
-        for (const auto hz : gridHz)
-            if (hz >= from * 0.999 && hz <= to * 1.001)
-                Ui::text (g, hz >= 1000.0 ? juce::String (juce::roundToInt (hz / 1000.0)) + "K" : juce::String (juce::roundToInt (hz)),
-                          { xFor (hz) - 20.0f, area.getBottom() + 4.0f, 40.0f, 14.0f }, monoFont(), Theme::phLabel(),
-                          juce::Justification::centred);
-
-        if (result == nullptr || ! result->ok())
+        // Each frequency under its line, unless it would run into the one before: a narrow plot
+        // labels every other line, or fewer, rather than writing them over one another.
         {
+            float lastRight = -1.0e9f;
+
+            for (const auto hz : ticks)
+            {
+                const auto label = hz >= 1000.0 ? juce::String (hz / 1000.0, std::fmod (hz, 1000.0) > 0.0 ? 1 : 0) + "K"
+                                                : juce::String (juce::roundToInt (hz));
+                const float width = juce::GlyphArrangement::getStringWidth (monoFont(), label);
+                const float left = xFor (hz) - width * 0.5f;
+
+                if (left < lastRight + 6.0f)
+                    continue;
+
+                Ui::text (g, label, { xFor (hz) - 20.0f, area.getBottom() + 4.0f, 40.0f, 14.0f }, monoFont(), Theme::phLabel(),
+                          juce::Justification::centred);
+                lastRight = left + width;
+            }
+        }
+
+        // The live result, unless its row has it hidden; hidden with nothing saved shown,
+        // the grid stands empty rather than asking for a run there is already.
+        const bool live = result != nullptr && result->ok() && liveShown;
+
+        if (! live && overlays.empty())
+        {
+            if (result != nullptr && result->ok())
+                return;
+
             Ui::text (g, result == nullptr ? "Press RUN to measure the current sheet." : result->error, area,
                       Ui::medium (8.2f), result == nullptr ? Theme::phLabel() : Theme::error(),
                       juce::Justification::centred);
@@ -256,6 +464,37 @@ namespace Celine
 
         g.saveState();
         g.reduceClipRegion (area.toNearestInt());
+
+        // The captures first, under the live curve, each against its own frequencies.
+        for (const auto& overlay : overlays)
+        {
+            if (overlay.result == nullptr || ! overlay.result->ok())
+                continue;
+
+            const auto& r = *overlay.result;
+            const auto& values = kind == Kind::phase ? r.phaseDegrees : r.levelDb.front();
+            juce::Path path;
+            bool drawing = false;
+
+            for (size_t i = 0; i < values.size() && i < r.frequencies.size(); ++i)
+            {
+                if (! std::isfinite (values[i]))
+                {
+                    drawing = false;
+                    continue;
+                }
+
+                const juce::Point<float> p { xFor (r.frequencies[i]), yFor (values[i]) };
+                if (drawing)
+                    path.lineTo (p);
+                else
+                    path.startNewSubPath (p);
+                drawing = true;
+            }
+
+            g.setColour (overlay.colour);
+            g.strokePath (path, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved));
+        }
 
         const auto drawCurve = [&] (const std::vector<double>& values, juce::Colour colour, float thickness, int harmonicOrder)
         {
@@ -276,10 +515,7 @@ namespace Celine
                 const juce::Point<float> p { xFor (result->frequencies[i]), yFor (values[i]) };
                 if (drawing)
                 {
-                    if (kind == Kind::phase && std::abs (values[i] - values[i - 1]) > 180.0)
-                        path.startNewSubPath (p);
-                    else
-                        path.lineTo (p);
+                    path.lineTo (p);
                 }
                 else
                 {
@@ -312,11 +548,13 @@ namespace Celine
             }
         };
 
-        if (kind == Kind::phase)
-            drawCurve (result->phaseDegrees, Theme::phInk(), 1.5f, 1);
-        else if (kind == Kind::magnitude)
+        // Without a live result, only the saved ones are drawn. The live one is the accent on
+        // both plots, as its row in the responses is.
+        if (live && kind == Kind::phase)
+            drawCurve (result->phaseDegrees, Theme::accent(), 1.5f, 1);
+        else if (live && kind == Kind::magnitude)
             drawCurve (result->levelDb.front(), Theme::accent(), 2.0f, 1);
-        else
+        else if (live)
             for (int n = static_cast<int> (result->levelDb.size()); n >= 1; --n)
                 if ((shown >> (n - 1)) & 1u)
                     drawCurve (result->levelDb[static_cast<size_t> (n - 1)], colourFor (n), n == 1 ? 2.0f : 1.5f, n);
@@ -336,17 +574,15 @@ namespace Celine
                 }
             };
 
-            if (kind == Kind::magnitude)
-                dot (result->levelAt (1, cursorHz), Theme::phInk());
-            else if (kind == Kind::phase)
-            {
-                const auto& f = result->frequencies;
-                const auto i = static_cast<size_t> (juce::jlimit (0, static_cast<int> (f.size()) - 1,
-                    juce::roundToInt (std::log (cursorHz / f.front()) / std::log (f.back() / f.front())
-                                      * static_cast<double> (f.size() - 1))));
-                dot (result->phaseDegrees[i], Theme::accent());
-            }
-            else
+            for (const auto& overlay : overlays)
+                if (overlay.result != nullptr && overlay.result->ok())
+                    dot (kind == Kind::phase ? phaseAt (*overlay.result, cursorHz) : overlay.result->levelAt (1, cursorHz), overlay.colour);
+
+            if (live && kind == Kind::magnitude)
+                dot (result->levelAt (1, cursorHz), Theme::accent());
+            else if (live && kind == Kind::phase)
+                dot (phaseAt (*result, cursorHz), Theme::accent());
+            else if (live)
                 for (int n = 1; n <= static_cast<int> (result->levelDb.size()); ++n)
                     if ((shown >> (n - 1)) & 1u)
                         dot (result->levelAt (n, cursorHz), colourFor (n));
@@ -357,7 +593,7 @@ namespace Celine
 
     void BenchPlot::mouseMove (const juce::MouseEvent& e)
     {
-        const bool inside = plotArea().contains (e.position) && result != nullptr && result->ok();
+        const bool inside = plotArea().contains (e.position) && axisResult() != nullptr;
         const double hz = inside ? hzAt (e.position.x) : 0.0;
 
         if (onCursorMoved)
@@ -378,6 +614,16 @@ namespace Celine
     OperatingPointTable::OperatingPointTable (Mode m) : mode (m)
     {
         content.mode = m;
+        content.onPoint = [this] (const Bench::OnSheet& on)
+        {
+            if (onPoint != nullptr)
+                onPoint (on);
+        };
+        content.onChoose = [this] (const Bench::OnSheet& on)
+        {
+            if (onChoose != nullptr)
+                onChoose (on);
+        };
         viewport.setViewedComponent (&content, false);
         viewport.setScrollBarsShown (true, false);
         viewport.setWantsKeyboardFocus (false);
@@ -386,6 +632,8 @@ namespace Celine
 
     void OperatingPointTable::setResult (std::shared_ptr<const Bench::OperatingPointResult> r)
     {
+        content.hovered = content.chosen = -1;
+        content.report();
         result = std::move (r);
         content.result = result;
         updateContentSize();
@@ -398,6 +646,8 @@ namespace Celine
         if (warningsOnly == only)
             return;
 
+        content.hovered = content.chosen = -1;
+        content.report();
         warningsOnly = only;
         content.warningsOnly = only;
         updateContentSize();
@@ -423,8 +673,12 @@ namespace Celine
                 rows = static_cast<int> (result->devices.size());
         }
 
+        // The rows run the whole width, and stop short of a scrollbar only when there is one:
+        // getMaximumVisibleWidth() always leaves room for it, which left a chosen row's fill
+        // short of the table's edge.
         const int rowH = mode == Mode::nodes ? opNodeRowHeight : opDeviceRowHeight;
-        const int w = juce::jmax (1, viewport.getMaximumVisibleWidth());
+        const bool scrolls = rows * rowH > viewport.getHeight();
+        const int w = juce::jmax (1, scrolls ? viewport.getMaximumVisibleWidth() : viewport.getWidth());
         const int h = juce::jmax (viewport.getHeight(), rows * rowH);
         content.setSize (w, h);
     }
@@ -467,10 +721,133 @@ namespace Celine
             const auto c = computeDeviceColumns (cols.getWidth());
             Ui::text (g, "PART", cols.removeFromLeft (c.partW), font, Theme::phDim());
             Ui::text (g, "DEVICE", cols.removeFromLeft (c.deviceW), font, Theme::phDim());
-            Ui::text (g, "TERMINALS", cols.removeFromLeft (c.termsW), font, Theme::phDim());
-            Ui::text (g, "BIAS", cols.removeFromLeft (c.biasW), font, Theme::phDim());
+            if (c.termsW > 0.0f)
+                Ui::text (g, "TERMINALS", cols.removeFromLeft (c.termsW), font, Theme::phDim());
+            if (c.biasW > 0.0f)
+                Ui::text (g, "BIAS", cols.removeFromLeft (c.biasW), font, Theme::phDim());
             Ui::text (g, "STATUS", cols, font, Theme::phDim(), juce::Justification::centredRight);
         }
+    }
+
+    void OperatingPointTable::clearChoice()
+    {
+        if (content.chosen < 0)
+            return;
+
+        content.chosen = -1;
+        content.repaint();
+    }
+
+    void OperatingPointTable::chooseRow (int row)
+    {
+        content.chosen = row;
+        content.repaint();
+
+        if (row < 0)
+            return;
+
+        const int rowH = mode == Mode::nodes ? opNodeRowHeight : opDeviceRowHeight;
+        const int top = row * rowH;
+        const int shownTop = viewport.getViewPositionY();
+        const int shownHeight = viewport.getViewHeight();
+
+        if (top < shownTop)
+            viewport.setViewPosition (0, top);
+        else if (top + rowH > shownTop + shownHeight)
+            viewport.setViewPosition (0, top + rowH - shownHeight);
+    }
+
+    int OperatingPointTable::rowOfElement (int elementId) const
+    {
+        if (result == nullptr || ! result->ok() || mode != Mode::devices)
+            return -1;
+
+        int shown = 0;
+        for (const auto& d : result->devices)
+        {
+            if (warningsOnly && ! d.warning)
+                continue;
+
+            if (d.elementId == elementId)
+                return shown;
+
+            ++shown;
+        }
+
+        return -1;
+    }
+
+    Bench::OnSheet OperatingPointTable::Content::onSheetAt (int row) const
+    {
+        if (result == nullptr || ! result->ok() || row < 0)
+            return {};
+
+        if (mode == Mode::nodes)
+        {
+            if (! juce::isPositiveAndBelow (row, static_cast<int> (result->nodes.size())))
+                return {};
+
+            const auto& node = result->nodes[static_cast<size_t> (row)];
+            return { node.elementIds, node.wireIds };
+        }
+
+        int shown = 0;
+        for (const auto& d : result->devices)
+        {
+            if (warningsOnly && ! d.warning)
+                continue;
+
+            if (shown++ == row)
+                return { { d.elementId }, {} };
+        }
+
+        return {};
+    }
+
+    int OperatingPointTable::Content::rowAt (int y) const
+    {
+        const int rowH = mode == Mode::nodes ? opNodeRowHeight : opDeviceRowHeight;
+        const int row = y >= 0 ? y / rowH : -1;
+        return onSheetAt (row).empty() ? -1 : row;
+    }
+
+    void OperatingPointTable::Content::report()
+    {
+        if (onPoint != nullptr)
+            onPoint (onSheetAt (hovered >= 0 ? hovered : chosen));
+    }
+
+    void OperatingPointTable::Content::setHovered (int row)
+    {
+        if (row == hovered)
+            return;
+
+        hovered = row;
+        repaint();
+        report();
+    }
+
+    void OperatingPointTable::Content::mouseMove (const juce::MouseEvent& e)
+    {
+        setHovered (rowAt (e.y));
+    }
+
+    void OperatingPointTable::Content::mouseExit (const juce::MouseEvent&)
+    {
+        setHovered (-1);
+    }
+
+    void OperatingPointTable::Content::mouseDown (const juce::MouseEvent& e)
+    {
+        // A click shows the row on the sheet; a click on the row shown puts it away.
+        const int row = rowAt (e.y);
+        chosen = row == chosen ? -1 : row;
+
+        if (onChoose != nullptr)
+            onChoose (onSheetAt (chosen));
+
+        repaint();
+        report();
     }
 
     void OperatingPointTable::Content::paint (juce::Graphics& g)
@@ -523,6 +900,12 @@ namespace Celine
                     g.fillRect (r);
                 }
 
+                if (row == hovered || row == chosen)
+                {
+                    g.setColour (Theme::selected().withAlpha (row == chosen ? 0.22f : 0.12f));
+                    g.fillRect (r);
+                }
+
                 g.setColour (Theme::phRule().withAlpha (0.45f));
                 g.fillRect (r.getX(), r.getBottom() - 1.0f, r.getWidth(), 1.0f);
 
@@ -531,9 +914,11 @@ namespace Celine
                 const float voltW = 88.0f;
                 const float netW = std::max (60.0f, cols.getWidth() - roleW - voltW - 12.0f);
 
-                g.setColour (node.isRail ? Theme::phInk() : Theme::phLabel());
-                g.setFont (mono);
-                g.drawText (node.name, cols.removeFromLeft (netW).toNearestInt(), juce::Justification::centredLeft, true);
+                // What is on the net, not the engine's "n3".
+                g.setColour (node.isRail || row == hovered || row == chosen ? Theme::phInk() : Theme::phLabel());
+                g.setFont (Ui::medium (7.8f));
+                g.drawText (node.description.isNotEmpty() ? node.description : node.name,
+                            cols.removeFromLeft (netW).withTrimmedRight (8.0f).toNearestInt(), juce::Justification::centredLeft, true);
 
                 Ui::text (g, Bench::formatVolts (node.volts), cols.removeFromLeft (voltW), mono,
                           node.isRail ? Theme::accent() : Theme::phInk(), juce::Justification::centredRight);
@@ -572,6 +957,12 @@ namespace Celine
             else if (row % 2 == 1)
             {
                 g.setColour (Theme::phTile().withAlpha (0.35f));
+                g.fillRect (r);
+            }
+
+            if (row == hovered || row == chosen)
+            {
+                g.setColour (Theme::selected().withAlpha (row == chosen ? 0.22f : 0.12f));
                 g.fillRect (r);
             }
 
@@ -614,13 +1005,15 @@ namespace Celine
                 g.drawText (d.kind, devArea.toNearestInt(), juce::Justification::centredLeft, true);
             }
 
-            // 3. TERMINALS (aligned stacked key-over-value slots)
-            drawStackedReadings (g, cols.removeFromLeft (c.termsW).withTrimmedRight (8.0f),
-                                 d.terminals, 3, Theme::phInk());
+            // 3. TERMINALS (aligned stacked key-over-value slots), where there is room
+            if (c.termsW > 0.0f)
+                drawStackedReadings (g, cols.removeFromLeft (c.termsW).withTrimmedRight (8.0f),
+                                     d.terminals, 3, Theme::phInk());
 
-            // 4. BIAS deltas (aligned stacked key-over-value slots)
-            drawStackedReadings (g, cols.removeFromLeft (c.biasW).withTrimmedRight (8.0f),
-                                 d.deltas, 2, d.warning ? Theme::warning() : Theme::phLabel());
+            // 4. BIAS deltas (aligned stacked key-over-value slots), where there is room
+            if (c.biasW > 0.0f)
+                drawStackedReadings (g, cols.removeFromLeft (c.biasW).withTrimmedRight (8.0f),
+                                     d.deltas, 2, d.warning ? Theme::warning() : Theme::phLabel());
 
             // 5. STATUS badge
             const auto badgeText = compactStatusNote (d.note);
@@ -659,29 +1052,33 @@ namespace Celine
     //==========================================================================
     struct TestPage::Runner : juce::Thread
     {
+        /** The page is held by a SafePointer made here, on the message thread: a SafePointer
+            registers with the component, which is not safe to do from the worker. The progress
+            it writes is the page's, which outlives the thread (the page stops it on the way out). */
         Runner (TestPage& p, Tab t, std::unique_ptr<SchematicModel::Schematic> s, std::vector<float> pos, double rate,
                 Bench::Settings set)
-            : juce::Thread ("Celine bench"), page (&p), tab (t), schematic (std::move (s)), positions (std::move (pos)),
-              sampleRate (rate), settings (set)
+            : juce::Thread ("Celine bench"), page (&p), progress (&p.progress), tab (t), schematic (std::move (s)),
+              positions (std::move (pos)), sampleRate (rate), settings (set)
         {
         }
 
         void run() override
         {
             auto result = std::make_shared<const Bench::Result> (Bench::measure (
-                *schematic, positions, sampleRate, settings, &page->progress, [this] { return threadShouldExit(); }));
+                *schematic, positions, sampleRate, settings, progress, [this] { return threadShouldExit(); }));
 
             if (threadShouldExit())
                 return;
 
-            juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<TestPage> (page), result, t = tab]
+            juce::MessageManager::callAsync ([safe = page, result, t = tab]
             {
                 if (safe != nullptr)
                     safe->finished (result, t);
             });
         }
 
-        TestPage* page;
+        juce::Component::SafePointer<TestPage> page;
+        std::atomic<float>* progress;
         Tab tab;
         std::unique_ptr<SchematicModel::Schematic> schematic;
         std::vector<float> positions;
@@ -698,35 +1095,48 @@ namespace Celine
         tabBar.setItems ({
             { "SWEEP",           "Linear magnitude and phase response" },
             { "HAMMERSTEIN",     "Harmonic orders separated by synchronised sweep" },
-            { "OPERATING POINT", "DC bias points, node voltages, and polarity checks" }
+            { "WAVEFORM",        "A sine, square, triangle or saw through the circuit, input beside output" },
+            { "OPERATING POINT", "DC bias points, node voltages, and polarity checks", "OP POINT" }
         });
         tabBar.setSelected (0, juce::dontSendNotification);
         tabBar.onSelect = [this] (int index)
         {
-            showTab (static_cast<Tab> (juce::jlimit (0, 2, index)));
+            showTab (static_cast<Tab> (juce::jlimit (0, 3, index)));
         };
         addAndMakeVisible (tabBar);
 
         // Exact LEAN NumberBox controls: vertical drag, Shift fine, double-click reset, right-click manual entry.
-        levelBox.setRange (-40.0f, 10.0f, -10.0f, 1, "DBU");
-        levelBox.setValue (static_cast<float> (currentSettings.levelDbu));
-        levelBox.onChange = [this] (float v) { currentSettings.levelDbu = static_cast<double> (v); };
-        levelBox.setTooltip ("Sweep level at the circuit input (drag, Shift fine, double-click reset, right-click type)");
+        levelBox.onChange = [this] (float v) { currentSettings.levelDbu = LevelUnit::fromShown (static_cast<double> (v), getLevelUnit()); };
+
+        // What the levels read in, beside SWEEP SETTINGS and WAVEFORM's SIGNAL: dBu, the
+        // studio's; dB of full scale, the plugin's own; or a sine's peak volts, what the
+        // circuit sees. Each names the same level at the circuit's input.
+        unitChooser.setWantsKeyboardFocus (false);
+        unitChooser.onClick = [this]
+        {
+            LevelUnit::showMenu (unitChooser, getLevelUnit(), [safe = juce::Component::SafePointer<TestPage> (this)] (LevelUnit::Unit unit)
+            {
+                if (safe != nullptr)
+                    safe->setLevelUnit (unit);
+            });
+        };
+        addAndMakeVisible (unitChooser);
+        refreshLevelUnit();
 
         fromBox.setRange (10.0f, 200.0f, 20.0f, 0, "HZ");
         fromBox.setValue (static_cast<float> (currentSettings.fromHz));
         fromBox.onChange = [this] (float v) { currentSettings.fromHz = static_cast<double> (v); };
-        fromBox.setTooltip ("Start frequency (drag, Shift fine, double-click reset, right-click type)");
+        fromBox.setTooltip ("The frequency the sweep starts at. Drag to change it, Shift for finer steps, double-click to reset, right-click to type");
 
         toBox.setRange (2000.0f, 22000.0f, 20000.0f, 0, "HZ");
         toBox.setValue (static_cast<float> (currentSettings.toHz));
         toBox.onChange = [this] (float v) { currentSettings.toHz = static_cast<double> (v); };
-        toBox.setTooltip ("End frequency (drag, Shift fine, double-click reset, right-click type)");
+        toBox.setTooltip ("The frequency the sweep ends at. Drag to change it, Shift for finer steps, double-click to reset, right-click to type");
 
         lengthBox.setRange (0.5f, 10.0f, 2.0f, 1, "S");
         lengthBox.setValue (static_cast<float> (currentSettings.seconds));
         lengthBox.onChange = [this] (float v) { currentSettings.seconds = static_cast<double> (v); };
-        lengthBox.setTooltip ("Sweep duration in seconds (longer improves harmonic separation)");
+        lengthBox.setTooltip ("How long the sweep lasts, in seconds: a longer one separates the harmonics better");
 
         ordersBox.setRange (2.0f, 8.0f, 5.0f, 0, {});
         ordersBox.setValue (static_cast<float> (currentSettings.orders));
@@ -766,6 +1176,7 @@ namespace Celine
         opFilterBar.onSelect = [this] (int index)
         {
             opDevicesTable.setWarningsOnly (index == 1);
+            opDevicesTable.chooseRow (inspectedElement > 0 ? opDevicesTable.rowOfElement (inspectedElement) : -1);
         };
         addAndMakeVisible (opFilterBar);
 
@@ -776,20 +1187,109 @@ namespace Celine
         runButton.onClick = [this] { run(); };
         addAndMakeVisible (runButton);
 
+        // Beside RUN, as the quieter of the two: what was measured, taken away.
+        exportButton.setName ("Export");
+        exportButton.setWantsKeyboardFocus (false);
+        exportButton.setTooltip ("Export the measurement shown, as a CSV table or a PNG picture");
+        exportButton.onClick = [this] { showExportMenu(); };
+        addAndMakeVisible (exportButton);
+
         for (auto* plot : { &magnitude, &phase, &harmonics })
         {
             plot->onCursorMoved = [this] (double hz)
             {
                 for (auto* other : { &magnitude, &phase, &harmonics })
                     other->setCursor (hz);
+                responsesPanel.setCursor (hz);
 
                 refreshReadouts();
             };
             addAndMakeVisible (*plot);
         }
 
+        // The zoom. The frequency bar moves every plot's frequency axis together, so a
+        // magnitude and its phase always line up; each scale bar its own plot's scale.
+        frequencyBar.setTooltip ("Frequency shown: drag a dot to move that end, drag between them to slide, double-click for the whole sweep");
+        frequencyBar.onChange = [this] (double lo, double hi)
+        {
+            for (auto* plot : { &magnitude, &phase, &harmonics })
+                plot->setFrequencyView (lo, hi);
+        };
+        addAndMakeVisible (frequencyBar);
+
+        addChildComponent (responsesPanel);
+        responsesPanel.onChanged = [this]
+        {
+            refreshResponses();
+            refreshReadouts();
+        };
+        responsesPanel.onClear = [this] { clearSweep(); };
+        responsesPanel.suggestName = [this]
+        {
+            const auto name = processorRef.presetName.trim();
+            return name.isNotEmpty() ? name : juce::String ("Untitled sheet");
+        };
+        responsesPanel.describe = [this] (const Bench::Result& r)
+        {
+            juce::String text = LevelUnit::format (r.settings.levelDbu, getLevelUnit());
+            if (r.heldSamples > 0)
+                text << "  |  " << r.heldSamples << " HELD";
+            return text;
+        };
+        refreshResponses();
+
+        addChildComponent (waveformView);
+        waveformView.onStatusChanged = [this]
+        {
+            refreshStatus();
+            repaint();
+        };
+
+        for (auto [bar, plot, what] : { std::tuple { &magnitudeBar, &magnitude, "Level shown, in dB" },
+                                        std::tuple { &phaseBar, &phase, "Phase shown, in degrees" },
+                                        std::tuple { &harmonicsBar, &harmonics, "Level shown, in dB" } })
+        {
+            bar->setTooltip (juce::String (what) + ": drag a dot to move that end, drag between them to slide, double-click for the whole range");
+            bar->onChange = [target = plot] (double lo, double hi) { target->setValueView (lo, hi); };
+            addAndMakeVisible (*bar);
+        }
+
         addAndMakeVisible (opDevicesTable);
         addAndMakeVisible (opNodesTable);
+        addChildComponent (opInspector);
+
+        for (auto* table : { &opDevicesTable, &opNodesTable })
+        {
+            // The row under the pointer, else the one clicked, in either table.
+            table->onPoint = [this] (const Bench::OnSheet& on)
+            {
+                if (onHighlight != nullptr)
+                    onHighlight (on.empty() ? chosenOnSheet : on);
+            };
+
+            // One row shown at a time, across both tables, and inspected.
+            table->onChoose = [this, table] (const Bench::OnSheet& on)
+            {
+                (table == &opDevicesTable ? opNodesTable : opDevicesTable).clearChoice();
+                chosenOnSheet = on;
+
+                inspectedElement = -1;
+                inspectedNet = {};
+
+                if (const int row = table->getChosenRow(); row >= 0 && opResult != nullptr)
+                {
+                    if (table == &opNodesTable && juce::isPositiveAndBelow (row, static_cast<int> (opResult->nodes.size())))
+                        inspectedNet = opResult->nodes[static_cast<size_t> (row)].name;
+                    else if (table == &opDevicesTable && ! on.elementIds.empty())
+                        inspectedElement = on.elementIds.front();
+                }
+
+                inspectedChanged();
+
+                if (! on.empty() && onShow != nullptr)
+                    onShow (on);
+            };
+        }
         showTab (Tab::sweep);
     }
 
@@ -809,19 +1309,126 @@ namespace Celine
         stopTimer();
     }
 
+    void TestPage::clearSweep()
+    {
+        // Only the sweep's own run: a measurement under way goes on, and HAMMERSTEIN keeps its.
+        results[static_cast<size_t> (Tab::sweep)] = nullptr;
+        responsesPanel.setLive (nullptr);
+        magnitude.setResult (nullptr);
+        phase.setResult (nullptr);
+        refreshResponses();
+
+        if (runner == nullptr)
+            refreshStatus();
+
+        refreshReadouts();
+        repaint();
+    }
+
+    void TestPage::refreshResponses()
+    {
+        std::vector<BenchPlot::Overlay> overlays;
+        for (const auto& c : processorRef.savedResponses)
+            if (c.shown && c.result != nullptr)
+                overlays.push_back ({ c.result, Theme::traceColour (c.colour) });
+
+        magnitude.setOverlays (overlays);
+        phase.setOverlays (std::move (overlays));
+        magnitude.setLiveShown (responsesPanel.isLiveShown());
+        phase.setLiveShown (responsesPanel.isLiveShown());
+    }
+
+    void TestPage::pickOnSheet (int elementId, int wireId)
+    {
+        if (tab != Tab::operatingPoint || opResult == nullptr || ! opResult->ok())
+            return;
+
+        inspectedElement = -1;
+        inspectedNet = {};
+
+        if (elementId > 0)
+        {
+            // A drawn Node is a name for its net: picked, it is the net.
+            const auto* element = processorRef.getSchematic().findElement (elementId);
+            const auto* part = opResult->findPart (elementId);
+
+            if (element != nullptr && element->type == SchematicModel::ElementType::Node && part != nullptr
+                && ! part->pins.empty() && opResult->nodeNamed (part->pins.front().netName) >= 0)
+                inspectedNet = part->pins.front().netName;
+            else if (part != nullptr)
+                inspectedElement = elementId;
+        }
+        else if (const int node = wireId > 0 ? opResult->nodeWithWire (wireId) : -1; node >= 0)
+        {
+            inspectedNet = opResult->nodes[static_cast<size_t> (node)].name;
+        }
+
+        applyInspected();
+    }
+
+    void TestPage::applyInspected()
+    {
+        const int node = opResult != nullptr && inspectedNet.isNotEmpty() ? opResult->nodeNamed (inspectedNet) : -1;
+
+        if (node < 0)
+            inspectedNet = {};
+
+        if (opResult == nullptr || opResult->findPart (inspectedElement) == nullptr)
+            inspectedElement = -1;
+
+        opDevicesTable.chooseRow (inspectedElement > 0 ? opDevicesTable.rowOfElement (inspectedElement) : -1);
+        opNodesTable.chooseRow (node);
+
+        if (inspectedElement > 0)
+            chosenOnSheet = { { inspectedElement }, {} };
+        else if (node >= 0)
+            chosenOnSheet = { opResult->nodes[static_cast<size_t> (node)].elementIds, opResult->nodes[static_cast<size_t> (node)].wireIds };
+        else
+            chosenOnSheet = {};
+
+        if (tab == Tab::operatingPoint && onHighlight != nullptr)
+            onHighlight (chosenOnSheet);
+
+        inspectedChanged();
+    }
+
+    void TestPage::inspectedChanged()
+    {
+        const auto inspected = getInspected();
+        opInspector.show (inspected.result, &processorRef.getSchematic(), inspected.elementId, inspected.node);
+
+        if (onInspectedChanged != nullptr)
+            onInspectedChanged();
+    }
+
+    TestPage::Inspected TestPage::getInspected() const
+    {
+        if (tab != Tab::operatingPoint || opResult == nullptr || ! opResult->ok())
+            return {};
+
+        return { opResult, inspectedElement, inspectedNet.isNotEmpty() ? opResult->nodeNamed (inspectedNet) : -1 };
+    }
+
     void TestPage::sheetChanged()
     {
         stop();
+        waveformView.clear();
         results = {};
+        responsesPanel.setLive (nullptr);
         opResult.reset();
         magnitude.setResult (nullptr);
         phase.setResult (nullptr);
         harmonics.setResult (nullptr);
+        chosenOnSheet = {};
+        inspectedElement = -1;
+        inspectedNet = {};
         opDevicesTable.setResult (nullptr);
         opNodesTable.setResult (nullptr);
         status = {};
         runButton.setEnabled (true);
         repaint();
+
+        inspectedChanged();
     }
 
     void TestPage::runOperatingPoint()
@@ -836,31 +1443,14 @@ namespace Celine
 
         opResult = std::make_shared<const Bench::OperatingPointResult> (
             Bench::analyseOperatingPoint (processorRef.getSchematic(), positions, rate));
+        chosenOnSheet = {};
         opDevicesTable.setResult (opResult);
         opNodesTable.setResult (opResult);
 
-        if (! opResult->ok())
-        {
-            status = opResult->error;
-            statusIsError = true;
-        }
-        else
-        {
-            int warnings = 0;
-            for (const auto& d : opResult->devices)
-                if (d.warning)
-                    ++warnings;
+        // What was inspected stays, where the new analysis still has it.
+        applyInspected();
 
-            const auto devCount = opResult->devices.size();
-            const auto nodeCount = opResult->nodes.size();
-            status = (opResult->converged ? juce::String ("DC CONVERGED") : juce::String ("DC DID NOT CONVERGE"))
-                   + "  |  " + juce::String (devCount) + (devCount == 1 ? " DEVICE" : " DEVICES")
-                   + "  |  " + juce::String (nodeCount) + (nodeCount == 1 ? " NODE" : " NODES");
-            if (warnings > 0)
-                status << "  |  " << warnings << (warnings == 1 ? " ALERT" : " ALERTS");
-            statusIsError = ! opResult->converged || warnings > 0;
-        }
-
+        refreshStatus();
         repaint();
     }
 
@@ -869,6 +1459,12 @@ namespace Celine
         if (tab == Tab::operatingPoint)
         {
             runOperatingPoint();
+            return;
+        }
+
+        if (tab == Tab::waveform)
+        {
+            waveformView.run();
             return;
         }
 
@@ -917,22 +1513,72 @@ namespace Celine
         results[static_cast<size_t> (measured)] = r;
         runButton.setEnabled (true);
 
-        if (! r->ok())
+        if (measured == Tab::sweep)
         {
-            status = r->error;
-            statusIsError = true;
-        }
-        else
-        {
-            status = "LAST RUN " + juce::String (r->settings.seconds, 1) + " S AT " + juce::String (r->settings.levelDbu, 1)
-                   + " DBU  |  " + juce::String (r->sampleRate / 1000.0, 1) + " KHZ";
-            statusIsError = r->heldSamples > 0;
-
-            if (r->heldSamples > 0)
-                status << "  |  " << r->heldSamples << " SAMPLES HELD";
+            responsesPanel.setLive (r);
+            refreshResponses();
         }
 
         showTab (tab);
+    }
+
+    void TestPage::refreshStatus()
+    {
+        // The status line is the shown tab's: its last run, or nothing yet.
+        status = {};
+        statusIsError = false;
+
+        if (tab == Tab::operatingPoint)
+        {
+            if (opResult == nullptr)
+                return;
+
+            if (! opResult->ok())
+            {
+                status = opResult->error;
+                statusIsError = true;
+                return;
+            }
+
+            int warnings = 0;
+            for (const auto& d : opResult->devices)
+                if (d.warning)
+                    ++warnings;
+
+            const auto devCount = opResult->devices.size();
+            const auto nodeCount = opResult->nodes.size();
+            status = (opResult->converged ? juce::String ("DC CONVERGED") : juce::String ("DC DID NOT CONVERGE"))
+                   + "  |  " + juce::String (devCount) + (devCount == 1 ? " DEVICE" : " DEVICES")
+                   + "  |  " + juce::String (nodeCount) + (nodeCount == 1 ? " NODE" : " NODES");
+            if (warnings > 0)
+                status << "  |  " << warnings << (warnings == 1 ? " ALERT" : " ALERTS");
+            statusIsError = ! opResult->converged || warnings > 0;
+            return;
+        }
+
+        if (tab == Tab::waveform)
+        {
+            status = waveformView.getStatus();
+            statusIsError = waveformView.isStatusError();
+            return;
+        }
+
+        if (const auto& r = results[static_cast<size_t> (tab)]; r != nullptr)
+        {
+            status = r->ok() ? describeRun (*r) : r->error;
+            statusIsError = ! r->ok() || r->heldSamples > 0;
+        }
+    }
+
+    juce::String TestPage::describeRun (const Bench::Result& r) const
+    {
+        juce::String text = juce::String (r.settings.seconds, 1) + " S AT " + LevelUnit::format (r.settings.levelDbu, getLevelUnit())
+                          + "  |  " + juce::String (r.sampleRate / 1000.0, 0) + " KHZ";
+
+        if (r.heldSamples > 0)
+            text << "  |  " << r.heldSamples << " HELD";
+
+        return text;
     }
 
     void TestPage::showTab (Tab t)
@@ -942,12 +1588,29 @@ namespace Celine
 
         const bool isSweep = tab == Tab::sweep;
         const bool isHarm = tab == Tab::hammerstein;
+        const bool isWave = tab == Tab::waveform;
         const bool isOp = tab == Tab::operatingPoint;
 
         runButton.setButtonText (isOp ? "ANALYSE" : "RUN");
 
         for (auto* box : { &levelBox, &fromBox, &toBox, &lengthBox })
-            box->setVisible (! isOp);
+            box->setVisible (isSweep || isHarm);
+
+        // WAVEFORM is a page of its own; the level's unit switch sits on its heading too.
+        waveformView.setVisible (isWave);
+        responsesPanel.setVisible (isSweep);
+
+        unitChooser.setVisible (! isOp);
+
+        // Unless a measurement is under way, which says how far it has got.
+        if (runner == nullptr)
+            refreshStatus();
+
+        // Nothing is pointed out on the sheet but from the operating point's tables.
+        if (! isOp && onHighlight != nullptr)
+            onHighlight ({});
+        else if (isOp && onHighlight != nullptr)
+            onHighlight (chosenOnSheet);
 
         ordersBox.setVisible (isHarm);
         for (int i = 0; i < 8; ++i)
@@ -956,12 +1619,23 @@ namespace Celine
         opFilterBar.setVisible (isOp);
         opDevicesTable.setVisible (isOp);
         opNodesTable.setVisible (isOp);
+        opInspector.setVisible (isOp);
 
         magnitude.setVisible (isSweep);
         phase.setVisible (isSweep);
         harmonics.setVisible (isHarm);
+        magnitudeBar.setVisible (isSweep);
+        phaseBar.setVisible (isSweep);
+        harmonicsBar.setVisible (isHarm);
+        frequencyBar.setVisible (isSweep || isHarm);
 
-        if (! isOp)
+        if (isWave)
+        {
+            // Played on first sight, as the operating point is worked out.
+            if (! waveformView.hasResult() && ! waveformView.isRunning())
+                waveformView.run();
+        }
+        else if (! isOp)
         {
             const auto& result = results[static_cast<size_t> (tab)];
             magnitude.setResult (isSweep ? result : nullptr);
@@ -974,8 +1648,58 @@ namespace Celine
             runOperatingPoint();
         }
 
+        // The inspector shows only on the operating point's tab.
+        inspectedChanged();
+
         resized();
         repaint();
+    }
+
+    LevelUnit::Unit TestPage::getLevelUnit() const noexcept
+    {
+        return LevelUnit::fromStored (processorRef.benchLevelUnit);
+    }
+
+    void TestPage::setLevelUnit (LevelUnit::Unit unit)
+    {
+        processorRef.benchLevelUnit = static_cast<int> (unit);
+        refreshLevelUnit();
+        waveformView.refreshLevelUnit();
+        responsesPanel.refresh();
+
+        // The status line names the unit too.
+        refreshStatus();
+        repaint();
+    }
+
+    void TestPage::refreshLevelUnit()
+    {
+        // The same span of level in every unit: -40 to +10 dBu.
+        const auto unit = getLevelUnit();
+        LevelUnit::setRangeOf (levelBox, unit);
+        levelBox.setValue (static_cast<float> (LevelUnit::shown (currentSettings.levelDbu, unit)));
+        levelBox.setTooltip ("The sweep's level at the circuit's input, " + LevelUnit::meaning (unit)
+                             + ". Drag to change it, Shift for finer steps, double-click to reset, right-click to type");
+
+        unitChooser.setText (LevelUnit::name (unit));
+        unitChooser.setTooltip ("What the bench's levels read in: dBu, dB of full scale or volts peak. Now " + LevelUnit::meaning (unit));
+    }
+
+    juce::PopupMenu TestPage::exportMenu()
+    {
+        const auto ellipsis = juce::String::fromUTF8 ("\xe2\x80\xa6");
+        juce::PopupMenu menu;
+
+        // TODO: write the shown tab's result: CSV of the curves or tables, PNG of the plots.
+        // Nothing is wired up yet, by design: no file chooser, no writer.
+        menu.addItem ("Export as CSV" + ellipsis, [] {});
+        menu.addItem ("Export as PNG" + ellipsis, [] {});
+        return menu;
+    }
+
+    void TestPage::showExportMenu()
+    {
+        exportMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&exportButton));
     }
 
     void TestPage::refreshReadouts()
@@ -992,15 +1716,31 @@ namespace Celine
         // Top sub-bar: clean flush typographic SubNav tabs, status, and RUN/ANALYSE button.
         topBar = area.removeFromTop (36);
         tabBar.setBounds (topBar.getX(), topBar.getY() + 2,
-                          juce::jmin (topBar.getWidth() - 104, tabBar.getPreferredWidth()), 34);
+                          juce::jmin (topBar.getWidth() - 204, tabBar.getPreferredWidth()), 34);
         runButton.setBounds (topBar.getRight() - 92, topBar.getY() + 3, 92, 28);
+        exportButton.setBounds (runButton.getX() - 8 - 92, topBar.getY() + 3, 92, 28);
         statusArea = juce::Rectangle<int> (tabBar.getRight() + 12, topBar.getY(),
-                                           juce::jmax (0, runButton.getX() - 12 - (tabBar.getRight() + 12)), 34);
+                                           juce::jmax (0, exportButton.getX() - 12 - (tabBar.getRight() + 12)), 34);
 
         area.removeFromTop (Ui::Space::gutter);
 
         const bool isOp = tab == Tab::operatingPoint;
         const bool isHarm = tab == Tab::hammerstein;
+
+        if (tab == Tab::waveform)
+        {
+            leftRail = {};
+            mainWell = {};
+            opKpiBar = {};
+            opDevicesPane = {};
+            opNodesPane = {};
+
+            waveformView.setBounds (area);
+
+            unitChooser.setBounds (waveformView.getUnitArea().translated (area.getX(), area.getY()));
+            unitChooser.toFront (false);
+            return;
+        }
 
         if (isOp)
         {
@@ -1011,11 +1751,25 @@ namespace Celine
             opKpiBar = area.removeFromTop (52);
             area.removeFromTop (Ui::Space::gutter);
 
-            // 2. Two-pane DC bench: Active Devices (left ~68%) + Rails & Nodes (right ~32%).
-            const int nodesW = juce::jlimit (256, 360, area.getWidth() * 32 / 100);
-            opNodesPane = area.removeFromRight (nodesW);
+            // 2. The inspector down the right, then the two tables: side by side where there
+            // is room for both, else the devices over the nets.
+            opInspectorArea = area.removeFromRight (juce::jlimit (220, Theme::inspectorWidth + 20, area.getWidth() * 32 / 100));
             area.removeFromRight (Ui::Space::gutter);
-            opDevicesPane = area;
+            opInspector.setBounds (opInspectorArea);
+
+            if (area.getWidth() >= 600)
+            {
+                const int nodesW = juce::jlimit (256, 360, area.getWidth() * 40 / 100);
+                opNodesPane = area.removeFromRight (nodesW);
+                area.removeFromRight (Ui::Space::gutter);
+                opDevicesPane = area;
+            }
+            else
+            {
+                opDevicesPane = area.removeFromTop ((area.getHeight() - Ui::Space::gutter) / 2);
+                area.removeFromTop (Ui::Space::gutter);
+                opNodesPane = area;
+            }
 
             auto devInner = opDevicesPane.reduced (1);
             opDevicesHeader = devInner.removeFromTop (32);
@@ -1037,13 +1791,17 @@ namespace Celine
         opDevicesPane = {};
         opNodesPane = {};
 
-        leftRail = area.removeFromLeft (228);
+        leftRail = area.removeFromLeft (Theme::benchRailWidth);
         area.removeFromLeft (Ui::Space::gutter);
         mainWell = area;
 
         auto rail = leftRail.reduced (Ui::Space::inner);
         settingsHeader = rail.removeFromTop (Ui::Space::sectionHeader);
         rail.removeFromTop (6);
+
+        // The level's unit at the heading's right.
+        unitChooser.setBounds (settingsHeader.withTrimmedBottom (4).removeFromRight (100)
+                                   .withSizeKeepingCentre (100, juce::jmin (20, settingsHeader.getHeight() - 4)));
 
         const int numRows = isHarm ? 5 : 4;
         Ui::NumberBox* boxes[] = { &levelBox, &fromBox, &toBox, &lengthBox, &ordersBox };
@@ -1085,28 +1843,75 @@ namespace Celine
             }
         }
 
-        rail.removeFromTop (10);
-        readoutHeader = rail.removeFromTop (Ui::Space::sectionHeader);
-        rail.removeFromTop (6);
-        readoutArea = rail;
+        if (tab == Tab::sweep)
+        {
+            // The kept responses under the settings, taking what the readout at the foot of the
+            // rail leaves; the list scrolls past it.
+            readoutArea = rail.removeFromBottom (64);
+            rail.removeFromBottom (6);
+            readoutHeader = rail.removeFromBottom (Ui::Space::sectionHeader);
+            rail.removeFromBottom (12);
+            rail.removeFromTop (12);
+            responsesPanel.setBounds (rail);
+        }
+        else
+        {
+            rail.removeFromTop (10);
+            readoutHeader = rail.removeFromTop (Ui::Space::sectionHeader);
+            rail.removeFromTop (6);
+            readoutArea = rail;
+        }
 
         auto well = mainWell.reduced (1);
+
+        // The frequency bar along the bottom, under every plot; each plot's scale bar at its
+        // right. Each bar's dots sit exactly at the ends of the axis it moves.
+        constexpr int barThickness = 18, dotInset = 6;
+        auto frequencyRow = well.removeFromBottom (barThickness);
+        BenchPlot* lowest = nullptr;
+
+        const auto place = [&] (BenchPlot& plot, RangeBar& scale, juce::Rectangle<int> r)
+        {
+            auto column = r.removeFromRight (barThickness);
+            plot.setBounds (r);
+
+            const auto axis = plot.getPlotArea().toNearestInt().translated (r.getX(), r.getY());
+            scale.setBounds (column.getX(), axis.getY() - dotInset, barThickness, axis.getHeight() + 2 * dotInset);
+            lowest = &plot;
+        };
+
         if (tab == Tab::sweep)
         {
             const int magH = well.getHeight() * 62 / 100;
             auto topHalf = well.removeFromTop (magH);
             magHeader = topHalf.removeFromTop (24);
-            magnitude.setBounds (topHalf);
+            place (magnitude, magnitudeBar, topHalf);
 
             well.removeFromTop (1);
             phaseHeader = well.removeFromTop (24);
-            phase.setBounds (well);
+            place (phase, phaseBar, well);
         }
         else
         {
             harmHeader = well.removeFromTop (24);
-            harmonics.setBounds (well);
+            place (harmonics, harmonicsBar, well);
         }
+
+        if (lowest != nullptr)
+        {
+            const auto axis = lowest->getPlotArea().toNearestInt().translated (lowest->getX(), lowest->getY());
+            frequencyBar.setBounds (axis.getX() - dotInset, frequencyRow.getY(), axis.getWidth() + 2 * dotInset, barThickness);
+        }
+    }
+
+    void TestPage::paintOverChildren (juce::Graphics& g)
+    {
+        // Its edges: a rule along the top, the bottom and the side the sheet is on. The right
+        // is the window's own edge, and needs none.
+        g.setColour (Theme::phRule());
+        g.fillRect (0, 0, getWidth(), 1);
+        g.fillRect (0, getHeight() - 1, getWidth(), 1);
+        g.fillRect (0, 0, 1, getHeight());
     }
 
     void TestPage::paint (juce::Graphics& g)
@@ -1117,13 +1922,26 @@ namespace Celine
         g.setColour (Theme::phRule());
         g.fillRect (topBar.getX(), topBar.getBottom() - 1, topBar.getWidth(), 1);
 
-        // Status text in top bar.
+        // Status text in top bar: drop trailing "  |  " segments rather than chopping a unit in half.
         if (status.isNotEmpty() && statusArea.getWidth() > 40)
-            Ui::text (g, status, statusArea.toFloat(), Ui::mono (7.2f),
-                      statusIsError ? Theme::warning() : Theme::phDim(), juce::Justification::centredRight);
+        {
+            const auto font = Ui::mono (7.2f);
+            auto shown = status;
+            while (juce::GlyphArrangement::getStringWidth (font, shown) > static_cast<float> (statusArea.getWidth())
+                   && shown.contains ("  |  "))
+                shown = shown.upToLastOccurrenceOf ("  |  ", false, false);
+
+            g.setFont (font);
+            g.setColour (statusIsError ? Theme::warning() : Theme::phDim());
+            g.drawText (shown, statusArea, juce::Justification::centredRight, true);
+        }
 
         const bool isOp = tab == Tab::operatingPoint;
         const bool isHarm = tab == Tab::hammerstein;
+
+        // WAVEFORM draws itself.
+        if (tab == Tab::waveform)
+            return;
 
         if (isOp)
         {
@@ -1183,7 +2001,7 @@ namespace Celine
 
             // 2. Left & right pane frames and headers.
             const auto drawPane = [&] (juce::Rectangle<int> pane, juce::Rectangle<int> hdr,
-                                       const juce::String& title, const juce::String& rightNote)
+                                       std::initializer_list<juce::String> titles, const juce::String& rightNote, int rightTaken)
             {
                 g.setColour (Theme::phWell());
                 g.fillRect (pane);
@@ -1195,21 +2013,32 @@ namespace Celine
                 g.setColour (Theme::phRule());
                 g.fillRect (hdr.getX(), hdr.getBottom(), hdr.getWidth(), 1);
 
-                Ui::text (g, title, hdr.toFloat().reduced (12.0f, 0.0f),
-                          Ui::spaced (Ui::heavy (7.6f), 1.6f), Theme::phInk());
+                // The title in what the note (or the filter) leaves, as fully as it fits.
+                const auto titleFont = Ui::spaced (Ui::heavy (7.6f), 1.6f);
+                const auto noteFont = Ui::mono (7.0f);
+                auto line = hdr.toFloat().reduced (12.0f, 0.0f);
+                line.removeFromRight (static_cast<float> (rightTaken));
 
-                if (rightNote.isNotEmpty())
-                    Ui::text (g, rightNote, hdr.toFloat().reduced (12.0f, 0.0f),
-                              Ui::mono (7.0f), Theme::phDim(), juce::Justification::centredRight);
+                const float noteWidth = rightNote.isEmpty() ? 0.0f : juce::GlyphArrangement::getStringWidth (noteFont, rightNote) + 16.0f;
+                auto title = fitting (titles, titleFont, line.getWidth() - noteWidth);
+                const bool noteShown = rightNote.isNotEmpty() && title.isNotEmpty();
+                if (! noteShown)
+                    title = fitting (titles, titleFont, line.getWidth());
+
+                Ui::text (g, title, line, titleFont, Theme::phInk());
+
+                if (noteShown)
+                    Ui::text (g, rightNote, line, noteFont, Theme::phDim(), juce::Justification::centredRight);
             };
 
-            drawPane (opDevicesPane, opDevicesHeader, "ACTIVE DEVICES & ELECTROLYTICS", {});
+            drawPane (opDevicesPane, opDevicesHeader, { "ACTIVE DEVICES & ELECTROLYTICS", "DEVICES & ELECTROLYTICS", "DEVICES" }, {},
+                      opDevicesHeader.getRight() - opFilterBar.getX());
 
             juce::String nodesCount;
             if (ok)
                 nodesCount = juce::String (opResult->nodes.size())
                            + (opResult->nodes.size() == 1 ? " NET" : " NETS");
-            drawPane (opNodesPane, opNodesHeader, "RAILS & NODES", nodesCount);
+            drawPane (opNodesPane, opNodesHeader, { "RAILS & NODES", "NODES" }, nodesCount, 0);
             return;
         }
 
@@ -1240,11 +2069,14 @@ namespace Celine
         const double hz = isHarm ? harmonics.getCursor() : magnitude.getCursor();
         auto r = readoutArea.toFloat();
 
+        // SWEEP reads the latest run while it is shown; the saved ones read in their rows.
+        const bool liveRead = isHarm || responsesPanel.isLiveShown();
+
         if (result != nullptr && result->ok() && hz > 0.0)
         {
             Ui::drawReadout (g, r.removeFromTop (20.0f), "FREQ", hzText (hz), Theme::phInk());
 
-            if (! isHarm)
+            if (! isHarm && liveRead)
             {
                 Ui::drawReadout (g, r.removeFromTop (20.0f), "MAG", dbText (result->levelAt (1, hz)), Theme::accent());
                 const auto& f = result->frequencies;
@@ -1253,9 +2085,9 @@ namespace Celine
                                       * static_cast<double> (f.size() - 1))));
                 const double deg = result->phaseDegrees[idx];
                 Ui::drawReadout (g, r.removeFromTop (20.0f), "PHASE",
-                                 juce::String (juce::roundToInt (deg)) + juce::String::fromUTF8 ("\xc2\xb0"), Theme::phInk());
+                                 juce::String (juce::roundToInt (deg)) + juce::String::fromUTF8 ("\xc2\xb0"), Theme::accent());
             }
-            else
+            else if (isHarm)
             {
                 const double h1Db = result->levelAt (1, hz);
                 double harmPower = 0.0;
@@ -1286,24 +2118,30 @@ namespace Celine
         }
 
         // Plot sub-headers inside mainWell.
-        const auto drawSubHeader = [&] (juce::Rectangle<int> h, const juce::String& left, const juce::String& right)
+        // The heading, then its note as fully as the room beside it allows, or not at all.
+        const auto drawSubHeader = [&] (juce::Rectangle<int> h, const juce::String& left, std::initializer_list<juce::String> right)
         {
             g.setColour (Theme::phTile());
             g.fillRect (h);
             g.setColour (Theme::phRule());
             g.fillRect (h.getX(), h.getBottom() - 1, h.getWidth(), 1);
-            Ui::text (g, left, h.toFloat().reduced (10.0f, 0.0f), Ui::spaced (Ui::heavy (7.4f), 1.4f), Theme::phInk());
-            Ui::text (g, right, h.toFloat().reduced (10.0f, 0.0f), Ui::mono (7.0f), Theme::phDim(), juce::Justification::centredRight);
+
+            const auto titleFont = Ui::spaced (Ui::heavy (7.4f), 1.4f);
+            const auto line = h.toFloat().reduced (10.0f, 0.0f);
+            Ui::text (g, left, line, titleFont, Theme::phInk());
+
+            const float room = line.getWidth() - juce::GlyphArrangement::getStringWidth (titleFont, left) - 16.0f;
+            Ui::text (g, fitting (right, Ui::mono (7.0f), room), line, Ui::mono (7.0f), Theme::phDim(), juce::Justification::centredRight);
         };
 
         if (tab == Tab::sweep)
         {
-            drawSubHeader (magHeader, "MAGNITUDE", "DB RELATIVE TO INPUT");
-            drawSubHeader (phaseHeader, "PHASE", "DEGREES");
+            drawSubHeader (magHeader, "MAGNITUDE", { "DB RELATIVE TO INPUT", "DB" });
+            drawSubHeader (phaseHeader, "PHASE", { "DEGREES" });
         }
         else
         {
-            drawSubHeader (harmHeader, "HARMONIC RESPONSES", "H1 FUNDAMENTAL  |  HN ENDS AT TO / N");
+            drawSubHeader (harmHeader, "HARMONIC RESPONSES", { "DB RELATIVE TO INPUT", "DB" });
         }
     }
 } // namespace Celine

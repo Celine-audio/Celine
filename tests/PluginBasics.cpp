@@ -4953,7 +4953,7 @@ TEST_CASE ("getTailLengthSeconds reports the active cabinet length", "[plugin][c
     irFile.deleteFile();
 }
 
-TEST_CASE ("Resizing on PLAY or TEST never resurfaces DESIGN controls", "[plugin][ui]")
+TEST_CASE ("Resizing on PLAY or BENCH never resurfaces DESIGN's own panels", "[plugin][ui]")
 {
     runWithinPluginEditor ([] (PluginProcessor& plugin)
     {
@@ -4963,6 +4963,7 @@ TEST_CASE ("Resizing on PLAY or TEST never resurfaces DESIGN controls", "[plugin
         Celine::WorkflowTabs* tabs = nullptr;
         Celine::ControlStrip* strip = nullptr;
         Celine::TraceWindow* traces = nullptr;
+        Celine::ElementPalette* palette = nullptr;
 
         auto& content = Celine::UiScale::contentOf (*editor);
         for (int i = 0; i < content.getNumChildComponents(); ++i)
@@ -4971,29 +4972,1733 @@ TEST_CASE ("Resizing on PLAY or TEST never resurfaces DESIGN controls", "[plugin
             if (auto* t = dynamic_cast<Celine::WorkflowTabs*> (child)) tabs = t;
             if (auto* s = dynamic_cast<Celine::ControlStrip*> (child)) strip = s;
             if (auto* w = dynamic_cast<Celine::TraceWindow*> (child)) traces = w;
+            if (auto* p = dynamic_cast<Celine::ElementPalette*> (child)) palette = p;
         }
 
         REQUIRE (tabs != nullptr);
         REQUIRE (strip != nullptr);
         REQUIRE (traces != nullptr);
+        REQUIRE (palette != nullptr);
 
         // On DESIGN, the default circuit has a Volume control so the strip is visible.
         CHECK (strip->isVisible());
+
+        Celine::ElementInspector* inspector = nullptr;
+        for (auto* child : content.getChildren())
+            if (auto* i = dynamic_cast<Celine::ElementInspector*> (child))
+                inspector = i;
+        REQUIRE (inspector != nullptr);
+        const bool inspectorShown = inspector->isVisible();
 
         // Switching to PLAY and resizing the window must keep Design's strip and traces hidden.
         tabs->setWorkflow (Celine::Workflow::play, juce::sendNotificationSync);
         editor->setSize (1280, 860);
         CHECK (! strip->isVisible());
         CHECK (! traces->isVisible());
+        CHECK (! palette->isVisible());
 
-        // Same on TEST.
-        tabs->setWorkflow (Celine::Workflow::test, juce::sendNotificationSync);
+        // On BENCH the strip stays (the knobs are turned between measurements); the palette
+        // and the traces do not come back.
+        tabs->setWorkflow (Celine::Workflow::bench, juce::sendNotificationSync);
         editor->setSize (1100, 820);
-        CHECK (! strip->isVisible());
+        CHECK (strip->isVisible());
         CHECK (! traces->isVisible());
+        CHECK (! palette->isVisible());
 
-        // Returning to DESIGN restores the strip.
+        CHECK (! inspector->isVisible());
+
+        // Returning to DESIGN restores the palette, and the inspector as it was.
         tabs->setWorkflow (Celine::Workflow::design, juce::sendNotificationSync);
         CHECK (strip->isVisible());
+        CHECK (palette->isVisible());
+        CHECK (inspector->isVisible() == inspectorShown);
     });
+}
+
+TEST_CASE ("The workflow tabs read DESIGN then BENCH then PLAY", "[plugin][ui]")
+{
+    Celine::WorkflowTabs tabs;
+
+    const auto& items = tabs.getItems();
+    REQUIRE (items.size() == 3);
+    CHECK (items[0].label == "DESIGN");
+    CHECK (items[1].label == "BENCH");
+    CHECK (items[2].label == "PLAY");
+
+    // Each tab names its page, whatever number the page has.
+    std::vector<Celine::Workflow> chosen;
+    tabs.onChange = [&chosen] (Celine::Workflow w) { chosen.push_back (w); };
+
+    for (int i : { 1, 2, 0 })
+        tabs.setSelected (i, juce::sendNotificationSync);
+
+    CHECK (chosen == std::vector<Celine::Workflow> { Celine::Workflow::bench, Celine::Workflow::play, Celine::Workflow::design });
+
+    // The processor's numbers are the ones TEST and PLAY always had, so an editor reopened
+    // in the same session still lands on the page it showed; anything else is DESIGN.
+    CHECK (static_cast<int> (Celine::Workflow::design) == 0);
+    CHECK (static_cast<int> (Celine::Workflow::play) == 1);
+    CHECK (static_cast<int> (Celine::Workflow::bench) == 2);
+    CHECK (Celine::WorkflowTabs::fromStored (2) == Celine::Workflow::bench);
+    CHECK (Celine::WorkflowTabs::fromStored (7) == Celine::Workflow::design);
+
+    tabs.setWorkflow (Celine::Workflow::bench, juce::dontSendNotification);
+    CHECK (tabs.getSelected() == 1);
+    CHECK (tabs.getWorkflow() == Celine::Workflow::bench);
+}
+
+TEST_CASE ("BENCH shows the circuit and its knobs beside the measurement", "[plugin][ui]")
+{
+    using namespace SchematicModel;
+
+    // A sheet with more knobs than the bench is wide: fourteen pots in a chain.
+    const auto manyKnobs = []
+    {
+        Schematic sheet;
+        const auto input = sheet.addElement (ElementType::Input, -8, -6);
+        const auto ground = sheet.addElement (ElementType::Ground, 150, 10);
+        const auto output = sheet.addElement (ElementType::Output, 154, 0);
+        const auto pin = [&sheet] (int id, int p) { return sheet.findElement (id)->getPinPosition (p); };
+
+        std::vector<int> pots;
+        for (int i = 0; i < 14; ++i)
+        {
+            const auto id = sheet.addElement (ElementType::Potentiometer, i * 10, 0);
+            auto* pot = sheet.findElement (id);
+            pot->value = 100000.0;
+            pot->label = "K" + juce::String (i + 1);
+            sheet.addWire (pot->getPinPosition (1), pot->getPinPosition (2));
+
+            if (! pots.empty())
+                sheet.addWire (pin (pots.back(), 2), pot->getPinPosition (0));
+
+            pots.push_back (id);
+        }
+
+        const auto load = sheet.addElement (ElementType::Resistor, 140, 6);
+        sheet.findElement (load)->value = 1.0e6;
+        sheet.addWire (pin (input, 0), pin (pots.front(), 0));
+        sheet.addWire (pin (pots.back(), 2), pin (output, 0));
+        sheet.addWire (pin (pots.back(), 2), pin (load, 0));
+        sheet.addWire (pin (load, 1), pin (ground, 0));
+        return sheet;
+    };
+
+    for (const bool wide : { false, true })
+    {
+        INFO ((wide ? "fourteen knobs" : "the default sheet"));
+
+        // An editor reopened on BENCH, as the processor remembers it.
+        PluginProcessor plugin;
+        if (wide)
+        {
+            plugin.getSchematic() = manyKnobs();
+            REQUIRE (plugin.rebuild().isValid());
+        }
+
+        plugin.workflow = static_cast<int> (Celine::Workflow::bench);
+        const std::unique_ptr<juce::AudioProcessorEditor> made (plugin.createEditorAndMakeActive());
+
+        {
+            auto* editor = dynamic_cast<PluginEditor*> (made.get());
+            REQUIRE (editor != nullptr);
+
+            Celine::WorkflowTabs* tabs = nullptr;
+            Celine::SchematicCanvas* canvas = nullptr;
+            Celine::ControlStrip* strip = nullptr;
+            Celine::TestPage* bench = nullptr;
+            Celine::ElementInspector* inspector = nullptr;
+
+            auto& content = Celine::UiScale::contentOf (*editor);
+            for (auto* child : content.getChildren())
+            {
+                if (auto* t = dynamic_cast<Celine::WorkflowTabs*> (child)) tabs = t;
+                if (auto* c = dynamic_cast<Celine::SchematicCanvas*> (child)) canvas = c;
+                if (auto* s = dynamic_cast<Celine::ControlStrip*> (child)) strip = s;
+                if (auto* b = dynamic_cast<Celine::TestPage*> (child)) bench = b;
+                if (auto* i = dynamic_cast<Celine::ElementInspector*> (child)) inspector = i;
+            }
+
+            REQUIRE (tabs != nullptr);
+            REQUIRE (canvas != nullptr);
+            REQUIRE (strip != nullptr);
+            REQUIRE (bench != nullptr);
+            REQUIRE (inspector != nullptr);
+            REQUIRE (! strip->isEmpty());
+
+            const auto check = [&] (int width, int height)
+            {
+                editor->setSize (width, height);
+                INFO ("window " << width << " x " << height);
+
+                REQUIRE (tabs->getWorkflow() == Celine::Workflow::bench);
+
+                // The circuit, looked at but not edited: the sheet is the whole page, and the
+                // drawing is framed in a pane down the left, clear of the bench.
+                CHECK (canvas->isVisible());
+                CHECK (canvas->isViewOnly());
+                CHECK (! canvas->getWantsKeyboardFocus());
+                CHECK (! inspector->isVisible());
+
+                const auto framed = canvas->getFramingInsets().subtractedFrom (canvas->getBounds());
+                CHECK (framed.getX() > canvas->getX());
+                CHECK (framed.getRight() < bench->getX());
+                CHECK (bench->getX() - canvas->getX() >= 300);
+                CHECK (bench->getX() - canvas->getX() < content.getWidth() / 2);
+
+                // The bench over the sheet's right-hand side, the whole of it on the window,
+                // at rest, and in front of the sheet.
+                CHECK (bench->isVisible());
+                CHECK (bench->getTransform().isIdentity());
+                CHECK (content.getLocalBounds().contains (bench->getBounds()));
+                CHECK (bench->getWidth() >= 600);
+                CHECK (bench->getY() == canvas->getY());
+                CHECK (content.getComponentAt (bench->getBounds().getCentre()) != canvas);
+
+                // The knobs where DESIGN has them, centred in the band on the sheet, and the
+                // bench just above them; too many to fit scroll.
+                REQUIRE (strip->isVisible());
+                CHECK (canvas->getBounds().contains (strip->getBounds()));
+                CHECK (strip->getY() >= bench->getBottom());
+                CHECK (strip->getY() - bench->getBottom() <= 2 * Celine::Theme::floatingMargin);
+                CHECK (! strip->getBounds().intersects (bench->getBounds()));
+                CHECK (content.getLocalBounds().contains (strip->getBounds()));
+                CHECK ((strip->getPreferredWidth() > strip->getWidth()) == wide);
+
+                if (! wide)
+                    CHECK (std::abs (strip->getBounds().getCentreX() - content.getWidth() / 2) <= 1);
+
+                // In reach: what is under the strip's middle is the strip.
+                auto* under = content.getComponentAt (strip->getBounds().getCentre());
+                CHECK ((under == strip || (under != nullptr && strip->isParentOf (under))));
+            };
+
+            check (1280, 860);
+            check (1600, 1000);
+            check (editor->getConstrainer()->getMinimumWidth(), editor->getConstrainer()->getMinimumHeight());
+
+            // The bench's own tabs choose the measurement: SWEEP shows magnitude and phase,
+            // HAMMERSTEIN the harmonic orders. EXPORT sits beside RUN, offers CSV and PNG,
+            // and never takes the keyboard.
+            Celine::TabBar* measurements = nullptr;
+            juce::TextButton* exportButton = nullptr;
+            juce::TextButton* runButton = nullptr;
+            std::vector<Celine::BenchPlot*> plots;
+            for (auto* child : bench->getChildren())
+            {
+                if (auto* t = dynamic_cast<Celine::TabBar*> (child); t != nullptr && ! t->getItems().empty() && t->getItems()[0].label == "SWEEP")
+                    measurements = t;
+                if (auto* plot = dynamic_cast<Celine::BenchPlot*> (child))
+                    plots.push_back (plot);
+                if (auto* button = dynamic_cast<juce::TextButton*> (child))
+                {
+                    if (button->getButtonText() == "EXPORT") exportButton = button;
+                    if (button->getButtonText() == "RUN") runButton = button;
+                }
+            }
+
+            REQUIRE (exportButton != nullptr);
+            REQUIRE (runButton != nullptr);
+            CHECK (exportButton->isVisible());
+            CHECK (! exportButton->getWantsKeyboardFocus());
+            CHECK (exportButton->getTooltip().isNotEmpty());
+            CHECK (exportButton->getRight() <= runButton->getX());
+            CHECK (exportButton->getY() == runButton->getY());
+
+            juce::StringArray offered;
+            const auto menu = Celine::TestPage::exportMenu();
+            for (juce::PopupMenu::MenuItemIterator item (menu); item.next();)
+                offered.add (item.getItem().text);
+
+            CHECK (offered.size() == 2);
+            CHECK (offered[0].startsWith ("Export as CSV"));
+            CHECK (offered[1].startsWith ("Export as PNG"));
+
+            REQUIRE (measurements != nullptr);
+            REQUIRE (plots.size() == 3);
+            CHECK (measurements->getItems()[1].label == "HAMMERSTEIN");
+
+            const auto shownPlots = [&plots]
+            {
+                int n = 0;
+                for (auto* plot : plots)
+                    n += plot->isVisible() ? 1 : 0;
+                return n;
+            };
+
+            CHECK (measurements->getSelected() == 0);
+            CHECK (shownPlots() == 2);
+            measurements->setSelected (1, juce::sendNotificationSync);
+            CHECK (shownPlots() == 1);
+            measurements->setSelected (0, juce::sendNotificationSync);
+            CHECK (shownPlots() == 2);
+
+            // Back on DESIGN the sheet is the whole page again and can be edited, and the
+            // strip has not moved.
+            const auto onBench = strip->getBounds();
+            const int benchFramingRight = canvas->getFramingInsets().getRight();
+            tabs->setWorkflow (Celine::Workflow::design, juce::sendNotificationSync);
+            CHECK (! canvas->isViewOnly());
+            CHECK (canvas->getWantsKeyboardFocus());
+            CHECK (! bench->isVisible());
+            CHECK (canvas->getFramingInsets().getRight() < benchFramingRight);
+            CHECK (strip->isVisible());
+            CHECK (strip->getBounds() == onBench);
+        }
+
+        plugin.editorBeingDeleted (made.get());
+    }
+}
+
+TEST_CASE ("BENCH's divider gives the sheet more or less room", "[plugin][ui]")
+{
+    PluginProcessor plugin;
+    plugin.workflow = static_cast<int> (Celine::Workflow::bench);
+    const auto startingShare = plugin.benchSheetShare;
+
+    {
+        const std::unique_ptr<juce::AudioProcessorEditor> made (plugin.createEditorAndMakeActive());
+        auto* editor = dynamic_cast<PluginEditor*> (made.get());
+        REQUIRE (editor != nullptr);
+        editor->setSize (1500, 900);
+
+        Celine::SchematicCanvas* canvas = nullptr;
+        Celine::TestPage* bench = nullptr;
+        Celine::PaneDivider* divider = nullptr;
+        auto& content = Celine::UiScale::contentOf (*editor);
+        for (auto* child : content.getChildren())
+        {
+            if (auto* c = dynamic_cast<Celine::SchematicCanvas*> (child)) canvas = c;
+            if (auto* b = dynamic_cast<Celine::TestPage*> (child)) bench = b;
+            if (auto* d = dynamic_cast<Celine::PaneDivider*> (child)) divider = d;
+        }
+        REQUIRE (canvas != nullptr);
+        REQUIRE (bench != nullptr);
+        REQUIRE (divider != nullptr);
+
+        // On the bench's left edge, in front, and in reach.
+        CHECK (divider->isVisible());
+        CHECK (! divider->getWantsKeyboardFocus());
+        CHECK (divider->getTooltip().isNotEmpty());
+        CHECK (std::abs (divider->getBounds().getCentreX() - bench->getX()) <= 1);
+        CHECK (content.getComponentAt (divider->getBounds().getCentre()) == divider);
+
+        const auto event = [divider] (juce::Point<int> inParent, int clicks = 1)
+        {
+            const auto at = (inParent - divider->getPosition()).toFloat();
+            return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at,
+                                     juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier), 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                     divider, divider, juce::Time::getCurrentTime(), at, juce::Time::getCurrentTime(), clicks, false);
+        };
+
+        const auto drag = [&] (int toX)
+        {
+            const auto from = divider->getBounds().getCentre();
+            divider->mouseDown (event (from));
+            divider->mouseDrag (event ({ toX, from.y }));
+            divider->mouseUp (event ({ toX, from.y }));
+        };
+
+        // Dragged right: the sheet's pane wider, the bench narrower, the view left as it was.
+        const auto view = canvas->getView();
+        const int benchWas = bench->getWidth();
+        const int rightWas = canvas->getFramingInsets().getRight();
+
+        drag (bench->getX() + 150);
+        CHECK (bench->getWidth() == Catch::Approx (benchWas - 150).margin (2));
+        CHECK (canvas->getFramingInsets().getRight() < rightWas);
+        CHECK (canvas->getView().gridSize == Catch::Approx (view.gridSize));
+        CHECK (canvas->getView().origin.getDistanceFrom (view.origin) < 0.5f);
+        CHECK (std::abs (divider->getBounds().getCentreX() - bench->getX()) <= 1);
+
+        // Never past the limits: the bench keeps 600, the pane 300.
+        drag (content.getWidth() + 400);
+        CHECK (bench->getWidth() >= 600);
+        drag (-400);
+        CHECK (bench->getX() - canvas->getX() >= 300);
+
+        // Back from a limit at once, not after the distance dragged past it.
+        const int atLimit = bench->getX();
+        drag (atLimit + 40);
+        CHECK (bench->getX() == Catch::Approx (atLimit + 40).margin (2));
+
+        // Kept on the processor; a double-click puts it back.
+        CHECK (! juce::approximatelyEqual (plugin.benchSheetShare, startingShare));
+        divider->mouseDoubleClick (event (divider->getBounds().getCentre(), 2));
+        CHECK (plugin.benchSheetShare == Catch::Approx (startingShare).margin (0.002));
+
+        drag (bench->getX() + 100);
+        plugin.editorBeingDeleted (made.get());
+    }
+
+    // An editor opened again has the pane where it was left.
+    CHECK (plugin.benchSheetShare > startingShare);
+
+    // DESIGN has no divider.
+    plugin.workflow = static_cast<int> (Celine::Workflow::design);
+    const std::unique_ptr<juce::AudioProcessorEditor> again (plugin.createEditorAndMakeActive());
+    for (auto* child : Celine::UiScale::contentOf (*again).getChildren())
+        if (auto* d = dynamic_cast<Celine::PaneDivider*> (child))
+            CHECK (! d->isVisible());
+    plugin.editorBeingDeleted (again.get());
+}
+
+TEST_CASE ("The operating point names each net for what is on it", "[bench]")
+{
+    using namespace SchematicModel;
+
+    Schematic sheet;
+    Examples::load (sheet, 2); // the 12AX7 gain stage
+
+    const auto result = Bench::analyseOperatingPoint (sheet, {}, 48000.0);
+    REQUIRE (result.ok());
+    REQUIRE (result.devices.size() == 1);
+
+    const auto triode = result.devices.front().elementId;
+
+    const auto named = [&result] (const juce::String& description) -> const Bench::NodeOperatingPoint*
+    {
+        for (const auto& node : result.nodes)
+            if (node.description == description)
+                return &node;
+        return nullptr;
+    };
+
+    juce::StringArray descriptions;
+    for (const auto& node : result.nodes)
+    {
+        descriptions.add (node.description);
+
+        // Never the engine's own name, and always something to point at.
+        CHECK (! (node.description.startsWithChar ('n') && node.description.substring (1).containsOnly ("0123456789")));
+        CHECK (! node.elementIds.empty());
+    }
+    INFO (descriptions.joinIntoString (" | "));
+
+    REQUIRE (named ("Input") != nullptr);
+    REQUIRE (named ("Output") != nullptr);
+    REQUIRE (named ("+300 V") != nullptr);
+    CHECK (named ("+300 V")->isRail);
+    CHECK (named ("+300 V")->volts > 299.0);
+
+    for (const auto* pin : { "V1 plate", "V1 cathode", "V1 grid" })
+    {
+        INFO (pin);
+        const auto* node = named (pin);
+        REQUIRE (node != nullptr);
+        CHECK (std::find (node->elementIds.begin(), node->elementIds.end(), triode) != node->elementIds.end());
+    }
+
+    CHECK (named ("V1 plate")->volts > named ("V1 cathode")->volts);
+
+    // Each net's wires: every wire on the sheet belongs to at most one net, and each net
+    // with a wire has the wires touching its pins.
+    std::set<int> seen;
+    for (const auto& node : result.nodes)
+        for (const int wire : node.wireIds)
+        {
+            CHECK (sheet.findWire (wire) != nullptr);
+            CHECK (seen.insert (wire).second);
+        }
+
+    CHECK (! named ("V1 plate")->wireIds.empty());
+    CHECK (! named ("+300 V")->wireIds.empty());
+}
+
+TEST_CASE ("BENCH's phase is unwrapped and centred on zero", "[bench]")
+{
+    using namespace SchematicModel;
+
+    Bench::Settings settings;
+    settings.seconds = 0.5;
+    settings.orders = 1;
+
+    for (const int example : { 1, 2 }) // the tone control, and the 12AX7 stage, which inverts
+    {
+        INFO (Examples::getNames()[example]);
+
+        Schematic sheet;
+        Examples::load (sheet, example);
+
+        const auto result = Bench::measure (sheet, {}, 48000.0, settings);
+        REQUIRE (result.ok());
+        REQUIRE (! result.phaseDegrees.empty());
+
+        // No jump from one end of a range to the other: neighbouring points stay close.
+        double previous = std::numeric_limits<double>::quiet_NaN();
+        double biggestStep = 0.0;
+        std::vector<double> finite;
+        for (const auto degrees : result.phaseDegrees)
+            if (std::isfinite (degrees))
+            {
+                if (std::isfinite (previous))
+                    biggestStep = std::max (biggestStep, std::abs (degrees - previous));
+                previous = degrees;
+                finite.push_back (degrees);
+            }
+
+        CHECK (biggestStep < 90.0);
+
+        // Its middle within half a turn of zero, the whole of it on the -360 to 360 axis.
+        std::sort (finite.begin(), finite.end());
+        CHECK (std::abs (finite[finite.size() / 2]) <= 180.0 + 1.0e-9);
+        CHECK (finite.front() >= -360.0);
+        CHECK (finite.back() <= 360.0);
+
+        const auto& f = result.frequencies;
+        const auto at = [&] (double hz) { return result.phaseDegrees[static_cast<size_t> (std::lower_bound (f.begin(), f.end(), hz) - f.begin())]; };
+
+        if (example == 2)
+            CHECK (std::abs (at (1000.0)) == Catch::Approx (180.0).margin (20.0)); // inverted, and flat there
+        else
+            CHECK (at (30.0) == Catch::Approx (0.0).margin (20.0)); // a low-pass passes its lows in phase
+    }
+}
+
+TEST_CASE ("A range bar's two dots set each end of what a plot shows", "[bench][ui]")
+{
+    Celine::RangeBar bar (false);
+    bar.setSize (212, 18); // 200 px between the dots' ends
+
+    std::pair<double, double> heard { -1.0, -1.0 };
+    bar.onChange = [&heard] (double lo, double hi) { heard = { lo, hi }; };
+
+    const auto event = [&bar] (float x, int clicks = 1)
+    {
+        const juce::Point<float> at (x, 9.0f);
+        return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at,
+                                 juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier), 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                 &bar, &bar, juce::Time::getCurrentTime(), at, juce::Time::getCurrentTime(), clicks, false);
+    };
+
+    CHECK (bar.getLow() == 0.0);
+    CHECK (bar.getHigh() == 1.0);
+    CHECK (bar.positionOf (0.0) == Catch::Approx (6.0f));
+    CHECK (bar.positionOf (1.0) == Catch::Approx (206.0f));
+
+    // The left dot, dragged to a quarter.
+    bar.mouseDown (event (6.0f));
+    bar.mouseDrag (event (56.0f));
+    bar.mouseUp (event (56.0f));
+    CHECK (bar.getLow() == Catch::Approx (0.25));
+    CHECK (bar.getHigh() == 1.0);
+    CHECK (heard.first == Catch::Approx (0.25));
+
+    // The right dot, dragged to three quarters.
+    bar.mouseDown (event (206.0f));
+    bar.mouseDrag (event (156.0f));
+    bar.mouseUp (event (156.0f));
+    CHECK (bar.getHigh() == Catch::Approx (0.75));
+
+    // Between them, the pair slides, and stops at the end.
+    bar.mouseDown (event (106.0f));
+    bar.mouseDrag (event (406.0f));
+    bar.mouseUp (event (406.0f));
+    CHECK (bar.getHigh() == Catch::Approx (1.0));
+    CHECK (bar.getHigh() - bar.getLow() == Catch::Approx (0.5));
+
+    // The dots never cross, nor meet.
+    bar.mouseDown (event (bar.positionOf (bar.getLow())));
+    bar.mouseDrag (event (212.0f));
+    bar.mouseUp (event (212.0f));
+    CHECK (bar.getHigh() - bar.getLow() >= Celine::RangeBar::minimumSpan - 1.0e-9);
+
+    // A double-click gives the whole range back.
+    bar.mouseDoubleClick (event (100.0f, 2));
+    CHECK (bar.getLow() == 0.0);
+    CHECK (bar.getHigh() == 1.0);
+}
+
+TEST_CASE ("BENCH's frequency bar zooms its plots together, and each scale bar its own", "[bench][ui]")
+{
+    PluginProcessor plugin;
+    Celine::TestPage page (plugin);
+    page.setSize (1100, 760);
+
+    std::vector<Celine::RangeBar*> bars;
+    std::vector<Celine::BenchPlot*> plots;
+    Celine::TabBar* measurements = nullptr;
+    for (auto* child : page.getChildren())
+    {
+        if (auto* bar = dynamic_cast<Celine::RangeBar*> (child))
+            bars.push_back (bar);
+        if (auto* plot = dynamic_cast<Celine::BenchPlot*> (child))
+            plots.push_back (plot);
+        if (auto* t = dynamic_cast<Celine::TabBar*> (child); t != nullptr && ! t->getItems().empty() && t->getItems()[0].label == "SWEEP")
+            measurements = t;
+    }
+
+    REQUIRE (bars.size() == 4);
+    REQUIRE (plots.size() == 3);
+    REQUIRE (measurements != nullptr);
+
+    // On SWEEP: the frequency bar under both plots, a scale bar beside each, all with tips.
+    const auto shown = [] (const auto& items)
+    {
+        std::vector<std::decay_t<decltype (items.front())>> out;
+        for (auto* item : items)
+            if (item->isVisible())
+                out.push_back (item);
+        return out;
+    };
+
+    auto visibleBars = shown (bars);
+    auto visiblePlots = shown (plots);
+    REQUIRE (visibleBars.size() == 3);
+    REQUIRE (visiblePlots.size() == 2);
+
+    Celine::RangeBar* frequency = nullptr;
+    std::vector<Celine::RangeBar*> scales;
+    for (auto* bar : visibleBars)
+    {
+        CHECK (bar->getTooltip().isNotEmpty());
+        CHECK (! bar->getWantsKeyboardFocus());
+        if (bar->getWidth() > bar->getHeight())
+            frequency = bar;
+        else
+            scales.push_back (bar);
+    }
+
+    REQUIRE (frequency != nullptr);
+    REQUIRE (scales.size() == 2);
+
+    for (auto* plot : visiblePlots)
+    {
+        CHECK (frequency->getY() >= plot->getBottom());
+        const auto axis = plot->getPlotArea().translated ((float) plot->getX(), (float) plot->getY());
+        CHECK ((float) frequency->getX() + frequency->positionOf (0.0) == Catch::Approx (axis.getX()).margin (1.0f));
+        CHECK ((float) frequency->getX() + frequency->positionOf (1.0) == Catch::Approx (axis.getRight()).margin (1.0f));
+    }
+
+    // The frequency bar moves both plots' axes together.
+    frequency->setRange (0.25, 0.75);
+    CHECK (visiblePlots[0]->getVisibleFromHz() == Catch::Approx (visiblePlots[1]->getVisibleFromHz()));
+    CHECK (visiblePlots[0]->getVisibleToHz() == Catch::Approx (visiblePlots[1]->getVisibleToHz()));
+    CHECK (visiblePlots[0]->getVisibleFromHz() == Catch::Approx (20.0 * std::pow (1000.0, 0.25)));
+    CHECK (visiblePlots[0]->getVisibleToHz() == Catch::Approx (20.0 * std::pow (1000.0, 0.75)));
+
+    // A scale bar moves its own plot's scale only.
+    for (auto* scale : scales)
+    {
+        auto mine = std::min_element (visiblePlots.begin(), visiblePlots.end(), [scale] (auto* a, auto* b)
+        {
+            return std::abs (a->getBounds().getCentreY() - scale->getBounds().getCentreY())
+                 < std::abs (b->getBounds().getCentreY() - scale->getBounds().getCentreY());
+        });
+        auto* other = *mine == visiblePlots[0] ? visiblePlots[1] : visiblePlots[0];
+
+        const double fullSpan = (*mine)->getVisibleHigh() - (*mine)->getVisibleLow();
+        const double otherLow = other->getVisibleLow(), otherHigh = other->getVisibleHigh();
+
+        scale->setRange (0.5, 1.0);
+        CHECK ((*mine)->getVisibleHigh() - (*mine)->getVisibleLow() == Catch::Approx (fullSpan * 0.5));
+        CHECK (other->getVisibleLow() == Catch::Approx (otherLow));
+        CHECK (other->getVisibleHigh() == Catch::Approx (otherHigh));
+        scale->setRange (0.0, 1.0);
+    }
+
+    // On HAMMERSTEIN the frequency bar stays, with the harmonics' own scale bar, and the
+    // frequency already chosen.
+    measurements->setSelected (1, juce::sendNotificationSync);
+    visibleBars = shown (bars);
+    visiblePlots = shown (plots);
+    REQUIRE (visiblePlots.size() == 1);
+    CHECK (visibleBars.size() == 2);
+    CHECK (frequency->isVisible());
+    CHECK (visiblePlots[0]->getVisibleFromHz() == Catch::Approx (20.0 * std::pow (1000.0, 0.25)));
+
+    // On OPERATING POINT there are no plots, and no bars.
+    measurements->setSelected (3, juce::sendNotificationSync);
+    CHECK (shown (bars).empty());
+}
+
+TEST_CASE ("The waveform viewer's signals are band-limited and start rising from zero", "[bench]")
+{
+    using Bench::Shape;
+
+    for (const auto shape : { Shape::sine, Shape::square, Shape::triangle, Shape::saw })
+    {
+        INFO ("shape " << static_cast<int> (shape));
+        const auto period = Bench::bandLimitedPeriod (shape, 4096, 200);
+        REQUIRE (period.size() == 4096);
+
+        double peak = 0.0, mean = 0.0;
+        for (const auto v : period)
+        {
+            peak = std::max (peak, std::abs (v));
+            mean += v;
+        }
+
+        CHECK (peak == Catch::Approx (1.0));
+        CHECK (std::abs (mean / 4096.0) < 1.0e-6);
+        CHECK (std::abs (period[0]) < 0.05);
+        CHECK (period[40] > period[0]);
+    }
+
+    // A square spends most of its time near its top and bottom; a triangle passes its
+    // middle at its steepest; a saw ramps up over almost all of a cycle.
+    const auto square = Bench::bandLimitedPeriod (Shape::square, 4096, 200);
+    int high = 0;
+    for (const auto v : square)
+        high += std::abs (v) > 0.8 ? 1 : 0;
+    CHECK (high > 3600);
+
+    const auto triangle = Bench::bandLimitedPeriod (Shape::triangle, 4096, 200);
+    CHECK (triangle[1024] == Catch::Approx (1.0).margin (0.02));
+    CHECK (triangle[3072] == Catch::Approx (-1.0).margin (0.02));
+
+    const auto saw = Bench::bandLimitedPeriod (Shape::saw, 4096, 200);
+    int rising = 0;
+    for (size_t i = 1; i < saw.size(); ++i)
+        rising += saw[i] > saw[i - 1] ? 1 : 0;
+    CHECK (rising > 3000);
+}
+
+TEST_CASE ("The waveform viewer plays a signal through the sheet", "[bench]")
+{
+    using namespace SchematicModel;
+
+    Bench::WaveformSettings settings;
+    settings.hz = 1000.0;
+    settings.cycles = 3;
+
+    // The 12AX7 stage turns a sine over and makes it much larger.
+    {
+        Schematic sheet;
+        Examples::load (sheet, 2);
+
+        const auto played = Bench::playWaveform (sheet, {}, 48000.0, settings);
+        REQUIRE (played.ok());
+        CHECK (played.heldSamples == 0);
+        CHECK (played.input.size() == static_cast<size_t> (std::llround (3 * 48000.0 / 1000.0)));
+        CHECK (played.output.size() == played.input.size());
+
+        double inPeak = 0.0, outPeak = 0.0, product = 0.0;
+        for (size_t i = 0; i < played.input.size(); ++i)
+        {
+            inPeak = std::max (inPeak, std::abs (played.input[i]));
+            outPeak = std::max (outPeak, std::abs (played.output[i]));
+            product += played.input[i] * played.output[i];
+        }
+
+        CHECK (inPeak == Catch::Approx (Bench::dbuToPeakVolts (-10.0)).epsilon (0.01));
+        CHECK (outPeak > 10.0 * inPeak);
+        CHECK (product < 0.0); // inverted
+
+        // Read against where it rests: a wave about zero, not about the plate's 200 V.
+        double mean = 0.0;
+        for (const auto v : played.output)
+            mean += v;
+        CHECK (std::abs (mean / static_cast<double> (played.output.size())) < 0.1 * outPeak);
+    }
+
+    // The tone control rounds a square's edges: what comes out swings less than what went in
+    // and is never steeper.
+    {
+        Schematic sheet;
+        Examples::load (sheet, 1);
+
+        settings.shape = Bench::Shape::square;
+        settings.hz = 5000.0;
+        const auto played = Bench::playWaveform (sheet, { 0.5f }, 96000.0, settings);
+        REQUIRE (played.ok());
+
+        double steepestIn = 0.0, steepestOut = 0.0;
+        for (size_t i = 1; i < played.input.size(); ++i)
+        {
+            steepestIn = std::max (steepestIn, std::abs (played.input[i] - played.input[i - 1]));
+            steepestOut = std::max (steepestOut, std::abs (played.output[i] - played.output[i - 1]));
+        }
+
+        CHECK (steepestOut < steepestIn);
+    }
+}
+
+TEST_CASE ("BENCH's waveform tab shows the signal through the circuit", "[bench][ui]")
+{
+    PluginProcessor plugin;
+    SchematicModel::Examples::load (plugin.getSchematic(), 2);
+    REQUIRE (plugin.rebuild().isValid());
+
+    Celine::TestPage page (plugin);
+    page.setSize (1100, 760);
+
+    Celine::TabBar* measurements = nullptr;
+    Celine::WaveformView* view = nullptr;
+    std::vector<Celine::BenchPlot*> plots;
+    for (auto* child : page.getChildren())
+    {
+        if (auto* t = dynamic_cast<Celine::TabBar*> (child); t != nullptr && ! t->getItems().empty() && t->getItems()[0].label == "SWEEP")
+            measurements = t;
+        if (auto* w = dynamic_cast<Celine::WaveformView*> (child))
+            view = w;
+        if (auto* plot = dynamic_cast<Celine::BenchPlot*> (child))
+            plots.push_back (plot);
+    }
+
+    REQUIRE (measurements != nullptr);
+    REQUIRE (view != nullptr);
+    REQUIRE (measurements->getItems().size() == 4);
+    CHECK (measurements->getItems()[2].label == "WAVEFORM");
+    CHECK (measurements->getItems()[3].label == "OPERATING POINT");
+    CHECK (! view->isVisible());
+
+    measurements->setSelected (2, juce::sendNotificationSync);
+    CHECK (view->isVisible());
+    for (auto* plot : plots)
+        CHECK (! plot->isVisible());
+
+    // It plays on first sight, on a thread; wait for it.
+    for (int i = 0; i < 400 && ! view->hasResult(); ++i)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+    REQUIRE (view->hasResult());
+    REQUIRE (view->getResult()->ok());
+
+    // Its controls: four shapes, one lit; the traces' switches; a plot with a time bar and
+    // a scale bar; tips on all, none taking the keyboard.
+    std::vector<juce::Button*> shapes;
+    juce::Button* input = nullptr;
+    juce::Button* output = nullptr;
+    Celine::WaveformPlot* plot = nullptr;
+    int bars = 0;
+    for (auto* child : view->getChildren())
+    {
+        if (child->getName().startsWith ("Shape "))
+            shapes.push_back (dynamic_cast<juce::Button*> (child));
+        if (child->getName() == "Show the input") input = dynamic_cast<juce::Button*> (child);
+        if (child->getName() == "Show the output") output = dynamic_cast<juce::Button*> (child);
+        if (auto* p = dynamic_cast<Celine::WaveformPlot*> (child)) plot = p;
+        if (dynamic_cast<Celine::RangeBar*> (child) != nullptr) ++bars;
+        if (auto* tip = dynamic_cast<juce::SettableTooltipClient*> (child); tip != nullptr && dynamic_cast<Celine::WaveformPlot*> (child) == nullptr)
+            CHECK (tip->getTooltip().isNotEmpty());
+        CHECK (! child->getWantsKeyboardFocus());
+    }
+
+    REQUIRE (shapes.size() == 4);
+    REQUIRE (input != nullptr);
+    REQUIRE (output != nullptr);
+    REQUIRE (plot != nullptr);
+    CHECK (bars == 2);
+    CHECK (shapes[0]->getToggleState());
+    CHECK (shapes[0]->getName() == "Shape SINE");
+    CHECK (shapes[1]->getName() == "Shape TRI");
+    CHECK (shapes[2]->getName() == "Shape SAW");
+    CHECK (shapes[3]->getName() == "Shape SQUARE");
+
+    // A shape chosen lights alone and plays again by itself.
+    shapes[3]->triggerClick();
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+    CHECK (view->getShape() == Bench::Shape::square);
+    CHECK (shapes[3]->getToggleState());
+    CHECK (! shapes[0]->getToggleState());
+
+    for (int i = 0; i < 400 && (view->isRunning() || view->getResult()->settings.shape != Bench::Shape::square); ++i)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+    CHECK (view->getResult()->settings.shape == Bench::Shape::square);
+
+    // The traces' switches: off is off the plot, and out of its scale.
+    const auto click = [] (juce::Button* b)
+    {
+        b->triggerClick();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+    };
+
+    const double bothHigh = plot->getVisibleHigh();
+    click (output);
+    CHECK (! plot->isOutputShown());
+    CHECK (plot->isInputShown());
+    CHECK (plot->getVisibleHigh() < bothHigh); // the input alone is far smaller than the output
+    click (output);
+    click (input);
+    CHECK (! plot->isInputShown());
+    CHECK (plot->isOutputShown());
+
+    // The level reads in the bench's unit.
+    page.setLevelUnit (Celine::LevelUnit::Unit::dbfs);
+    CHECK (view->getStatus().contains ("DBFS"));
+    page.setLevelUnit (Celine::LevelUnit::Unit::volts);
+    CHECK (view->getStatus().endsWith (" V"));
+    page.setLevelUnit (Celine::LevelUnit::Unit::dbu);
+    CHECK (view->getStatus().contains ("DBU"));
+}
+
+TEST_CASE ("The waveform plays again when a knob moves", "[bench][ui]")
+{
+    PluginProcessor plugin;
+    SchematicModel::Examples::load (plugin.getSchematic(), 1); // the tone control: one knob
+    REQUIRE (plugin.rebuild().isValid());
+    REQUIRE (plugin.getLiveControls().size() == 1);
+
+    Celine::TestPage page (plugin);
+    page.setSize (1100, 760);
+    page.setVisible (true);
+
+    Celine::TabBar* measurements = nullptr;
+    Celine::WaveformView* view = nullptr;
+    for (auto* child : page.getChildren())
+    {
+        if (auto* t = dynamic_cast<Celine::TabBar*> (child); t != nullptr && ! t->getItems().empty() && t->getItems()[0].label == "SWEEP")
+            measurements = t;
+        if (auto* w = dynamic_cast<Celine::WaveformView*> (child))
+            view = w;
+    }
+    REQUIRE (measurements != nullptr);
+    REQUIRE (view != nullptr);
+
+    const auto settle = [view]
+    {
+        for (int i = 0; i < 400 && (view->isRunning() || ! view->hasResult()); ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+    };
+
+    // A square at 3 kHz, where the tone control's knob changes how much gets through.
+    measurements->setSelected (2, juce::sendNotificationSync);
+    settle();
+    view->setShape (Bench::Shape::square);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (400);
+    settle();
+    REQUIRE (view->hasResult());
+
+    const auto swing = [view]
+    {
+        const auto& out = view->getResult()->output;
+        const auto [lo, hi] = std::minmax_element (out.begin(), out.end());
+        return *hi - *lo;
+    };
+
+    auto* knob = plugin.apvts.getParameter (PluginProcessor::getControlParameterId (0));
+    REQUIRE (knob != nullptr);
+
+    knob->setValueNotifyingHost (0.05f);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+    settle();
+    const auto first = view->getResult();
+    const double swingAtOneEnd = swing();
+
+    knob->setValueNotifyingHost (0.95f);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+    settle();
+
+    // Played again, by itself, and the knob made a difference.
+    CHECK (view->getResult() != first);
+    CHECK (std::abs (swing() - swingAtOneEnd) > 0.05 * std::max (swing(), swingAtOneEnd));
+
+    // Not while another tab is up.
+    measurements->setSelected (0, juce::sendNotificationSync);
+    const auto hidden = view->getResult();
+    knob->setValueNotifyingHost (0.5f);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+    CHECK (view->getResult() == hidden);
+    CHECK (! view->isRunning());
+}
+
+TEST_CASE ("SWEEP saves responses to draw over the next sweep, and shows, hides and clears the latest run", "[bench][ui]")
+{
+    PluginProcessor plugin;
+    SchematicModel::Examples::load (plugin.getSchematic(), 1);
+    REQUIRE (plugin.rebuild().isValid());
+    plugin.presetName = "Tone stack";
+
+    Bench::Settings settings;
+    settings.seconds = 0.25;
+    settings.orders = 1;
+
+    const auto measure = [&] (float knob)
+    {
+        return std::make_shared<const Bench::Result> (Bench::measure (plugin.getSchematic(), { knob }, 48000.0, settings));
+    };
+
+    struct Found
+    {
+        Celine::ResponsesPanel* panel = nullptr;
+        std::vector<Celine::BenchPlot*> plots;
+        std::vector<Ui::NumberBox*> boxes;
+        juce::TextButton* run = nullptr;
+    };
+
+    const auto find = [] (Celine::TestPage& page)
+    {
+        Found found;
+        for (auto* child : page.getChildren())
+        {
+            if (auto* p = dynamic_cast<Celine::ResponsesPanel*> (child))
+                found.panel = p;
+            if (auto* plot = dynamic_cast<Celine::BenchPlot*> (child))
+                found.plots.push_back (plot);
+            if (auto* box = dynamic_cast<Ui::NumberBox*> (child); box != nullptr && box->isVisible())
+                found.boxes.push_back (box);
+            if (auto* b = dynamic_cast<juce::TextButton*> (child); b != nullptr && b->getButtonText() == "RUN")
+                found.run = b;
+        }
+        return found;
+    };
+
+    const auto buttonNamed = [] (juce::Component& in, const juce::String& name)
+    {
+        for (auto* child : in.getChildren())
+            if (child->getName() == name)
+                return dynamic_cast<juce::Button*> (child);
+        return static_cast<juce::Button*> (nullptr);
+    };
+
+    {
+        Celine::TestPage page (plugin);
+        page.setSize (1100, 760);
+        auto [panel, plots, boxes, run] = find (page);
+        REQUIRE (panel != nullptr);
+        REQUIRE (plots.size() == 3); // magnitude, phase, harmonics
+        REQUIRE (run != nullptr);
+        REQUIRE (! boxes.empty());
+
+        // In the rail, under the sweep's settings and left of the plots.
+        CHECK (panel->isVisible());
+        CHECK (panel->getRight() <= plots[0]->getX());
+        for (auto* box : boxes)
+            CHECK (panel->getY() > box->getBottom());
+        CHECK (panel->getHeight() > 120);
+
+        // SAVE and CLEAR, each with a tip and no parentheses in it: the wording has no
+        // "capture" in it anywhere.
+        auto* saveButton = buttonNamed (*panel, "Save");
+        auto* clear = buttonNamed (*panel, "Clear");
+        REQUIRE (saveButton != nullptr);
+        REQUIRE (clear != nullptr);
+        CHECK (saveButton->getButtonText() == "SAVE");
+        CHECK (clear->getButtonText() == "CLEAR");
+        for (auto* button : { saveButton, clear })
+        {
+            CHECK (! button->getWantsKeyboardFocus());
+            CHECK (button->getTooltip().isNotEmpty());
+            CHECK (! button->getTooltip().containsAnyOf ("()"));
+            CHECK (! button->getTooltip().containsIgnoreCase ("capture"));
+        }
+
+        // Nothing to save or clear before a sweep, and no rows.
+        const auto rowCount = [list = panel]
+        {
+            for (auto* child : list->getChildren())
+                if (auto* viewport = dynamic_cast<juce::Viewport*> (child))
+                    return viewport->getViewedComponent()->getNumChildComponents();
+            return -1;
+        };
+
+        CHECK (! saveButton->isEnabled());
+        CHECK (! clear->isEnabled());
+        CHECK (! panel->save());
+        CHECK (rowCount() == 0);
+
+        // The latest run is the top row as soon as there is one.
+        const auto first = measure (0.1f);
+        REQUIRE (first->ok());
+        panel->setLive (first);
+        CHECK (panel->hasLive());
+        CHECK (panel->isLiveShown());
+        CHECK (rowCount() == 1);
+        CHECK (saveButton->isEnabled());
+        CHECK (panel->save());
+        CHECK (! panel->save()); // the same sweep twice is not a comparison
+        CHECK (! saveButton->isEnabled());
+        CHECK (rowCount() == 2); // the latest run, and it saved
+
+        REQUIRE (plugin.savedResponses.size() == 1);
+        CHECK (plugin.savedResponses[0].name == "Tone stack");
+        CHECK (plots[0]->getOverlayCount() == 1);
+        CHECK (plots[1]->getOverlayCount() == 1);
+        CHECK (plots[2]->getOverlayCount() == 0); // Hammerstein's plot has none
+
+        panel->setLive (measure (0.9f));
+        CHECK (panel->save());
+        REQUIRE (plugin.savedResponses.size() == 2);
+        CHECK (plugin.savedResponses[1].name == "Tone stack 2");
+        CHECK (plugin.savedResponses[1].colour != plugin.savedResponses[0].colour);
+        CHECK (plots[0]->getOverlayCount() == 2);
+
+        // Hidden is off the plots, not off the list.
+        panel->setShown (0, false);
+        CHECK (plots[0]->getOverlayCount() == 1);
+        CHECK (plugin.savedResponses.size() == 2);
+        panel->setShown (0, true);
+        CHECK (plots[0]->getOverlayCount() == 2);
+
+        // The rows have no tooltip of their own.
+        for (auto* child : panel->getChildren())
+            if (auto* viewport = dynamic_cast<juce::Viewport*> (child))
+                for (auto* row : viewport->getViewedComponent()->getChildren())
+                    if (auto* tip = dynamic_cast<juce::TooltipClient*> (row))
+                        CHECK (tip->getTooltip().isEmpty());
+
+        // A new sheet keeps the responses (comparing sheets is what they are for), but has
+        // nothing to save until it is measured, and the saved ones alone set the axis.
+        page.sheetChanged();
+        CHECK (plots[0]->getOverlayCount() == 2);
+        CHECK (! panel->save());
+        CHECK (plots[0]->getVisibleFromHz() == Catch::Approx (settings.fromHz));
+
+        // A real run, then CLEAR: the run is off the plots, the kept ones stay.
+        for (auto* box : boxes)
+            if (box->getTooltip().containsIgnoreCase ("how long"))
+                box->onChange (0.5f);
+        run->triggerClick();
+        for (int i = 0; i < 400 && ! plots[0]->hasResult(); ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+        REQUIRE (plots[0]->hasResult());
+        CHECK (plots[1]->hasResult());
+        CHECK (clear->isEnabled());
+        CHECK (panel->hasLive());
+        CHECK (rowCount() == 3);
+
+        // Its row's colour hides it, on both plots, and shows it again; a new run is shown
+        // whatever the last was.
+        CHECK (plots[0]->isLiveShown());
+        panel->setLiveShown (false);
+        CHECK (! plots[0]->isLiveShown());
+        CHECK (! plots[1]->isLiveShown());
+        CHECK (plots[2]->isLiveShown()); // Hammerstein's is its own
+        CHECK (plots[0]->hasResult());   // hidden, not gone: SAVE still saves it
+        CHECK (saveButton->isEnabled());
+        panel->setLiveShown (true);
+        CHECK (plots[0]->isLiveShown());
+        panel->setLiveShown (false);
+        panel->setLive (measure (0.5f));
+        CHECK (panel->isLiveShown());
+
+        clear->triggerClick();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+        CHECK (! plots[0]->hasResult());
+        CHECK (! plots[1]->hasResult());
+        CHECK (! clear->isEnabled());
+        CHECK (! saveButton->isEnabled());
+        CHECK (plugin.savedResponses.size() == 2);
+        CHECK (plots[0]->getOverlayCount() == 2);
+
+        // Only SWEEP shows them.
+        Celine::TabBar* measurements = nullptr;
+        for (auto* child : page.getChildren())
+            if (auto* t = dynamic_cast<Celine::TabBar*> (child); t != nullptr && ! t->getItems().empty() && t->getItems()[0].label == "SWEEP")
+                measurements = t;
+        REQUIRE (measurements != nullptr);
+        measurements->setSelected (1, juce::sendNotificationSync);
+        CHECK (! panel->isVisible());
+        measurements->setSelected (0, juce::sendNotificationSync);
+        CHECK (panel->isVisible());
+    }
+
+    // The list is the processor's: a window opened again draws it.
+    {
+        Celine::TestPage page (plugin);
+        page.setSize (1100, 760);
+        auto found = find (page);
+        REQUIRE (found.panel != nullptr);
+        CHECK (found.plots[0]->getOverlayCount() == 2);
+
+        found.panel->remove (0);
+        CHECK (plugin.savedResponses.size() == 1);
+        CHECK (plugin.savedResponses[0].name == "Tone stack 2");
+        CHECK (found.plots[0]->getOverlayCount() == 1);
+
+        // Eight at most, one hue each.
+        for (int i = 0; i < 10; ++i)
+        {
+            found.panel->setLive (measure (0.1f * static_cast<float> (i % 10)));
+            found.panel->save();
+        }
+        CHECK (plugin.savedResponses.size() == Celine::ResponsesPanel::maximum);
+
+        std::set<int> hues;
+        for (const auto& c : plugin.savedResponses)
+            hues.insert (c.colour);
+        CHECK (hues.size() == Celine::ResponsesPanel::maximum);
+    }
+
+    // Not in the document, nor the session.
+    const auto document = plugin.createDocument().toXmlString();
+    CHECK (! document.containsIgnoreCase ("response"));
+}
+
+TEST_CASE ("SWEEP's tooltips have no parentheses", "[bench][ui]")
+{
+    PluginProcessor plugin;
+    Celine::TestPage page (plugin);
+    page.setSize (1100, 760);
+
+    // Every control on the tab, the responses' and the rows' included.
+    std::function<void (juce::Component&)> walk = [&] (juce::Component& c)
+    {
+        if (c.isVisible())
+            if (auto* tip = dynamic_cast<juce::TooltipClient*> (&c))
+            {
+                INFO (tip->getTooltip());
+                CHECK (! tip->getTooltip().containsAnyOf ("()"));
+            }
+
+        for (auto* child : c.getChildren())
+            walk (*child);
+    };
+    walk (page);
+}
+
+TEST_CASE ("BENCH's levels read in dBu, dB of full scale or volts, from one dropdown", "[bench][ui]")
+{
+    using Celine::LevelUnit::Unit;
+    namespace Level = Celine::LevelUnit;
+
+    // The three units name one level: a full-scale sine is -0.79 dBu, 0 dBFS and 1 V peak.
+    const double fullScale = PluginProcessor::fullScaleSineDbu();
+    CHECK (Level::shown (-10.0, Unit::dbu) == Catch::Approx (-10.0));
+    CHECK (Level::shown (fullScale, Unit::dbfs) == Catch::Approx (0.0).margin (1.0e-9));
+    CHECK (Level::shown (-10.0, Unit::dbfs) == Catch::Approx (-10.0 - fullScale));
+    CHECK (Level::shown (fullScale, Unit::volts) == Catch::Approx (1.0));
+    CHECK (Level::shown (fullScale - 20.0, Unit::volts) == Catch::Approx (0.1));
+    CHECK (Level::format (fullScale, Unit::volts) == "1.000 V");
+
+    for (const double dbu : { -40.0, -10.0, 0.0, 10.0 })
+        for (const auto unit : { Unit::dbu, Unit::dbfs, Unit::volts })
+            CHECK (Level::fromShown (Level::shown (dbu, unit), unit) == Catch::Approx (dbu).margin (1.0e-9));
+
+    // The dropdown by the sweep settings, kept on the processor.
+    PluginProcessor plugin;
+    Celine::TestPage page (plugin);
+    page.setSize (1000, 700);
+
+    Ui::Chooser* chooser = nullptr;
+    Ui::NumberBox* level = nullptr;
+    for (auto* child : page.getChildren())
+    {
+        if (child->getName() == "Level unit") chooser = dynamic_cast<Ui::Chooser*> (child);
+        if (auto* box = dynamic_cast<Ui::NumberBox*> (child); box != nullptr && box->getTooltip().containsIgnoreCase ("sweep's level"))
+            level = box;
+    }
+
+    REQUIRE (chooser != nullptr);
+    REQUIRE (level != nullptr);
+    CHECK (chooser->isVisible());
+    CHECK (! chooser->getWantsKeyboardFocus());
+    CHECK (chooser->getTooltip().isNotEmpty());
+    CHECK (plugin.benchLevelUnit == 0);
+    CHECK (page.getLevelUnit() == Unit::dbu);
+
+    // Volts: the level box reads a sine's peak, and moving it moves the sweep's level.
+    page.setLevelUnit (Unit::volts);
+    CHECK (plugin.benchLevelUnit == 2);
+    CHECK (level->getTooltip().containsIgnoreCase ("volts"));
+    CHECK (! level->getTooltip().containsAnyOf ("()"));
+
+    // A page made again, as when the editor reopens, reads in what was chosen.
+    {
+        Celine::TestPage again (plugin);
+        CHECK (again.getLevelUnit() == Unit::volts);
+    }
+
+    page.setLevelUnit (Unit::dbfs);
+    CHECK (plugin.benchLevelUnit == 1);
+    page.setLevelUnit (Unit::dbu);
+    CHECK (plugin.benchLevelUnit == 0);
+}
+
+TEST_CASE ("An operating point row under the pointer is pointed out on the sheet", "[bench][ui]")
+{
+    PluginProcessor plugin;
+    SchematicModel::Examples::load (plugin.getSchematic(), 2); // the 12AX7 gain stage
+    REQUIRE (plugin.rebuild().isValid());
+    plugin.workflow = static_cast<int> (Celine::Workflow::bench);
+
+    const std::unique_ptr<juce::AudioProcessorEditor> made (plugin.createEditorAndMakeActive());
+
+    {
+        auto* editor = dynamic_cast<PluginEditor*> (made.get());
+        REQUIRE (editor != nullptr);
+        editor->setSize (1280, 860);
+
+        Celine::WorkflowTabs* tabs = nullptr;
+        Celine::SchematicCanvas* canvas = nullptr;
+        Celine::TestPage* bench = nullptr;
+        for (auto* child : Celine::UiScale::contentOf (*editor).getChildren())
+        {
+            if (auto* t = dynamic_cast<Celine::WorkflowTabs*> (child)) tabs = t;
+            if (auto* c = dynamic_cast<Celine::SchematicCanvas*> (child)) canvas = c;
+            if (auto* b = dynamic_cast<Celine::TestPage*> (child)) bench = b;
+        }
+        REQUIRE (tabs != nullptr);
+        REQUIRE (canvas != nullptr);
+        REQUIRE (bench != nullptr);
+
+        Celine::TabBar* measurements = nullptr;
+        std::vector<Celine::OperatingPointTable*> tables;
+        for (auto* child : bench->getChildren())
+        {
+            if (auto* t = dynamic_cast<Celine::TabBar*> (child); t != nullptr && ! t->getItems().empty() && t->getItems()[0].label == "SWEEP")
+                measurements = t;
+            if (auto* table = dynamic_cast<Celine::OperatingPointTable*> (child))
+                tables.push_back (table);
+        }
+        REQUIRE (measurements != nullptr);
+        REQUIRE (tables.size() == 2);
+
+        // The operating point is worked out as its tab opens.
+        measurements->setSelected (3, juce::sendNotificationSync);
+
+        int triode = -1;
+        for (const auto& element : plugin.getSchematic().getElements())
+            if (element.type == SchematicModel::ElementType::Triode)
+                triode = element.id;
+        REQUIRE (triode >= 0);
+
+        const auto rowsOf = [] (Celine::OperatingPointTable& table) -> juce::Component&
+        {
+            auto* viewport = dynamic_cast<juce::Viewport*> (table.getChildComponent (0));
+            REQUIRE (viewport != nullptr);
+            REQUIRE (viewport->getViewedComponent() != nullptr);
+            return *viewport->getViewedComponent();
+        };
+
+        const auto event = [] (juce::Component& on, juce::Point<float> at)
+        {
+            return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at, juce::ModifierKeys(),
+                                     0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &on, &on, juce::Time::getCurrentTime(), at,
+                                     juce::Time::getCurrentTime(), 1, false);
+        };
+
+        const auto move = [&event] (juce::Component& on, juce::Point<float> at, bool leave)
+        {
+            if (leave)
+                on.mouseExit (event (on, at));
+            else
+                on.mouseMove (event (on, at));
+        };
+
+        CHECK (canvas->getHighlighted().empty());
+
+        // The first device row is the triode.
+        auto& devices = rowsOf (*tables[0]);
+        move (devices, { 40.0f, 5.0f }, false);
+        CHECK (canvas->getHighlighted() == std::vector<int> { triode });
+
+        move (devices, { 40.0f, 5.0f }, true);
+        CHECK (canvas->getHighlighted().empty());
+
+        // A net's row points out every part on it, and the wires it runs along.
+        auto& nodes = rowsOf (*tables[1]);
+        move (nodes, { 40.0f, 5.0f }, false);
+        CHECK (canvas->getHighlighted().size() >= 2);
+        CHECK (! canvas->getHighlightedWires().empty());
+        move (nodes, { 40.0f, 5.0f }, true);
+
+        // A click shows it on the sheet: it stays pointed out once the pointer leaves, and the
+        // view comes to it (at once, on a window nobody sees).
+        const auto before = canvas->getView();
+        canvas->setView ({ before.gridSize, before.origin + juce::Point<float> (900.0f, 700.0f) });
+        const auto away = canvas->getView();
+
+        nodes.mouseDown (event (nodes, { 40.0f, 28.0f + 5.0f })); // the second net
+        move (nodes, { 40.0f, 33.0f }, true);
+        const auto shown = canvas->getHighlighted();
+        CHECK (shown.size() >= 2);
+        CHECK (! canvas->getHighlightedWires().empty());
+        CHECK (canvas->getView().origin != away.origin);
+
+        const auto chosen = canvas->viewShowing (shown, canvas->getHighlightedWires());
+        CHECK (canvas->getView().origin.getDistanceFrom (chosen.origin) < 1.0f);
+
+        // Hovering another row shows it for as long as the pointer is there.
+        move (devices, { 40.0f, 5.0f }, false);
+        CHECK (canvas->getHighlighted() == std::vector<int> { triode });
+        move (devices, { 40.0f, 5.0f }, true);
+        CHECK (canvas->getHighlighted() == shown);
+
+        // A click on it again puts it away.
+        nodes.mouseDown (event (nodes, { 40.0f, 33.0f }));
+        move (nodes, { 40.0f, 33.0f }, true);
+        CHECK (canvas->getHighlighted().empty());
+        CHECK (canvas->getHighlightedWires().empty());
+
+        // Leaving BENCH puts it away.
+        tabs->setWorkflow (Celine::Workflow::design, juce::sendNotificationSync);
+        CHECK (canvas->getHighlighted().empty());
+    }
+
+    plugin.editorBeingDeleted (made.get());
+}
+
+TEST_CASE ("The operating point reads every part's pins, currents and power", "[bench]")
+{
+    SchematicModel::Schematic sheet;
+    SchematicModel::Examples::load (sheet, 2); // the 12AX7 gain stage: 100k plate, 1.5k cathode
+
+    const auto op = Bench::analyseOperatingPoint (sheet, {}, 48000.0);
+    REQUIRE (op.ok());
+
+    const SchematicModel::Element* triode = nullptr;
+    for (const auto& e : sheet.getElements())
+        if (e.type == SchematicModel::ElementType::Triode)
+            triode = &e;
+    REQUIRE (triode != nullptr);
+
+    const auto* part = op.findPart (triode->id);
+    REQUIRE (part != nullptr);
+    CHECK (part->title == "V1");
+    REQUIRE (part->pins.size() == 3);
+    CHECK (part->pins[0].pin == "plate");
+    CHECK (part->pins[0].net == "V1 plate");
+
+    const auto reading = [] (const Bench::PartOperatingPoint& p, const juce::String& key) -> std::optional<double>
+    {
+        for (const auto& q : p.readings)
+            if (q.key == key)
+                return q.value;
+        return std::nullopt;
+    };
+
+    // The plate current is what its resistor brings from the supply, the cathode's what its
+    // resistor takes to ground, and they agree, the grid taking next to nothing.
+    const double vp = part->pins[0].volts, vk = part->pins[2].volts;
+    const auto ia = reading (*part, "Ia"), ik = reading (*part, "Ik"), pa = reading (*part, "Pa");
+    REQUIRE (ia.has_value());
+    REQUIRE (ik.has_value());
+    REQUIRE (pa.has_value());
+    CHECK (*ia == Catch::Approx ((300.0 - vp) / 100.0e3).epsilon (1.0e-6));
+    CHECK (*ik == Catch::Approx (vk / 1.5e3).epsilon (1.0e-6));
+    CHECK (*ia == Catch::Approx (*ik).epsilon (1.0e-3));
+    CHECK (*pa == Catch::Approx ((vp - vk) * *ia).epsilon (1.0e-9));
+    CHECK (*ia > 0.5e-3);
+    CHECK (*ia < 2.0e-3);
+
+    // A resistor: what is across it, Ohm's law, and what it dissipates.
+    for (const auto& e : sheet.getElements())
+        if (e.type == SchematicModel::ElementType::Resistor)
+        {
+            const auto* r = op.findPart (e.id);
+            REQUIRE (r != nullptr);
+            const auto across = reading (*r, "Across"), current = reading (*r, "Current"), power = reading (*r, "Power");
+            REQUIRE (across.has_value());
+            REQUIRE (current.has_value());
+            REQUIRE (power.has_value());
+            CHECK (*across == Catch::Approx (r->pins[0].volts - r->pins[1].volts));
+            CHECK (*current == Catch::Approx (*across / e.value));
+            CHECK (*power == Catch::Approx (*across * *across / e.value));
+        }
+
+    // A wire's net, and a net named for its index.
+    for (size_t i = 0; i < op.nodes.size(); ++i)
+    {
+        CHECK (op.nodeNamed (op.nodes[i].name) == static_cast<int> (i));
+        for (const int wire : op.nodes[i].wireIds)
+            CHECK (op.nodeWithWire (wire) == static_cast<int> (i));
+    }
+
+    // Three figures, the prefix that suits.
+    CHECK (Bench::formatQuantity (0.2019, "W") == "202 mW");
+    CHECK (Bench::formatQuantity (1.0e-3, "A") == "1.00 mA");
+    CHECK (Bench::formatQuantity (-1.55e-12, "A") == "-1.55 pA");
+    CHECK (Bench::formatQuantity (12.34e-6, "A") == "12.3 uA");
+    CHECK (Bench::formatQuantity (0.0, "A") == "0 A");
+}
+
+TEST_CASE ("A click on BENCH's sheet picks a part or a net for the inspector", "[bench][ui]")
+{
+    PluginProcessor plugin;
+    SchematicModel::Examples::load (plugin.getSchematic(), 2); // the 12AX7 gain stage
+    REQUIRE (plugin.rebuild().isValid());
+    plugin.workflow = static_cast<int> (Celine::Workflow::bench);
+
+    const std::unique_ptr<juce::AudioProcessorEditor> made (plugin.createEditorAndMakeActive());
+
+    {
+        auto* editor = dynamic_cast<PluginEditor*> (made.get());
+        REQUIRE (editor != nullptr);
+        editor->setSize (1280, 860);
+
+        Celine::WorkflowTabs* tabs = nullptr;
+        Celine::SchematicCanvas* canvas = nullptr;
+        Celine::TestPage* bench = nullptr;
+        for (auto* child : Celine::UiScale::contentOf (*editor).getChildren())
+        {
+            if (auto* t = dynamic_cast<Celine::WorkflowTabs*> (child)) tabs = t;
+            if (auto* c = dynamic_cast<Celine::SchematicCanvas*> (child)) canvas = c;
+            if (auto* b = dynamic_cast<Celine::TestPage*> (child)) bench = b;
+        }
+        REQUIRE (tabs != nullptr);
+        REQUIRE (canvas != nullptr);
+        REQUIRE (bench != nullptr);
+
+        Celine::TabBar* measurements = nullptr;
+        Celine::OperatingPointInspector* inspector = nullptr;
+        std::vector<Celine::OperatingPointTable*> tables;
+        for (auto* child : bench->getChildren())
+        {
+            if (auto* t = dynamic_cast<Celine::TabBar*> (child); t != nullptr && ! t->getItems().empty() && t->getItems()[0].label == "SWEEP")
+                measurements = t;
+            if (auto* i = dynamic_cast<Celine::OperatingPointInspector*> (child))
+                inspector = i;
+            if (auto* table = dynamic_cast<Celine::OperatingPointTable*> (child))
+                tables.push_back (table);
+        }
+        REQUIRE (measurements != nullptr);
+        REQUIRE (inspector != nullptr);
+        REQUIRE (tables.size() == 2);
+
+        // A press and a release: where it went down, and where it came up.
+        const auto click = [canvas] (juce::Point<float> down, juce::Point<float> up)
+        {
+            const auto event = [canvas, down] (juce::Point<float> at)
+            {
+                return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at,
+                                         juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
+                                         1.0f, 0.0f, 0.0f, 0.0f, 0.0f, canvas, canvas,
+                                         juce::Time::getCurrentTime(), down, juce::Time::getCurrentTime(), 1, false);
+            };
+            canvas->mouseDown (event (down));
+            if (up != down)
+                canvas->mouseDrag (event (up));
+            canvas->mouseUp (event (up));
+        };
+
+        int triode = -1;
+        juce::Point<int> triodeAt;
+        for (const auto& element : plugin.getSchematic().getElements())
+            if (element.type == SchematicModel::ElementType::Triode)
+            {
+                triode = element.id;
+                triodeAt = { element.x, element.y };
+            }
+        REQUIRE (triode > 0);
+
+        // Not on the sweep's tab: a click there picks nothing.
+        CHECK (! canvas->isPicking());
+        CHECK (! inspector->isVisible());
+
+        // The operating point's tab: the inspector says how to pick.
+        measurements->setSelected (3, juce::sendNotificationSync);
+        CHECK (canvas->isPicking());
+        CHECK (inspector->isVisible());
+        CHECK (! inspector->isShowingSomething());
+        CHECK (inspector->getTitle() == "Nothing picked");
+        CHECK (inspector->getRight() <= bench->getWidth());
+        for (auto* table : tables)
+            CHECK (! table->getBounds().intersects (inspector->getBounds()));
+
+        // A table with room for every row runs its rows the whole width: no room is left for a
+        // scrollbar it has not got, which once cut a chosen row's fill short of the edge.
+        for (auto* table : tables)
+        {
+            auto* viewport = dynamic_cast<juce::Viewport*> (table->getChildComponent (0));
+            REQUIRE (viewport != nullptr);
+            if (viewport->getViewedComponent()->getHeight() <= viewport->getHeight())
+                CHECK (viewport->getViewedComponent()->getWidth() == viewport->getWidth());
+        }
+
+        // The triode, clicked: its row chosen, pointed out, and read in the inspector.
+        const auto onTriode = canvas->gridToPixel (triodeAt);
+        REQUIRE (canvas->pickAt (onTriode).first == triode);
+        click (onTriode, onTriode);
+
+        CHECK (inspector->isShowingSomething());
+        CHECK (inspector->getTitle() == "V1");
+        CHECK (inspector->getSubtitle().startsWith ("Triode"));
+        CHECK (canvas->getHighlighted() == std::vector<int> { triode });
+        CHECK (tables[0]->getChosenRow() == 0);
+        CHECK (tables[1]->getChosenRow() == -1);
+
+        const auto hasRow = [inspector] (const juce::String& name)
+        {
+            for (const auto& row : inspector->getRows())
+                if (row.name == name)
+                    return true;
+            return false;
+        };
+        CHECK (hasRow ("BIAS"));
+        CHECK (hasRow ("Ia"));
+        CHECK (hasRow ("Pa"));
+        CHECK (hasRow ("plate"));
+
+        // A drag pans and picks nothing.
+        click (canvas->gridToPixel ({ triodeAt.x + 30, triodeAt.y + 30 }), canvas->gridToPixel ({ triodeAt.x + 31, triodeAt.y + 34 }));
+        CHECK (inspector->getTitle() == "V1");
+
+        // A wire on the plate's net: the net, its row chosen, its parts and wires pointed out.
+        const auto analysed = Bench::analyseOperatingPoint (plugin.getSchematic(), {}, 48000.0);
+        int plateNet = -1;
+        for (size_t i = 0; i < analysed.nodes.size(); ++i)
+            if (analysed.nodes[i].description == "V1 plate")
+                plateNet = static_cast<int> (i);
+        REQUIRE (plateNet >= 0);
+        const auto& net = analysed.nodes[static_cast<size_t> (plateNet)];
+        REQUIRE (! net.wireIds.empty());
+
+        const auto* wire = plugin.getSchematic().findWire (net.wireIds.front());
+        REQUIRE (wire != nullptr);
+        const auto onWire = (canvas->gridToPixel (wire->a) + canvas->gridToPixel (wire->b)) * 0.5f;
+        REQUIRE (canvas->pickAt (onWire).second == wire->id);
+        click (onWire, onWire);
+
+        CHECK (inspector->getTitle() == "V1 plate");
+        CHECK (hasRow ("ON THIS NET"));
+        CHECK (hasRow ("V1"));
+        CHECK (tables[0]->getChosenRow() == -1);
+        CHECK (tables[1]->getChosenRow() == plateNet);
+        CHECK (canvas->getHighlighted() == net.elementIds);
+        CHECK (canvas->getHighlightedWires() == net.wireIds);
+
+        // A row clicked in the table is inspected too.
+        tables[0]->chooseRow (-1);
+        {
+            auto* viewport = dynamic_cast<juce::Viewport*> (tables[0]->getChildComponent (0));
+            REQUIRE (viewport != nullptr);
+            auto& rows = *viewport->getViewedComponent();
+            const juce::Point<float> at (40.0f, 5.0f);
+            rows.mouseDown (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at,
+                                              juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier), 1.0f, 0.0f, 0.0f,
+                                              0.0f, 0.0f, &rows, &rows, juce::Time::getCurrentTime(), at,
+                                              juce::Time::getCurrentTime(), 1, false));
+        }
+        CHECK (inspector->getTitle() == "V1");
+        CHECK (tables[1]->getChosenRow() == -1);
+
+        // Empty sheet: nothing picked, nothing pointed out.
+        const auto empty = canvas->gridToPixel ({ triodeAt.x - 200, triodeAt.y - 200 });
+        REQUIRE (canvas->pickAt (empty) == std::pair<int, int> { -1, -1 });
+        click (empty, empty);
+        CHECK (! inspector->isShowingSomething());
+        CHECK (canvas->getHighlighted().empty());
+        CHECK (tables[0]->getChosenRow() == -1);
+
+        // Kept across a new analysis, and across a visit to another tab. (The drag moved the
+        // sheet, so the triode is somewhere else on the screen now.)
+        const auto onTriodeNow = canvas->gridToPixel (triodeAt);
+        click (onTriodeNow, onTriodeNow);
+        juce::TextButton* analyse = nullptr;
+        for (auto* child : bench->getChildren())
+            if (auto* b = dynamic_cast<juce::TextButton*> (child); b != nullptr && b->getButtonText() == "ANALYSE")
+                analyse = b;
+        REQUIRE (analyse != nullptr);
+        analyse->triggerClick();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+        CHECK (inspector->getTitle() == "V1");
+        CHECK (tables[0]->getChosenRow() == 0);
+        CHECK (canvas->getHighlighted() == std::vector<int> { triode });
+
+        measurements->setSelected (0, juce::sendNotificationSync);
+        CHECK (! canvas->isPicking());
+        CHECK (! inspector->isVisible());
+        measurements->setSelected (3, juce::sendNotificationSync);
+        CHECK (inspector->getTitle() == "V1");
+
+        // Back on DESIGN a click is DESIGN's again.
+        tabs->setWorkflow (Celine::Workflow::design, juce::sendNotificationSync);
+        CHECK (! canvas->isPicking());
+    }
+
+    plugin.editorBeingDeleted (made.get());
+}
+
+TEST_CASE ("BENCH's tabs fit a narrow bench without running into its buttons", "[bench][ui]")
+{
+    PluginProcessor plugin;
+    SchematicModel::Examples::load (plugin.getSchematic(), 2);
+    REQUIRE (plugin.rebuild().isValid());
+    plugin.workflow = static_cast<int> (Celine::Workflow::bench);
+    plugin.benchSheetShare = 0.95f; // the bench at its narrowest
+
+    const std::unique_ptr<juce::AudioProcessorEditor> made (plugin.createEditorAndMakeActive());
+
+    {
+        auto* editor = dynamic_cast<PluginEditor*> (made.get());
+        REQUIRE (editor != nullptr);
+        editor->setSize (1100, 800);
+
+        Celine::TestPage* bench = nullptr;
+        for (auto* child : Celine::UiScale::contentOf (*editor).getChildren())
+            if (auto* b = dynamic_cast<Celine::TestPage*> (child))
+                bench = b;
+        REQUIRE (bench != nullptr);
+
+        Celine::TabBar* measurements = nullptr;
+        juce::TextButton* exportButton = nullptr;
+        for (auto* child : bench->getChildren())
+        {
+            if (auto* t = dynamic_cast<Celine::TabBar*> (child); t != nullptr && ! t->getItems().empty() && t->getItems()[0].label == "SWEEP")
+                measurements = t;
+            if (auto* b = dynamic_cast<juce::TextButton*> (child); b != nullptr && b->getButtonText() == "EXPORT")
+                exportButton = b;
+        }
+        REQUIRE (measurements != nullptr);
+        REQUIRE (exportButton != nullptr);
+
+        // Too narrow for every label at full size, so they are fitted, every tab inside the bar.
+        CHECK (measurements->getPreferredWidth() > measurements->getWidth());
+        CHECK (measurements->getFittedWidth() <= static_cast<float> (measurements->getWidth()) + 0.5f);
+        CHECK (measurements->getRight() <= exportButton->getX());
+
+        // Wide enough, they are as they always were.
+        Celine::TabBar wide;
+        wide.setStyle (Celine::TabBar::Style::SubNav);
+        wide.setItems (measurements->getItems());
+        wide.setSize (measurements->getPreferredWidth() + 40, 34);
+        CHECK (! wide.isUsingShortLabels());
+        CHECK (wide.getFittedWidth() == Catch::Approx (static_cast<float> (measurements->getPreferredWidth())).margin (1.0f));
+    }
+
+    plugin.editorBeingDeleted (made.get());
+}
+
+TEST_CASE ("A view-only sheet cannot be edited", "[ui][canvas]")
+{
+    SchematicModel::Schematic sheet;
+    const int id = sheet.addElement (SchematicModel::ElementType::Resistor, 10, 10);
+    Celine::SchematicCanvas canvas (sheet);
+    canvas.setBounds (0, 0, 800, 600);
+
+    const auto event = [&canvas] (juce::Point<float> p)
+    {
+        return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), p,
+                                 juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
+                                 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, &canvas, &canvas,
+                                 juce::Time::getCurrentTime(), p, juce::Time::getCurrentTime(), 1, false);
+    };
+
+    canvas.setViewOnly (true);
+    CHECK (! canvas.getWantsKeyboardFocus());
+
+    // A left press on the part and a drag: the sheet moves, the part does not, and nothing
+    // is selected.
+    const auto at = canvas.gridToPixel ({ 10, 10 });
+    const auto before = canvas.getView();
+    const auto moved = at + juce::Point<float> (40.0f, 0.0f);
+
+    canvas.mouseDown (event (at));
+    canvas.mouseDrag (event (moved));
+    canvas.mouseUp (event (moved));
+
+    CHECK (! canvas.isSelected (id));
+    CHECK (canvas.getView().origin.x == Catch::Approx (before.origin.x + 40.0f));
+    CHECK (sheet.findElement (id)->x == 10);
+
+    // No key edits it.
+    CHECK (! canvas.keyPressed (juce::KeyPress (juce::KeyPress::deleteKey)));
+    CHECK (! canvas.keyPressed (juce::KeyPress ('r')));
+    CHECK (sheet.findElement (id) != nullptr);
+    CHECK (sheet.getElements().size() == 1);
+
+    // Editable again: the same click selects.
+    canvas.setViewOnly (false);
+    CHECK (canvas.getWantsKeyboardFocus());
+    const auto again = canvas.gridToPixel ({ 10, 10 });
+    canvas.mouseDown (event (again));
+    canvas.mouseUp (event (again));
+    CHECK (canvas.isSelected (id));
+}
+
+TEST_CASE ("A view mixed with another moves every point in a straight line", "[ui][canvas]")
+{
+    const Celine::SchematicCanvas::View a { 10.0f, { 0.0f, 0.0f } }, b { 30.0f, { 100.0f, -50.0f } };
+
+    const auto pixel = [] (const Celine::SchematicCanvas::View& v, juce::Point<float> grid) { return v.origin + grid * v.gridSize; };
+
+    for (float t : { 0.0f, 0.25f, 0.5f, 1.0f })
+    {
+        const auto mixed = a.interpolated (b, t);
+        const juce::Point<float> grid { 3.0f, -2.0f };
+        const auto expected = pixel (a, grid) + (pixel (b, grid) - pixel (a, grid)) * t;
+        CHECK (pixel (mixed, grid).x == Catch::Approx (expected.x));
+        CHECK (pixel (mixed, grid).y == Catch::Approx (expected.y));
+    }
 }

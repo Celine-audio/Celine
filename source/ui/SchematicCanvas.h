@@ -167,6 +167,66 @@ namespace Celine
         /** Frames the whole drawing in the visible area. */
         void zoomToFit();
 
+        /** Where the sheet is looked at from: the size of a grid square in pixels and where
+            the grid's origin falls. A view is a plain grid-to-pixel mapping, so two of them
+            mixed in proportion (`interpolated`) move every point of the drawing in a
+            straight line from where one puts it to where the other does: that is how the
+            sheet glides into BENCH's pane and back. */
+        struct View
+        {
+            float gridSize = 0.0f;
+            juce::Point<float> origin;
+
+            View interpolated(const View& other, float proportion) const noexcept
+            {
+                return {gridSize + (other.gridSize - gridSize) * proportion,
+                        origin + (other.origin - origin) * proportion};
+            }
+
+            bool isValid() const noexcept { return gridSize > 0.0f; }
+        };
+
+        View getView() const noexcept { return {painter.gridSize, painter.origin}; }
+
+        /** Looks from `view` (clamped to the zoom's limits); `notify` sends onZoomChanged
+            and onViewMoved, as a zoom does. */
+        void setView(View view, bool notify = true);
+
+        /** The view that would frame the whole drawing in `area` (the canvas's own pixels),
+            as zoomToFit frames it in the visible area; invalid with nothing drawn. */
+        View fitView(juce::Rectangle<int> area) const;
+
+        /** View only: the sheet can be looked at -- a drag with any button pans, the wheel
+            and a pinch zoom -- but nothing on it can be selected, placed, moved, typed into
+            or deleted, and it takes no keys. BENCH shows the circuit this way beside the
+            measurement. Selection and the part being placed are kept, only not drawn. */
+        void setViewOnly(bool shouldBeViewOnly);
+        bool isViewOnly() const noexcept { return viewOnly; }
+
+        /** View only, a left click that does not move (under dragThreshold) picks what is
+            under it: a part with pins, else a wire, else nothing (-1 for each). BENCH's
+            operating point shows what was picked. Only while this is set; a drag still pans. */
+        std::function<void(int elementId, int wireId)> onPicked;
+
+        /** Whether a view-only click picks: the pointer turns to a hand over what it would
+            pick. */
+        void setPicking(bool shouldPick);
+        bool isPicking() const noexcept { return picking; }
+
+        /** What a view-only click at this point picks, as onPicked reports it. */
+        std::pair<int, int> pickAt(juce::Point<float> pixel) const;
+
+        /** Parts pointed out from elsewhere -- BENCH's operating point, a row under the
+            pointer -- drawn in the selection colour on a soft tile, view only or not. Not a
+            selection: nothing acts on them, and they are not saved or undone. */
+        void setHighlighted(std::vector<int> elementIds, std::vector<int> wireIds = {});
+        const std::vector<int>& getHighlighted() const noexcept { return highlightedIds; }
+        const std::vector<int>& getHighlightedWires() const noexcept { return highlightedWireIds; }
+
+        /** A view that brings these parts and wires into the framing area: centred there, at
+            the zoom it has unless they need less to fit. Invalid when there is nothing. */
+        View viewShowing(const std::vector<int>& elementIds, const std::vector<int>& wireIds) const;
+
         /** The zoom as 0..1 along a log scale, from the farthest the sheet goes to the
             closest: each equal step of it the same proportion closer. */
         float getZoomProportion() const noexcept;
@@ -359,6 +419,14 @@ namespace Celine
         int countTraceParts() const;
 
         Tool tool = Tool::Select;
+        bool viewOnly = false;
+        bool picking = false;
+        bool pickPressed = false;
+        std::vector<int> highlightedIds, highlightedWireIds;
+
+        /** The colour a part is drawn in: pointed out, selected (not on a view-only sheet), or
+            plain. */
+        juce::Colour partColour(int elementId) const;
 
         /** A right or middle press not yet a pan: it becomes one past dragThreshold, else it
             is a click -- the actions for a right one, a copy of the part for a middle one. */

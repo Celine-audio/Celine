@@ -1,5 +1,6 @@
 #pragma once
 
+#include "dsp/Bench.h"
 #include "dsp/BypassFade.h"
 #include "dsp/InputFilePlayer.h"
 #include "dsp/PartitionedConvolver.h"
@@ -204,9 +205,23 @@ public:
         thread. */
     bool paletteCollapsed = false;
 
-    /** Which page the window shows: 0 DESIGN, 1 PLAY, 2 TEST (Celine::Workflow). Kept across
-        editor rebuilds, not saved. Message thread. */
+    /** Which page the window shows: 0 DESIGN, 1 PLAY, 2 BENCH (Celine::Workflow; the tabs
+        read DESIGN, BENCH, PLAY). Kept across editor rebuilds, not saved. Message thread. */
     int workflow = 0;
+
+    /** What BENCH's levels read in: 0 dBu, 1 dB of full scale, 2 volts peak
+        (`Celine::LevelUnit::Unit`). Like the page, kept while the plugin is loaded and in
+        neither the state nor the document. */
+    int benchLevelUnit = 0;
+
+    /** How much of the page BENCH's sheet pane takes, as the divider beside it was last
+        dragged. Kept like the page, in neither the state nor the document. */
+    float benchSheetShare = 0.36f;
+
+    /** SWEEP's kept responses, the curves held to compare the next sweep with: kept while the
+        plugin lives, through a closed window and a change of sheet (comparing two sheets is
+        what they are for), not in the document or the session. Message thread. */
+    std::vector<Bench::SavedResponse> savedResponses;
 
     /** Whether the probes' and scopes' window is folded to its button, and how each kind is
         shown (AC, triggered: probes first). Kept across editor rebuilds, not saved. Message

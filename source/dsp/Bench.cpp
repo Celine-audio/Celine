@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <complex>
+#include <algorithm>
 #include <limits>
 
 namespace Bench
@@ -309,6 +310,47 @@ namespace Bench
 
             const auto linear = readAt(spectra.front(), hz, sampleRate);
             result.phaseDegrees[(size_t) i] = std::arg(linear) * 180.0 / pi;
+        }
+
+        // Unwrapped, so it runs on through 180 instead of jumping to the other end, then moved
+        // by whole turns to sit about zero: a phase near the edge of any fixed range jumped
+        // from one end of it to the other.
+        {
+            auto& phase = result.phaseDegrees;
+            double turn = 0.0, previous = std::numeric_limits<double>::quiet_NaN();
+
+            for (auto& degrees : phase)
+            {
+                if (! std::isfinite(degrees))
+                    continue;
+
+                if (std::isfinite(previous))
+                {
+                    const double raw = degrees + turn;
+                    if (raw - previous > 180.0)
+                        turn -= 360.0;
+                    else if (raw - previous < -180.0)
+                        turn += 360.0;
+                }
+
+                degrees += turn;
+                previous = degrees;
+            }
+
+            // The middle of where it runs, brought within half a turn of zero.
+            std::vector<double> finite;
+            for (const auto degrees : phase)
+                if (std::isfinite(degrees))
+                    finite.push_back(degrees);
+
+            if (! finite.empty())
+            {
+                std::nth_element(finite.begin(), finite.begin() + (long) finite.size() / 2, finite.end());
+                const double shift = -360.0 * std::round(finite[finite.size() / 2] / 360.0);
+
+                for (auto& degrees : phase)
+                    degrees += shift;
+            }
         }
 
         if (progress != nullptr)

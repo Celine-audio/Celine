@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <functional>
+#include <memory>
 #include <vector>
 
 /** The TEST page's measurements: an exponential sine sweep played through a fresh build of the
@@ -67,7 +68,10 @@ namespace Bench
             frequency. NaN where the harmonic would be past the sweep's top. */
         std::vector<std::vector<double>> levelDb;
 
-        /** The linear response's phase in degrees, -180 to 180. */
+        /** The linear response's phase in degrees, unwrapped (it runs on through 180 rather
+            than jumping) and moved by whole turns so its middle lies within half a turn of
+            zero: an inverting stage reads 180 or -180, flat, a filter's phase runs on smoothly
+            past either. */
         std::vector<double> phaseDegrees;
 
         /** Samples the circuit held while measuring (Newton did not settle): a reading with any
@@ -78,6 +82,19 @@ namespace Bench
 
         /** Order n's level in dB at frequency f, interpolated on the log grid; NaN outside it. */
         double levelAt(int order, double hz) const;
+    };
+
+    /** A sweep's response kept to compare others with: SWEEP's RESPONSES. Kept on the
+        processor while the plugin lives, through a change of sheet, not in the document or the
+        session. */
+    struct SavedResponse
+    {
+        juce::String name;
+        std::shared_ptr<const Result> result;
+
+        /** Its hue, 1 to 8 (Theme::traceColour). */
+        int colour = 1;
+        bool shown = true;
     };
 
     /** Peak volts of a sine at `dbu`. */
