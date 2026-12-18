@@ -23,9 +23,11 @@ namespace Celine
         OperatingPointInspector();
 
         /** Shows a part (elementId), a net (an index into the result's nodes), or, with
-            neither, nothing. `schematic` gives a part its symbol. */
+            neither, nothing. All of it is read from the result, the part's symbol included
+            (`PartOperatingPoint::type`): the drawing itself may be rewritten by a host
+            restoring its state on another thread. */
         void show (std::shared_ptr<const Bench::OperatingPointResult> result,
-                   const SchematicModel::Schematic* schematic, int elementId, int node);
+                   int elementId, int node);
 
         bool isShowingSomething() const noexcept { return ! rows.empty(); }
 

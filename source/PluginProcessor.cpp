@@ -306,6 +306,22 @@ SchematicModel::BuildResult PluginProcessor::rebuildAt (int factor, PreparedOver
         return result;
     }
 
+    // A control past the knob pool has no parameter, so the audio thread never sets it and
+    // a pot would sit where the engine adds it, at mid-track. Each starts where its first
+    // part is drawn instead, and the bias is solved again with them there. Off-lock: the
+    // circuits are not live yet.
+    if (result.controls.size() > static_cast<size_t> (maxLiveControls))
+    {
+        for (auto& circuit : result.circuits)
+        {
+            for (size_t i = static_cast<size_t> (maxLiveControls); i < result.controls.size(); ++i)
+                if (const auto* part = schematic.findElement (result.controls[i].primaryElementId()))
+                    result.controls[i].apply (*circuit, part->getControlPosition());
+
+            circuit->reset();
+        }
+    }
+
     // Copied off-lock, since copying allocates.
     auto incomingControls = result.controls;
     auto incomingProbes = result.probes;
@@ -398,6 +414,10 @@ SchematicModel::BuildResult PluginProcessor::rebuildAt (int factor, PreparedOver
     // never contend with the audio thread on circuitLock.
     messageControls = result.controls;
 
+    // What BENCH measures: what is heard.
+    builtSchematic = schematic.toValueTree();
+    buildCount.fetch_add (1, std::memory_order_acq_rel);
+
     // The old contents are freed when these locals go out of scope, off-lock.
 
     if (fresh != nullptr)
@@ -422,11 +442,10 @@ SchematicModel::BuildResult PluginProcessor::rebuildAt (int factor, PreparedOver
             names.add (result.controls[i].name);
 
         result.add (SchematicModel::Diagnostic::Severity::Warning,
-                    juce::String (dropped) + (dropped == 1 ? " control has" : " controls have")
-                        + " no knob: " + names.joinIntoString (", ")
+                    juce::String (dropped) + (dropped == 1 ? " part has" : " parts have")
+                        + " no control: " + names.joinIntoString (", ")
                         + ". There are " + juce::String (maxLiveControls)
-                        + " knob parameters and the drawing uses more; they still work at the value"
-                          " they were drawn with.");
+                        + " controls available in the lower strip and the schematic uses more. Additional controls still function at the value they were drawn with.");
     }
 
     // Load the cabinet with the sheet.
@@ -463,6 +482,12 @@ std::vector<SchematicModel::LiveControl> PluginProcessor::getLiveControls() cons
 {
     const std::scoped_lock docLock (documentLock);
     return messageControls;
+}
+
+PluginProcessor::BuiltDrawing PluginProcessor::copyBuiltSchematic() const
+{
+    const std::scoped_lock docLock (documentLock);
+    return { builtSchematic.createCopy(), buildCount.load (std::memory_order_acquire) };
 }
 
 size_t PluginProcessor::getLiveControlCount() const

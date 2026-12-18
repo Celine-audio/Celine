@@ -711,10 +711,26 @@ void PluginEditor::rebuildCircuit()
 {
     const auto result = processorRef.rebuild();
 
+    // BENCH measures the circuit last built, so it says when that is not the drawing.
+    testPage.setBuildProblem (result.isValid() ? juce::String() : result.error);
+
+    // The console is DESIGN's and hidden on BENCH: what a build pressed there has to say
+    // waits for DESIGN if it is a problem (the console holds those up), and otherwise goes.
+    const bool consoleHidden = workflow == Celine::Workflow::bench && ! console.isVisible();
+    const auto keepConsoleForDesign = [this, consoleHidden]
+    {
+        if (! consoleHidden)
+            return;
+
+        consoleWasShowing = console.hasProblems();
+        console.setVisible (false);
+    };
+
     if (! result.isValid())
     {
         // The previous circuit keeps running; the reason is the first diagnostic.
         console.setMessages ("Build failed", true, result.diagnostics);
+        keepConsoleForDesign();
         return;
     }
 
@@ -731,6 +747,7 @@ void PluginEditor::rebuildCircuit()
                                                  + (issues == 1 ? " note" : " notes")
                                            : ""),
                          false, result.diagnostics);
+    keepConsoleForDesign();
 
     repaint();
 }
@@ -1125,7 +1142,7 @@ void PluginEditor::browseForCircuit (bool saving)
         if (safe == nullptr)
             return;
 
-        auto file = chooser.getResult();
+        const auto file = chooser.getResult();
 
         if (file == juce::File{})
             return; // cancelled
@@ -1136,22 +1153,53 @@ void PluginEditor::browseForCircuit (bool saving)
             return;
         }
 
-        if (file.getFileExtension().isEmpty())
-            file = file.withFileExtension (PluginProcessor::circuitFileExtension);
+        const auto target = circuitFileFor (file);
 
-        const auto xml = safe->processorRef.createDocument().createXml();
+        // The dialog warned about the name it was given; a name the extension was added to
+        // is another file, which it never saw.
+        if (target != file && target.existsAsFile())
+        {
+            if (auto* previous = safe->openPrompt.getComponent())
+                delete previous;
 
-        if (xml != nullptr && xml->writeTo (file))
-        {
-            // Saving makes an edited sheet a preset again.
-            safe->setLoadedPreset (file);
-            safe->setStatus ("Saved to " + file.getFileName(), false);
+            safe->openPrompt = Ui::showPrompt (
+                safe.getComponent(), PresetLibrary::getProductName(), "Replace circuit",
+                target.getFileName() + " already exists. Replace it with this circuit?",
+                { "Replace", "Cancel" },
+                [safe, target] (int choice)
+                {
+                    if (choice == 0 && safe != nullptr)
+                        safe->writeCircuit (target);
+                });
+            return;
         }
-        else
-        {
-            safe->setStatus ("Couldn't write " + file.getFullPathName(), true);
-        }
+
+        safe->writeCircuit (target);
     });
+}
+
+juce::File PluginEditor::circuitFileFor (const juce::File& chosen)
+{
+    if (chosen.hasFileExtension (PluginProcessor::circuitFileExtension))
+        return chosen;
+
+    return chosen.getSiblingFile (chosen.getFileName() + PluginProcessor::circuitFileExtension);
+}
+
+void PluginEditor::writeCircuit (const juce::File& file)
+{
+    const auto xml = processorRef.createDocument().createXml();
+
+    if (xml != nullptr && xml->writeTo (file))
+    {
+        // Saving makes an edited sheet a preset again.
+        setLoadedPreset (file);
+        setStatus ("Saved to " + file.getFileName(), false);
+    }
+    else
+    {
+        setStatus ("Couldn't write " + file.getFullPathName(), true);
+    }
 }
 
 bool PluginEditor::loadPresetFile (const juce::File& file)
@@ -1973,17 +2021,21 @@ void PluginEditor::layOutToolbar (juce::Rectangle<int>& area)
     toolbarDividers.clear();
     const bool designing = workflow == Celine::Workflow::design;
 
+    // Rebuild on BENCH too: it measures the circuit as last built, what is heard, so an edit
+    // made on DESIGN reaches it with Rebuild, which is lit while one is waiting.
+    const bool rebuilding = designing || workflow == Celine::Workflow::bench;
+
     // Right end: [REBUILD]   [BYPASS] [SETTINGS]
     settingsButton->setBounds (toolbar.getRight() - 12 - barH, barY, barH, barH);
     bypassButton->setBounds (settingsButton->getX() - gap - barH, barY, barH, barH);
 
     int rightLimit = bypassButton->getX();
-    if (designing)
+    if (rebuilding)
     {
         rebuildButton.setBounds (rightLimit - 10 - rebuildW, barY, rebuildW, barH);
         rightLimit = rebuildButton.getX();
     }
-    rebuildButton.setVisible (designing);
+    rebuildButton.setVisible (rebuilding);
     importButton->setVisible (designing);
 
     // Left end: [CÉLINE | DESIGNER 2]  [DESIGN  PLAY  TEST]

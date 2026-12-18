@@ -16,7 +16,7 @@ namespace Celine
     }
 
     void OperatingPointInspector::show (std::shared_ptr<const Bench::OperatingPointResult> result,
-                                        const Schematic* schematic, int elementId, int node)
+                                        int elementId, int node)
     {
         rows.clear();
         title = subtitle = {};
@@ -36,19 +36,15 @@ namespace Celine
 
         if (const auto* part = elementId > 0 ? result->findPart (elementId) : nullptr)
         {
-            const auto* element = schematic != nullptr ? schematic->findElement (elementId) : nullptr;
-            const juce::String typeName = element != nullptr ? juce::String (getElementInfo (element->type).name) : juce::String();
+            const juce::String typeName (getElementInfo (part->type).name);
 
             title = part->title;
             subtitle = typeName.isNotEmpty() && part->title != typeName
                            ? typeName + (part->detail.isNotEmpty() ? ", " + part->detail : juce::String())
                            : part->detail;
 
-            if (element != nullptr)
-            {
-                hasSymbol = true;
-                symbol = element->type;
-            }
+            hasSymbol = true;
+            symbol = part->type;
 
             if (const auto* device = result->findDevice (elementId))
             {

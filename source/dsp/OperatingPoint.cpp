@@ -1,4 +1,5 @@
 #include "OperatingPoint.h"
+#include "Bench.h"
 
 #include <algorithm>
 #include <cmath>
@@ -136,8 +137,7 @@ namespace Bench
 
         auto& circuit = *built.circuits.front();
 
-        for (size_t i = 0; i < built.controls.size() && i < positions.size(); ++i)
-            built.controls[i].apply (circuit, positions[i]);
+        setControls (built, circuit, schematic, positions);
 
         circuit.reset();
 
@@ -573,6 +573,7 @@ namespace Bench
 
                 PartOperatingPoint part;
                 part.elementId = e.id;
+                part.type = e.type;
 
                 if (const auto designator = designators.find (e.id); designator != designators.end())
                     part.title = designator->second;
