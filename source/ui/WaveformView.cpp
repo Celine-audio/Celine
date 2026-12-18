@@ -1,5 +1,7 @@
 #include "WaveformView.h"
+#include "KnobPositions.h"
 #include "LevelUnit.h"
+#include "../dsp/OperatingPoint.h"
 
 #include <CelineUI/Theme.h>
 
@@ -80,6 +82,106 @@ namespace Celine
         result = std::move (r);
         fit();
         repaint();
+    }
+
+    double WaveformPlot::secondsAt (float x) const
+    {
+        const auto area = getPlotArea();
+        const double total = result != nullptr ? result->seconds() : 0.0;
+        const double p = static_cast<double> ((x - area.getX()) / juce::jmax (1.0f, area.getWidth()));
+        return total * (timeLo + (timeHi - timeLo) * juce::jlimit (0.0, 1.0, p));
+    }
+
+    void WaveformPlot::setCursor (double seconds)
+    {
+        if (juce::exactlyEqual (seconds, cursorSeconds))
+            return;
+
+        cursorSeconds = seconds;
+        repaint();
+    }
+
+    std::optional<WaveformPlot::Reading> WaveformPlot::getReading() const
+    {
+        if (cursorSeconds < 0.0 || result == nullptr || ! result->ok() || result->sampleRate <= 0.0)
+            return std::nullopt;
+
+        // A sample, not a point between two: the traces are read where they were computed.
+        const auto last = juce::jmin (result->input.size(), result->output.size()) - 1;
+        const auto i = static_cast<size_t> (juce::jlimit (0.0, static_cast<double> (last),
+                                                          std::round (cursorSeconds * result->sampleRate)));
+        return Reading { static_cast<double> (i) / result->sampleRate, result->input[i], result->output[i] };
+    }
+
+    void WaveformPlot::mouseMove (const juce::MouseEvent& e)
+    {
+        const bool inside = getPlotArea().contains (e.position) && result != nullptr && result->ok();
+        setCursor (inside ? secondsAt (e.position.x) : -1.0);
+    }
+
+    void WaveformPlot::mouseExit (const juce::MouseEvent&)
+    {
+        setCursor (-1.0);
+    }
+
+    void WaveformPlot::drawCursor (juce::Graphics& g, juce::Rectangle<float> area) const
+    {
+        const auto reading = getReading();
+        if (! reading.has_value())
+            return;
+
+        // A line through the sample, a dot on each trace shown, and a box with the time and
+        // the values beside it, on whichever side has room.
+        const float x = xFor (reading->seconds);
+        g.setColour (Theme::phInk().withAlpha (0.45f));
+        g.fillRect (std::round (x), area.getY(), 1.0f, area.getHeight());
+
+        const auto dot = [&] (double volts, juce::Colour colour)
+        {
+            g.setColour (colour);
+            g.fillEllipse (juce::Rectangle<float> (7.0f, 7.0f).withCentre ({ x, yFor (volts) }));
+        };
+
+        if (showInput)
+            dot (reading->input, Theme::phInk());
+        if (showOutput)
+            dot (reading->output, Theme::accent());
+
+        struct Line
+        {
+            juce::String label, value;
+            juce::Colour colour;
+        };
+
+        std::vector<Line> lines { { "T", juce::String (reading->seconds * 1000.0, 3) + " ms", Theme::phInk() } };
+        if (showInput)
+            lines.push_back ({ "IN", Bench::formatVolts (reading->input), Theme::phInk() });
+        if (showOutput)
+            lines.push_back ({ "OUT", Bench::formatVolts (reading->output), Theme::accent() });
+
+        const auto font = Ui::mono (7.4f);
+        constexpr float lineHeight = 13.0f, labelWidth = 26.0f, pad = 6.0f;
+        float valueWidth = 0.0f;
+        for (const auto& line : lines)
+            valueWidth = std::max (valueWidth, juce::GlyphArrangement::getStringWidth (font, line.value));
+
+        const float width = labelWidth + valueWidth + 2.0f * pad;
+        const float height = static_cast<float> (lines.size()) * lineHeight + 2.0f * pad;
+        const float left = x + 10.0f + width <= area.getRight() ? x + 10.0f : x - 10.0f - width;
+        auto box = juce::Rectangle<float> (left, area.getY() + 8.0f, width, height);
+
+        g.setColour (Theme::phTile().withAlpha (0.94f));
+        g.fillRoundedRectangle (box, 3.0f);
+        g.setColour (Theme::phRule());
+        g.drawRoundedRectangle (box, 3.0f, 1.0f);
+
+        box = box.reduced (pad);
+        for (const auto& line : lines)
+        {
+            auto row = box.removeFromTop (lineHeight);
+            Ui::text (g, line.label, row.removeFromLeft (labelWidth), font, Theme::phDim());
+            Ui::text (g, line.value, row, font, line.colour, juce::Justification::centredRight);
+        }
     }
 
     void WaveformPlot::setShown (bool input, bool output)
@@ -259,6 +361,8 @@ namespace Celine
 
         if (! showInput && ! showOutput)
             Ui::text (g, "Both traces are switched off.", area, Ui::medium (8.2f), Theme::phLabel(), juce::Justification::centred);
+        else
+            drawCursor (g, area);
     }
 
     //==========================================================================
@@ -397,8 +501,9 @@ namespace Celine
 
     void WaveformView::settingsChanged()
     {
-        // Played again a moment after the last change, not on every step of a drag.
-        if (result != nullptr || isRunning())
+        // In Live mode, played again a moment after the last change, not on every step of a
+        // drag; otherwise when RUN is pressed.
+        if (processorRef.benchLive && (result != nullptr || isRunning()))
             startTimer (250);
     }
 
@@ -422,7 +527,7 @@ namespace Celine
         auto copy = std::make_unique<SchematicModel::Schematic>();
         copy->restoreFromValueTree (processorRef.getSchematic().toValueTree());
 
-        auto positions = currentPositions();
+        auto positions = KnobPositions::read (processorRef);
         playedPositions = positions;
 
         const double hostRate = processorRef.getSampleRate() > 0.0 ? processorRef.getSampleRate() : 48000.0;
@@ -436,15 +541,6 @@ namespace Celine
             onStatusChanged();
     }
 
-    std::vector<float> WaveformView::currentPositions() const
-    {
-        std::vector<float> positions;
-        for (size_t i = 0; i < processorRef.getLiveControls().size(); ++i)
-            if (auto* value = processorRef.apvts.getRawParameterValue (PluginProcessor::getControlParameterId (static_cast<int> (i))))
-                positions.push_back (value->load());
-        return positions;
-    }
-
     void WaveformView::KnobWatch::timerCallback()
     {
         // Only while it is looked at, and only once it has played: a knob turned on another
@@ -455,10 +551,10 @@ namespace Celine
             if (! c->isVisible())
                 return;
 
-        if (view.result == nullptr)
+        if (view.result == nullptr || ! view.processorRef.benchLive)
             return;
 
-        if (view.currentPositions() != view.playedPositions)
+        if (KnobPositions::movedFrom (view.processorRef, view.playedPositions))
             view.run();
     }
 

@@ -82,6 +82,10 @@ namespace Bench
 
         /** Order n's level in dB at frequency f, interpolated on the log grid; NaN outside it. */
         double levelAt(int order, double hz) const;
+
+        /** The linear response's phase in degrees at frequency f, unwrapped as it is drawn and
+            interpolated on the log grid; NaN outside it. */
+        double phaseAt(double hz) const;
     };
 
     /** A sweep's response kept to compare others with: SWEEP's RESPONSES. Kept on the
@@ -99,6 +103,12 @@ namespace Bench
 
     /** Peak volts of a sine at `dbu`. */
     double dbuToPeakVolts(double dbu) noexcept;
+
+    /** A level to a tenth of a dB, signed: "+29.9 DB"; "--" when there is none. */
+    juce::String formatDb(double db);
+
+    /** A phase to the whole degree: "-178°"; "--" when there is none. */
+    juce::String formatDegrees(double degrees);
 
     /** Builds `schematic` at `sampleRate`, sets its controls to `positions` (strip order), and
         measures it. `progress`, when given, is set from 0 to 1; `shouldStop` is polled and a

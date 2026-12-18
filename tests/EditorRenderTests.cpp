@@ -367,6 +367,12 @@ TEST_CASE ("BENCH's measurements (pictures)", "[.measurementpictures]")
     played();
     save ("12-waveform-square");
 
+    // The reading cursor a third of the way along, as the pointer leaves it.
+    for (auto* child : waveform->getChildren())
+        if (auto* plot = dynamic_cast<Celine::WaveformPlot*> (child))
+            plot->setCursor (waveform->getResult()->seconds() / 3.0);
+    save ("12b-waveform-cursor");
+
     // The bench at its narrowest: every tab, with nothing colliding.
     plugin.benchSheetShare = 0.95f;
     editor->setSize (1280, 821);

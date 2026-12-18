@@ -13,7 +13,7 @@ namespace Celine
     /** SWEEP's responses, a section of the rail under SWEEP SETTINGS. Its top row is the
         latest run, in the accent its curves are drawn in; under it, each response saved is a
         row in a hue of its own. Every row is a switch for its curves (its colour: a click
-        shows or hides them), a name, how it was measured, its level at the cursor, and a
+        shows or hides them), a name, how it was measured, its level and phase at the cursor, and a
         cross: on a saved row it removes it, on the latest run it clears it, as CLEAR does.
         SAVE saves the latest run, so a change to the sheet or the knobs can be measured
         against what it was. The saved list is the processor's (`savedResponses`), so it
@@ -50,7 +50,7 @@ namespace Celine
             none does. What the rows' crosses use, so a click queued twice removes one. */
         void removeRun (const std::shared_ptr<const Bench::Result>& run);
 
-        /** Each row reads its level here, or at 1 kHz when the cursor is off the plots. */
+        /** Each row reads its level and phase here, or at 1 kHz when the cursor is off the plots. */
         void setCursor (double hz);
 
         /** What is drawn changed: a response saved, removed, renamed, hidden or shown, or the

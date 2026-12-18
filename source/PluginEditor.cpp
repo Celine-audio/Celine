@@ -1248,6 +1248,7 @@ void PluginEditor::startNewSheet()
     history.reset (processorRef.getSchematic().toValueTree());
     updateActionButtons();
     rebuildCircuit();
+    testPage.sheetChanged();
 }
 
 void PluginEditor::loadFactoryPreset (int index)
@@ -1266,6 +1267,7 @@ void PluginEditor::loadFactoryPreset (int index)
     history.reset (processorRef.getSchematic().toValueTree());
     updateActionButtons();
     rebuildCircuit();
+    testPage.sheetChanged();
 
     // After rebuildCircuit and the canvas refresh; neither goes through restoreDocument,
     // so no callback will overwrite this.

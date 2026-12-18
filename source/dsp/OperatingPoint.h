@@ -121,6 +121,10 @@ namespace Bench
         int nodeNamed (const juce::String& name) const noexcept;
 
         bool ok() const noexcept { return error.isEmpty(); }
+
+        /** Whether `other` is the same bias: the same nets at the same voltages and every
+            part reading the same. A knob that moves no DC level analyses to this. */
+        bool sameBiasAs (const OperatingPointResult& other) const noexcept;
     };
 
     /** Formats a voltage in engineering units (mV or V) with a sign where useful. */

@@ -10,12 +10,15 @@ namespace Celine
     namespace
     {
         constexpr int rowHeight = 36;
+
+        /** Room at the row's right for a phase, "-360°" at its widest. */
+        constexpr float phaseColumnWidth = 40.0f;
     }
 
     //==========================================================================
     /** One row: the latest run (`index` none), or a saved response. Its colour (a click
         shows or hides its curves), its name (a saved one's renamed by a double-click), how it
-        was measured, its level at the cursor, and a cross that clears or removes it. */
+        was measured, its level and phase at the cursor, and a cross that clears or removes it. */
     class ResponsesPanel::Row : public juce::Component
     {
        public:
@@ -126,14 +129,17 @@ namespace Celine
             if (r != nullptr && panel.describe != nullptr)
                 Ui::text (g, panel.describe (*r), detail, Ui::mono (6.8f), Theme::phDim());
 
-            // Its level where the cursor is, or at 1 kHz.
+            // Its level and phase where the cursor is, or at 1 kHz, the phase in a column of its
+            // own at the right so the two line up from row to row.
             if (r != nullptr)
             {
                 const double hz = panel.cursorHz > 0.0 ? panel.cursorHz : 1000.0;
-                const double level = r->levelAt (1, hz);
-                const auto reading = std::isfinite (level) ? (level > 0.0 ? "+" : "") + juce::String (level, 1) + " DB" : juce::String ("--");
-                Ui::text (g, reading, detail.withTrimmedRight (2.0f), Ui::mono (7.2f),
-                          shown() ? hue : Theme::phDim(), juce::Justification::centredRight);
+                const auto reading = detail.withTrimmedRight (2.0f);
+                const auto font = Ui::mono (7.2f);
+                const auto colour = shown() ? hue : Theme::phDim();
+                Ui::text (g, Bench::formatDegrees (r->phaseAt (hz)), reading, font, colour, juce::Justification::centredRight);
+                Ui::text (g, Bench::formatDb (r->levelAt (1, hz)), reading.withTrimmedRight (phaseColumnWidth), font, colour,
+                          juce::Justification::centredRight);
             }
 
             // The cross, bright under the pointer.
