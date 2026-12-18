@@ -675,6 +675,38 @@ namespace Bench
         return -1;
     }
 
+    bool OperatingPointResult::sameBiasAs (const OperatingPointResult& other) const noexcept
+    {
+        // Equal to a part in a billion: the same circuit solved twice agrees far closer, and a
+        // knob that does move a level moves it far more.
+        const auto same = [] (double a, double b)
+        {
+            return std::abs (a - b) <= 1.0e-9 * std::max (1.0, std::max (std::abs (a), std::abs (b)));
+        };
+
+        if (error != other.error || converged != other.converged || nodes.size() != other.nodes.size()
+            || parts.size() != other.parts.size())
+            return false;
+
+        for (size_t i = 0; i < nodes.size(); ++i)
+            if (nodes[i].name != other.nodes[i].name || ! same (nodes[i].volts, other.nodes[i].volts))
+                return false;
+
+        for (size_t i = 0; i < parts.size(); ++i)
+        {
+            const auto& a = parts[i];
+            const auto& b = other.parts[i];
+            if (a.elementId != b.elementId || a.readings.size() != b.readings.size())
+                return false;
+
+            for (size_t r = 0; r < a.readings.size(); ++r)
+                if (! same (a.readings[r].value, b.readings[r].value))
+                    return false;
+        }
+
+        return true;
+    }
+
     juce::String formatQuantity (double value, const juce::String& unit)
     {
         if (! std::isfinite (value))

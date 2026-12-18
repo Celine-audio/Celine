@@ -122,26 +122,57 @@ namespace Bench
         }
     } // namespace
 
+    juce::String formatDb(double db)
+    {
+        if (! std::isfinite(db))
+            return "--";
+
+        const auto tenths = juce::roundToInt(db * 10.0);
+        return (tenths > 0 ? "+" : "") + juce::String(tenths / 10.0, 1) + " DB";
+    }
+
+    juce::String formatDegrees(double degrees)
+    {
+        if (! std::isfinite(degrees))
+            return "--";
+
+        return juce::String(juce::roundToInt(degrees)) + juce::String::fromUTF8("\xc2\xb0");
+    }
+
     double dbuToPeakVolts(double dbu) noexcept
     {
         // 0 dBu is 0.7746 V rms.
         return std::sqrt(0.6) * std::sqrt(2.0) * std::pow(10.0, dbu / 20.0);
     }
 
+    namespace
+    {
+        /** A curve on the result's log grid read at `hz`, interpolated; NaN outside the grid. */
+        double curveAt(const std::vector<double>& frequencies, const std::vector<double>& curve, double hz)
+        {
+            if (frequencies.size() < 2 || curve.size() != frequencies.size()
+                || hz < frequencies.front() || hz > frequencies.back())
+                return std::numeric_limits<double>::quiet_NaN();
+
+            const double position = std::log(hz / frequencies.front()) / std::log(frequencies.back() / frequencies.front())
+                                  * (double) (frequencies.size() - 1);
+            const auto i = std::min((size_t) position, frequencies.size() - 2);
+            const double frac = position - (double) i;
+            return curve[i] * (1.0 - frac) + curve[i + 1] * frac;
+        }
+    } // namespace
+
     double Result::levelAt(int order, double hz) const
     {
-        if (order < 1 || order > (int) levelDb.size() || frequencies.size() < 2)
+        if (order < 1 || order > (int) levelDb.size())
             return std::numeric_limits<double>::quiet_NaN();
 
-        if (hz < frequencies.front() || hz > frequencies.back())
-            return std::numeric_limits<double>::quiet_NaN();
+        return curveAt(frequencies, levelDb[(size_t) order - 1], hz);
+    }
 
-        const auto& curve = levelDb[(size_t) order - 1];
-        const double position = std::log(hz / frequencies.front()) / std::log(frequencies.back() / frequencies.front())
-                              * (double) (frequencies.size() - 1);
-        const auto i = std::min((size_t) position, frequencies.size() - 2);
-        const double frac = position - (double) i;
-        return curve[i] * (1.0 - frac) + curve[i + 1] * frac;
+    double Result::phaseAt(double hz) const
+    {
+        return curveAt(frequencies, phaseDegrees, hz);
     }
 
     Result measure(const SchematicModel::Schematic& schematic, const std::vector<float>& positions,

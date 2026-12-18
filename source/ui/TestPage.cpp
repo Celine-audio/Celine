@@ -1,4 +1,5 @@
 #include "TestPage.h"
+#include "KnobPositions.h"
 
 #include "PluginLookAndFeel.h"
 #include <CelineUI/Theme.h>
@@ -12,33 +13,12 @@ namespace Celine
     {
         juce::Font monoFont() { return Ui::mono (7.4f); }
 
-        /** A result's phase at the point of its grid nearest `hz`; NaN outside it. */
-        double phaseAt (const Bench::Result& r, double hz)
-        {
-            const auto& f = r.frequencies;
-            if (f.size() < 2 || r.phaseDegrees.size() != f.size() || hz < f.front() || hz > f.back())
-                return std::numeric_limits<double>::quiet_NaN();
-
-            const auto i = static_cast<size_t> (juce::jlimit (0, static_cast<int> (f.size()) - 1,
-                juce::roundToInt (std::log (hz / f.front()) / std::log (f.back() / f.front()) * static_cast<double> (f.size() - 1))));
-            return r.phaseDegrees[i];
-        }
-
         juce::String hzText (double hz)
         {
             if (hz >= 1000.0)
                 return juce::String (hz / 1000.0, hz >= 10000.0 ? 1 : 2) + " KHZ";
 
             return juce::String (juce::roundToInt (hz)) + " HZ";
-        }
-
-        juce::String dbText (double db)
-        {
-            if (! std::isfinite (db))
-                return "--";
-
-            const auto tenths = juce::roundToInt (db * 10.0);
-            return (tenths > 0 ? "+" : "") + juce::String (tenths / 10.0, 1) + " DB";
         }
 
         constexpr int opDeviceRowHeight = 36;
@@ -283,15 +263,16 @@ namespace Celine
     {
         const auto area = plotArea();
         const double from = getVisibleFromHz(), to = getVisibleToHz();
-        return area.getX() + area.getWidth() * static_cast<float> (std::log (hz / from) / std::log (to / from));
+        const double logSpan = juce::jmax (1.0e-12, std::log (to / juce::jmax (1.0e-12, from)));
+        return area.getX() + area.getWidth() * static_cast<float> (std::log (juce::jmax (1.0e-12, hz) / juce::jmax (1.0e-12, from)) / logSpan);
     }
 
     double BenchPlot::hzAt (float x) const
     {
         const auto area = plotArea();
         const double from = getVisibleFromHz(), to = getVisibleToHz();
-        const double p = juce::jlimit (0.0, 1.0, static_cast<double> ((x - area.getX()) / area.getWidth()));
-        return from * std::pow (to / from, p);
+        const double p = juce::jlimit (0.0, 1.0, static_cast<double> ((x - area.getX()) / juce::jmax (1.0f, area.getWidth())));
+        return from * std::pow (to / juce::jmax (1.0e-12, from), p);
     }
 
     float BenchPlot::yFor (double value) const
@@ -576,12 +557,12 @@ namespace Celine
 
             for (const auto& overlay : overlays)
                 if (overlay.result != nullptr && overlay.result->ok())
-                    dot (kind == Kind::phase ? phaseAt (*overlay.result, cursorHz) : overlay.result->levelAt (1, cursorHz), overlay.colour);
+                    dot (kind == Kind::phase ? overlay.result->phaseAt (cursorHz) : overlay.result->levelAt (1, cursorHz), overlay.colour);
 
             if (live && kind == Kind::magnitude)
                 dot (result->levelAt (1, cursorHz), Theme::accent());
             else if (live && kind == Kind::phase)
-                dot (phaseAt (*result, cursorHz), Theme::accent());
+                dot (result->phaseAt (cursorHz), Theme::accent());
             else if (live)
                 for (int n = 1; n <= static_cast<int> (result->levelDb.size()); ++n)
                     if ((shown >> (n - 1)) & 1u)
@@ -1187,6 +1168,17 @@ namespace Celine
         runButton.onClick = [this] { run(); };
         addAndMakeVisible (runButton);
 
+        // LIVE, on WAVEFORM and OPERATING POINT: whether they follow the sheet and the knobs.
+        liveToggle.setGlyph ("LIVE");
+        liveToggle.setClickingTogglesState (false);
+        liveToggle.setWantsKeyboardFocus (false);
+        liveToggle.setToggleState (isLive(), juce::dontSendNotification);
+        liveToggle.setTooltip ("Live mode: on, this tab works itself out again as the knobs, its settings or the sheet change. "
+                               "Off, only RUN or ANALYSE does");
+        liveToggle.onClick = [this] { setLive (! isLive()); };
+        addChildComponent (liveToggle);
+        operatingPointWatch.startTimerHz (15);
+
         // Beside RUN, as the quieter of the two: what was measured, taken away.
         exportButton.setName ("Export");
         exportButton.setWantsKeyboardFocus (false);
@@ -1306,6 +1298,7 @@ namespace Celine
             runner.reset();
         }
 
+        waveformView.stop();
         stopTimer();
     }
 
@@ -1429,20 +1422,33 @@ namespace Celine
         repaint();
 
         inspectedChanged();
+
+        // In Live mode, the operating point or the waveform on screen follows the new sheet
+        // rather than standing blank.
+        if (isVisible() && isLive())
+        {
+            if (tab == Tab::operatingPoint)
+                runOperatingPoint();
+            else if (tab == Tab::waveform)
+                waveformView.run();
+        }
     }
 
     void TestPage::runOperatingPoint()
     {
-        std::vector<float> positions;
-        for (size_t i = 0; i < processorRef.getLiveControls().size(); ++i)
-            if (auto* value = processorRef.apvts.getRawParameterValue (PluginProcessor::getControlParameterId (static_cast<int> (i))))
-                positions.push_back (value->load());
+        analysedPositions = KnobPositions::read (processorRef);
 
         const double hostRate = processorRef.getSampleRate() > 0.0 ? processorRef.getSampleRate() : 48000.0;
         const double rate = hostRate * processorRef.oversamplingFactor;
 
-        opResult = std::make_shared<const Bench::OperatingPointResult> (
-            Bench::analyseOperatingPoint (processorRef.getSchematic(), positions, rate));
+        auto analysed = std::make_shared<const Bench::OperatingPointResult> (
+            Bench::analyseOperatingPoint (processorRef.getSchematic(), analysedPositions, rate));
+
+        // The same bias as before (a knob that moves no DC level): nothing to show again.
+        if (opResult != nullptr && analysed->sameBiasAs (*opResult))
+            return;
+
+        opResult = std::move (analysed);
         chosenOnSheet = {};
         opDevicesTable.setResult (opResult);
         opNodesTable.setResult (opResult);
@@ -1452,6 +1458,36 @@ namespace Celine
 
         refreshStatus();
         repaint();
+    }
+
+    void TestPage::OperatingPointWatch::timerCallback()
+    {
+        // Shown: the page and everything it sits in visible (not isShowing(), which also
+        // needs a window on the desktop, and so is never true in a test).
+        for (const juce::Component* c = &page; c != nullptr; c = c->getParentComponent())
+            if (! c->isVisible())
+                return;
+
+        if (page.tab == Tab::operatingPoint && page.isLive() && page.opResult != nullptr
+            && KnobPositions::movedFrom (page.processorRef, page.analysedPositions))
+            page.runOperatingPoint();
+    }
+
+    bool TestPage::isLive() const noexcept
+    {
+        return processorRef.benchLive;
+    }
+
+    void TestPage::setLive (bool shouldBeLive)
+    {
+        processorRef.benchLive = shouldBeLive;
+        liveToggle.setToggleState (shouldBeLive, juce::dontSendNotification);
+
+        // Switched on, the tab shown catches up with the sheet and the knobs at once.
+        if (shouldBeLive && tab == Tab::operatingPoint)
+            runOperatingPoint();
+        else if (shouldBeLive && tab == Tab::waveform && ! waveformView.isRunning())
+            waveformView.run();
     }
 
     void TestPage::run()
@@ -1476,10 +1512,7 @@ namespace Celine
         auto copy = std::make_unique<SchematicModel::Schematic>();
         copy->restoreFromValueTree (processorRef.getSchematic().toValueTree());
 
-        std::vector<float> positions;
-        for (size_t i = 0; i < processorRef.getLiveControls().size(); ++i)
-            if (auto* value = processorRef.apvts.getRawParameterValue (PluginProcessor::getControlParameterId (static_cast<int> (i))))
-                positions.push_back (value->load());
+        auto positions = KnobPositions::read (processorRef);
 
         const double hostRate = processorRef.getSampleRate() > 0.0 ? processorRef.getSampleRate() : 48000.0;
         const double rate = hostRate * processorRef.oversamplingFactor;
@@ -1629,10 +1662,12 @@ namespace Celine
         harmonicsBar.setVisible (isHarm);
         frequencyBar.setVisible (isSweep || isHarm);
 
+        liveToggle.setVisible (isWave || isOp);
+
         if (isWave)
         {
-            // Played on first sight, as the operating point is worked out.
-            if (! waveformView.hasResult() && ! waveformView.isRunning())
+            // In Live mode, played on first sight, as the operating point is worked out.
+            if (isLive() && ! waveformView.hasResult() && ! waveformView.isRunning())
                 waveformView.run();
         }
         else if (! isOp)
@@ -1643,7 +1678,7 @@ namespace Celine
             harmonics.setResult (isHarm ? result : nullptr);
             harmonics.setOrdersShown (ordersShown);
         }
-        else if (opResult == nullptr)
+        else if (isLive() && (opResult == nullptr || KnobPositions::movedFrom (processorRef, analysedPositions)))
         {
             runOperatingPoint();
         }
@@ -1719,12 +1754,17 @@ namespace Celine
 
         // Top sub-bar: clean flush typographic SubNav tabs, status, and RUN/ANALYSE button.
         topBar = area.removeFromTop (36);
+        // The tabs take what RUN, EXPORT and LIVE leave, LIVE's room kept on every tab so the
+        // tabs do not move as it comes and goes.
+        constexpr int liveWidth = 52;
         tabBar.setBounds (topBar.getX(), topBar.getY() + 2,
-                          juce::jmin (topBar.getWidth() - 204, tabBar.getPreferredWidth()), 34);
+                          juce::jmin (topBar.getWidth() - 204 - liveWidth - 8, tabBar.getPreferredWidth()), 34);
         runButton.setBounds (topBar.getRight() - 92, topBar.getY() + 3, 92, 28);
         exportButton.setBounds (runButton.getX() - 8 - 92, topBar.getY() + 3, 92, 28);
+        liveToggle.setBounds (exportButton.getX() - 8 - liveWidth, topBar.getY() + 7, liveWidth, 20);
+        const int statusRight = liveToggle.isVisible() ? liveToggle.getX() : exportButton.getX();
         statusArea = juce::Rectangle<int> (tabBar.getRight() + 12, topBar.getY(),
-                                           juce::jmax (0, exportButton.getX() - 12 - (tabBar.getRight() + 12)), 34);
+                                           juce::jmax (0, statusRight - 12 - (tabBar.getRight() + 12)), 34);
 
         area.removeFromTop (Ui::Space::gutter);
 
@@ -2083,14 +2123,8 @@ namespace Celine
 
             if (! isHarm && liveRead)
             {
-                Ui::drawReadout (g, r.removeFromTop (20.0f), "MAG", dbText (result->levelAt (1, hz)), Theme::accent());
-                const auto& f = result->frequencies;
-                const auto idx = static_cast<size_t> (juce::jlimit (0, static_cast<int> (f.size()) - 1,
-                    juce::roundToInt (std::log (hz / f.front()) / std::log (f.back() / f.front())
-                                      * static_cast<double> (f.size() - 1))));
-                const double deg = result->phaseDegrees[idx];
-                Ui::drawReadout (g, r.removeFromTop (20.0f), "PHASE",
-                                 juce::String (juce::roundToInt (deg)) + juce::String::fromUTF8 ("\xc2\xb0"), Theme::accent());
+                Ui::drawReadout (g, r.removeFromTop (20.0f), "MAG", Bench::formatDb (result->levelAt (1, hz)), Theme::accent());
+                Ui::drawReadout (g, r.removeFromTop (20.0f), "PHASE", Bench::formatDegrees (result->phaseAt (hz)), Theme::accent());
             }
             else if (isHarm)
             {
@@ -2103,7 +2137,7 @@ namespace Celine
                         continue;
 
                     const double v = result->levelAt (n, hz);
-                    Ui::drawReadout (g, r.removeFromTop (18.0f), "H" + juce::String (n), dbText (v), BenchPlot::colourFor (n));
+                    Ui::drawReadout (g, r.removeFromTop (18.0f), "H" + juce::String (n), Bench::formatDb (v), BenchPlot::colourFor (n));
 
                     if (n >= 2 && std::isfinite (v) && std::isfinite (h1Db))
                         harmPower += std::pow (10.0, (v - h1Db) / 10.0);

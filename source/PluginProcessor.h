@@ -188,6 +188,9 @@ public:
     /** The running circuit's live controls, in strip order. Message thread. */
     std::vector<SchematicModel::LiveControl> getLiveControls() const;
 
+    /** How many there are, without copying them. Message thread. */
+    size_t getLiveControlCount() const noexcept { return messageControls.size(); }
+
     //==========================================================================
     // The whole circuit as one document
     //==========================================================================
@@ -213,6 +216,11 @@ public:
         (`Celine::LevelUnit::Unit`). Like the page, kept while the plugin is loaded and in
         neither the state nor the document. */
     int benchLevelUnit = 0;
+
+    /** BENCH's Live mode, switched on WAVEFORM and OPERATING POINT: on, those tabs work
+        themselves out again when they come into view, when a setting changes and when a knob
+        moves; off, only RUN or ANALYSE does. Kept like the unit. */
+    bool benchLive = true;
 
     /** How much of the page BENCH's sheet pane takes, as the divider beside it was last
         dragged. Kept like the page, in neither the state nor the document. */

@@ -7,6 +7,7 @@
 
 #include <array>
 #include <memory>
+#include <optional>
 
 namespace Celine
 {
@@ -34,15 +35,32 @@ namespace Celine
 
         juce::Rectangle<float> getPlotArea() const;
 
+        /** The reading cursor: the sample nearest `seconds` into the cycles shown, pointed
+            at by the mouse or set here; a negative time takes it away. */
+        void setCursor (double seconds);
+
+        struct Reading
+        {
+            double seconds = 0.0, input = 0.0, output = 0.0;
+        };
+
+        /** What the cursor reads, snapped to a sample, or nothing with no cursor or no result. */
+        std::optional<Reading> getReading() const;
+
         void paint (juce::Graphics&) override;
+        void mouseMove (const juce::MouseEvent&) override;
+        void mouseExit (const juce::MouseEvent&) override;
 
        private:
         void fit();
+        double secondsAt (float x) const;
+        void drawCursor (juce::Graphics&, juce::Rectangle<float> area) const;
         float xFor (double seconds) const;
         float yFor (double volts) const;
 
         std::shared_ptr<const Bench::WaveformResult> result;
         bool showInput = true, showOutput = true;
+        double cursorSeconds = -1.0;
         double timeLo = 0.0, timeHi = 1.0, valueLo = 0.0, valueHi = 1.0;
         double fullLow = -1.0, fullHigh = 1.0, low = -1.0, high = 1.0, step = 0.5;
     };
@@ -50,9 +68,10 @@ namespace Celine
     //==========================================================================
     /** BENCH's WAVEFORM tab: a sine, square, triangle or saw at a chosen frequency and level,
         played through the sheet (Bench::playWaveform, offline, on a thread of its own), and
-        the input and output drawn together. It plays again by itself a moment after a
-        setting changes, so turning the frequency up shows what the circuit does there; RUN
-        plays it again by hand, after the knobs have moved. Built in the sweep's grammar: a
+        the input and output drawn together. In Live mode (`PluginProcessor::benchLive`) it
+        plays again by itself a moment after a setting changes or as a knob moves, so turning
+        the frequency up shows what the circuit does there; RUN plays it again by hand, and is
+        the only thing that does with Live mode off. Built in the sweep's grammar: a
         settings rail on the left, the plot in a well beside it, a time bar under it and a
         scale bar at its right. */
     class WaveformView : public juce::Component,
@@ -92,12 +111,10 @@ namespace Celine
         void timerCallback() override;
         void settingsChanged();
 
-        /** The knobs where the strip has them now, in strip order. */
-        std::vector<float> currentPositions() const;
-
-        /** Watches the knobs while the tab is on screen: when they have moved since the last
-            play, it plays again, as soon as the one under way ends, so turning a knob shows
-            what it does while it turns. The host's automation moves them too. */
+        /** Watches the knobs while the tab is on screen and Live mode is on: when they have
+            moved since the last play, it plays again, as soon as the one under way ends, so
+            turning a knob shows what it does while it turns. The host's automation moves
+            them too. */
         struct KnobWatch : juce::Timer
         {
             explicit KnobWatch (WaveformView& v) : view (v) {}

@@ -5796,6 +5796,42 @@ TEST_CASE ("BENCH's waveform tab shows the signal through the circuit", "[bench]
         juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
     CHECK (view->getResult()->settings.shape == Bench::Shape::square);
 
+    // The reading cursor: the pointer over the plot reads the sample under it, its time and
+    // both traces' values; off the plot, nothing.
+    {
+        const auto result = view->getResult();
+        const auto area = plot->getPlotArea();
+        const auto moveTo = [plot] (juce::Point<float> at)
+        {
+            plot->mouseMove (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at, juce::ModifierKeys(), 0.0f,
+                                               0.0f, 0.0f, 0.0f, 0.0f, plot, plot, juce::Time::getCurrentTime(), at,
+                                               juce::Time::getCurrentTime(), 0, false));
+        };
+
+        CHECK (! plot->getReading().has_value());
+        moveTo (area.getCentre());
+        const auto reading = plot->getReading();
+        REQUIRE (reading.has_value());
+
+        // Halfway along the cycles shown, snapped to a sample, with that sample's values.
+        const auto sample = static_cast<size_t> (std::llround (reading->seconds * result->sampleRate));
+        CHECK (reading->seconds == Catch::Approx (result->seconds() / 2.0).margin (1.0 / result->sampleRate));
+        CHECK (static_cast<double> (sample) / result->sampleRate == Catch::Approx (reading->seconds));
+        CHECK (juce::exactlyEqual (reading->input, result->input[sample]));
+        CHECK (juce::exactlyEqual (reading->output, result->output[sample]));
+
+        // Held to the ends, and gone off the plot or once the pointer leaves.
+        plot->setCursor (1.0e3);
+        CHECK (plot->getReading()->seconds == Catch::Approx (static_cast<double> (result->input.size() - 1) / result->sampleRate));
+        moveTo ({ 2.0f, 2.0f });
+        CHECK (! plot->getReading().has_value());
+        moveTo (area.getCentre());
+        plot->mouseExit (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), {}, juce::ModifierKeys(), 0.0f, 0.0f,
+                                           0.0f, 0.0f, 0.0f, plot, plot, juce::Time::getCurrentTime(), {},
+                                           juce::Time::getCurrentTime(), 0, false));
+        CHECK (! plot->getReading().has_value());
+    }
+
     // The traces' switches: off is off the plot, and out of its scale.
     const auto click = [] (juce::Button* b)
     {
@@ -6002,6 +6038,13 @@ TEST_CASE ("SWEEP saves responses to draw over the next sweep, and shows, hides 
 
         REQUIRE (plugin.savedResponses.size() == 1);
         CHECK (plugin.savedResponses[0].name == "Tone stack");
+
+        // Each row reads its phase beside its magnitude: the curve's, as the phase plot draws it.
+        CHECK (std::isfinite (first->phaseAt (1000.0)));
+        CHECK (first->phaseAt (first->frequencies[10]) == Catch::Approx (first->phaseDegrees[10]));
+        CHECK (! std::isfinite (first->phaseAt (first->frequencies.back() * 2.0)));
+        CHECK (Bench::formatDegrees (-178.4) == juce::String::fromUTF8 ("-178\xc2\xb0"));
+        CHECK (Bench::formatDb (29.94) == "+29.9 DB");
         CHECK (plots[0]->getOverlayCount() == 1);
         CHECK (plots[1]->getOverlayCount() == 1);
         CHECK (plots[2]->getOverlayCount() == 0); // Hammerstein's plot has none
@@ -6113,6 +6156,173 @@ TEST_CASE ("SWEEP saves responses to draw over the next sweep, and shows, hides 
     // Not in the document, nor the session.
     const auto document = plugin.createDocument().toXmlString();
     CHECK (! document.containsIgnoreCase ("response"));
+}
+
+TEST_CASE ("BENCH's Live mode follows the knobs on WAVEFORM and OPERATING POINT, and off leaves them be", "[bench][ui]")
+{
+    using namespace SchematicModel;
+
+    // Two knobs: Bias divides a 9 V supply, so it moves a DC level; Volume sits after a
+    // coupling capacitor, where no DC flows, so it moves none.
+    PluginProcessor plugin;
+    {
+        Schematic sheet;
+        const auto pin = [&sheet] (int id, int p) { return sheet.findElement (id)->getPinPosition (p); };
+        const auto ground = [&sheet] (int x, int y) { return sheet.addElement (ElementType::Ground, x, y); };
+
+        const auto supply = sheet.addElement (ElementType::VoltageSource, 0, 0);
+        sheet.findElement (supply)->value = 9.0;
+        const auto bias = sheet.addElement (ElementType::Potentiometer, 10, 0);
+        sheet.findElement (bias)->value = 100000.0;
+        sheet.findElement (bias)->label = "Bias";
+        const auto load = sheet.addElement (ElementType::Resistor, 20, 0);
+        sheet.findElement (load)->value = 100000.0;
+        const auto g1 = ground (0, 10), g2 = ground (10, 10), g3 = ground (20, 10);
+        sheet.addWire (pin (supply, 0), pin (bias, 0));
+        sheet.addWire (pin (supply, 1), pin (g1, 0));
+        sheet.addWire (pin (bias, 2), pin (g2, 0));
+        sheet.addWire (pin (bias, 1), pin (load, 0));
+        sheet.addWire (pin (load, 1), pin (g3, 0));
+
+        const auto input = sheet.addElement (ElementType::Input, 30, 0);
+        const auto cap = sheet.addElement (ElementType::Capacitor, 40, 0);
+        sheet.findElement (cap)->value = 1.0e-7;
+        const auto volume = sheet.addElement (ElementType::Potentiometer, 50, 0);
+        sheet.findElement (volume)->value = 100000.0;
+        sheet.findElement (volume)->label = "Volume";
+        const auto output = sheet.addElement (ElementType::Output, 60, 0);
+        const auto g4 = ground (50, 10);
+        sheet.addWire (pin (input, 0), pin (cap, 0));
+        sheet.addWire (pin (cap, 1), pin (volume, 0));
+        sheet.addWire (pin (volume, 2), pin (g4, 0));
+        sheet.addWire (pin (volume, 1), pin (output, 0));
+
+        plugin.getSchematic() = sheet;
+    }
+
+    REQUIRE (plugin.rebuild().isValid());
+    REQUIRE (plugin.getLiveControls().size() == 2);
+    REQUIRE (plugin.getLiveControls()[0].name == "Bias");
+
+    Celine::TestPage page (plugin);
+    page.setSize (1100, 760);
+    page.setVisible (true);
+
+    Celine::TabBar* measurements = nullptr;
+    Celine::WaveformView* view = nullptr;
+    juce::Button* live = nullptr;
+    juce::Button* run = nullptr;
+    for (auto* child : page.getChildren())
+    {
+        if (auto* t = dynamic_cast<Celine::TabBar*> (child); t != nullptr && ! t->getItems().empty() && t->getItems()[0].label == "SWEEP")
+            measurements = t;
+        if (auto* w = dynamic_cast<Celine::WaveformView*> (child))
+            view = w;
+        if (child->getName() == "Live mode")
+            live = dynamic_cast<juce::Button*> (child);
+        if (auto* b = dynamic_cast<juce::TextButton*> (child); b != nullptr && (b->getButtonText() == "RUN" || b->getButtonText() == "ANALYSE"))
+            run = b;
+    }
+
+    REQUIRE (measurements != nullptr);
+    REQUIRE (view != nullptr);
+    REQUIRE (live != nullptr);
+    REQUIRE (run != nullptr);
+
+    const auto pump = [] (int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil (ms); };
+    const auto settle = [&]
+    {
+        for (int i = 0; i < 400 && view->isRunning(); ++i)
+            pump (20);
+    };
+    const auto turn = [&plugin] (int knob, float to)
+    {
+        plugin.apvts.getParameter (PluginProcessor::getControlParameterId (knob))->setValueNotifyingHost (to);
+    };
+    const auto analysis = [&page] { return page.getInspected().result; };
+
+    // LIVE: on by default, on WAVEFORM and OPERATING POINT only, beside EXPORT and clear of
+    // the tabs, with a tip and no keyboard.
+    CHECK (plugin.benchLive);
+    CHECK (page.isLive());
+    CHECK (! live->isVisible());
+    CHECK (! live->getWantsKeyboardFocus());
+    CHECK (! live->getTooltip().containsAnyOf ("()"));
+    measurements->setSelected (1, juce::sendNotificationSync);
+    CHECK (! live->isVisible());
+
+    // OPERATING POINT: analysed on first sight, and again when Bias moves a level.
+    measurements->setSelected (3, juce::sendNotificationSync);
+    CHECK (live->isVisible());
+    CHECK (live->getToggleState());
+    CHECK (live->getRight() <= run->getX());
+    CHECK (live->getX() >= measurements->getRight());
+
+    const auto first = analysis();
+    REQUIRE (first != nullptr);
+    REQUIRE (first->ok());
+
+    // Volume moves no DC level: the same analysis stays, the tables untouched.
+    turn (1, 0.9f);
+    pump (300);
+    CHECK (analysis() == first);
+
+    // Bias does: analysed again by itself, the wiper's level moved.
+    turn (0, 0.9f);
+    pump (300);
+    const auto second = analysis();
+    REQUIRE (second != nullptr);
+    CHECK (second != first);
+    CHECK (! second->sameBiasAs (*first));
+
+    // Off: nothing follows the knobs; ANALYSE still works it out by hand.
+    live->triggerClick();
+    pump (20);
+    CHECK (! page.isLive());
+    CHECK (! plugin.benchLive);
+    CHECK (! live->getToggleState());
+    turn (0, 0.2f);
+    pump (300);
+    CHECK (analysis() == second);
+    run->triggerClick();
+    pump (20);
+    CHECK (analysis() != second);
+
+    // WAVEFORM, Live mode off: not played on first sight, nor when a knob moves; RUN plays it.
+    measurements->setSelected (2, juce::sendNotificationSync);
+    CHECK (live->isVisible());
+    pump (300);
+    CHECK (! view->hasResult());
+    CHECK (! view->isRunning());
+    run->triggerClick();
+    pump (20);
+    settle();
+    REQUIRE (view->hasResult());
+    const auto played = view->getResult();
+    turn (0, 0.6f);
+    pump (300);
+    CHECK (view->getResult() == played);
+    CHECK (! view->isRunning());
+
+    // Switched back on, it catches up at once, and follows the knobs again.
+    live->triggerClick();
+    pump (20);
+    settle();
+    CHECK (page.isLive());
+    CHECK (view->getResult() != played);
+    const auto caughtUp = view->getResult();
+    turn (0, 0.1f);
+    pump (300);
+    settle();
+    CHECK (view->getResult() != caughtUp);
+
+    // The choice is the processor's: a page made again keeps it.
+    page.setLive (false);
+    {
+        Celine::TestPage again (plugin);
+        CHECK (! again.isLive());
+    }
+    page.setLive (true);
 }
 
 TEST_CASE ("SWEEP's tooltips have no parentheses", "[bench][ui]")

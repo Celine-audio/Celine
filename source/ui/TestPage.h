@@ -176,12 +176,14 @@ namespace Celine
     };
 
     //==========================================================================
-    /** TEST: the bench. Built in strict LEAN grammar:
+    /** BENCH: the measurement page, built in LEAN grammar:
 
-        - SWEEP: linear magnitude & phase response via synchronised swept-sine;
+        - SWEEP: linear magnitude & unwrapped phase response via synchronised swept-sine,
+          with zoom bars and saved comparison responses;
         - HAMMERSTEIN: harmonic responses H1..Hn & THD% at cursor;
-        - OPERATING POINT: full-width DC bias bench with a 6-KPI summary strip and two
-          aligned side-by-side tables (Active Devices & Electrolytics + Rails & Nodes). */
+        - WAVEFORM: band-limited sine, triangle, saw or square played through the circuit;
+        - OPERATING POINT: DC bias bench with a 6-KPI summary strip, Devices & Nodes tables,
+          and a live part/net inspector synced with the schematic pane. */
     class TestPage : public juce::Component,
                      private juce::Timer
     {
@@ -237,6 +239,13 @@ namespace Celine
         void setLevelUnit (LevelUnit::Unit);
         LevelUnit::Unit getLevelUnit() const noexcept;
 
+        /** Live mode, the LIVE switch on WAVEFORM and OPERATING POINT: on, each works itself
+            out again when it comes into view, when the sheet changes, when one of its settings
+            changes and when a knob moves; off, only RUN or ANALYSE does. One choice for both
+            tabs, kept on the processor (`benchLive`). */
+        void setLive (bool);
+        bool isLive() const noexcept;
+
        private:
         enum class Tab
         {
@@ -253,6 +262,21 @@ namespace Celine
         juce::String describeRun (const Bench::Result&) const;
         void refreshStatus();
         void runOperatingPoint();
+
+        /** Analyses again in Live mode while the operating point is shown, when a knob has
+            moved since the last analysis. A knob that moves no DC level (a volume after a
+            coupling capacitor) leaves the result as it was, so the tables do not flicker. */
+        struct OperatingPointWatch : juce::Timer
+        {
+            explicit OperatingPointWatch (TestPage& p) : page (p) {}
+            void timerCallback() override;
+            TestPage& page;
+        };
+
+        OperatingPointWatch operatingPointWatch { *this };
+
+        /** The knobs the last analysis was made with. */
+        std::vector<float> analysedPositions;
         void finished (std::shared_ptr<const Bench::Result> r, Tab tab);
         void showTab (Tab);
         void refreshReadouts();
@@ -264,6 +288,7 @@ namespace Celine
         TabBar tabBar;
         juce::TextButton runButton { "RUN" };
         juce::TextButton exportButton { "EXPORT" };
+        Ui::Toggle liveToggle { "Live mode" };
 
         // Left rail: Sweep & Hammerstein settings (exact LEAN NumberBoxes).
         Bench::Settings currentSettings { -10.0, 20.0, 20000.0, 2.0, 5 };
