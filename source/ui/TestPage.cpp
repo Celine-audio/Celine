@@ -1023,7 +1023,7 @@ namespace Celine
         if (row == 0)
         {
             const juce::String empty = warningsOnly
-                                           ? "No bias warnings or reversed electrolytics."
+                                           ? "No warnings."
                                            : "No active devices or polarised capacitors on the sheet.";
             Ui::text (g, empty, getLocalBounds().toFloat().withHeight (84.0f),
                       Ui::medium (8.0f), Theme::phDim(), juce::Justification::centred);
@@ -1036,9 +1036,9 @@ namespace Celine
         /** The page is held by a SafePointer made here, on the message thread: a SafePointer
             registers with the component, which is not safe to do from the worker. The progress
             it writes is the page's, which outlives the thread (the page stops it on the way out). */
-        Runner (TestPage& p, Tab t, std::unique_ptr<SchematicModel::Schematic> s, std::vector<float> pos, double rate,
+        Runner (TestPage& p, Tab t, uint64_t gen, std::unique_ptr<SchematicModel::Schematic> s, std::vector<float> pos, double rate,
                 Bench::Settings set)
-            : juce::Thread ("Celine bench"), page (&p), progress (&p.progress), tab (t), schematic (std::move (s)),
+            : juce::Thread ("Celine bench"), page (&p), progress (&p.progress), tab (t), generation (gen), schematic (std::move (s)),
               positions (std::move (pos)), sampleRate (rate), settings (set)
         {
         }
@@ -1051,16 +1051,17 @@ namespace Celine
             if (threadShouldExit())
                 return;
 
-            juce::MessageManager::callAsync ([safe = page, result, t = tab]
+            juce::MessageManager::callAsync ([safe = page, result, t = tab, gen = generation]
             {
                 if (safe != nullptr)
-                    safe->finished (result, t);
+                    safe->finished (result, t, gen);
             });
         }
 
         juce::Component::SafePointer<TestPage> page;
         std::atomic<float>* progress;
         Tab tab;
+        uint64_t generation;
         std::unique_ptr<SchematicModel::Schematic> schematic;
         std::vector<float> positions;
         double sampleRate;
@@ -1107,22 +1108,22 @@ namespace Celine
         fromBox.setRange (10.0f, 200.0f, 20.0f, 0, "HZ");
         fromBox.setValue (static_cast<float> (currentSettings.fromHz));
         fromBox.onChange = [this] (float v) { currentSettings.fromHz = static_cast<double> (v); };
-        fromBox.setTooltip ("The frequency the sweep starts at. Drag to change it, Shift for finer steps, double-click to reset, right-click to type");
+        fromBox.setTooltip ("Sweep start frequency. Drag to adjust, Shift for fine control, double-click to reset, right-click to type.");
 
         toBox.setRange (2000.0f, 22000.0f, 20000.0f, 0, "HZ");
         toBox.setValue (static_cast<float> (currentSettings.toHz));
         toBox.onChange = [this] (float v) { currentSettings.toHz = static_cast<double> (v); };
-        toBox.setTooltip ("The frequency the sweep ends at. Drag to change it, Shift for finer steps, double-click to reset, right-click to type");
+        toBox.setTooltip ("Sweep end frequency. Drag to adjust, Shift for fine control, double-click to reset, right-click to type.");
 
         lengthBox.setRange (0.5f, 10.0f, 2.0f, 1, "S");
         lengthBox.setValue (static_cast<float> (currentSettings.seconds));
         lengthBox.onChange = [this] (float v) { currentSettings.seconds = static_cast<double> (v); };
-        lengthBox.setTooltip ("How long the sweep lasts, in seconds: a longer one separates the harmonics better");
+        lengthBox.setTooltip ("Sweep duration in seconds. Longer sweeps improve harmonic separation.");
 
         ordersBox.setRange (2.0f, 8.0f, 5.0f, 0, {});
         ordersBox.setValue (static_cast<float> (currentSettings.orders));
         ordersBox.onChange = [this] (float v) { currentSettings.orders = juce::roundToInt (v); };
-        ordersBox.setTooltip ("Number of harmonic orders to separate, fundamental included");
+        ordersBox.setTooltip ("Number of harmonic orders to separate, including the fundamental.");
 
         for (auto* box : { &levelBox, &fromBox, &toBox, &lengthBox, &ordersBox })
             addAndMakeVisible (*box);
@@ -1150,8 +1151,8 @@ namespace Celine
 
         opFilterBar.setStyle (TabBar::Style::SubNav);
         opFilterBar.setItems ({
-            { "ALL",      "Show all active devices and polarised capacitors" },
-            { "WARNINGS", "Show only devices with bias alerts or reversed polarity" }
+            { "ALL",      "Show all active parts and polarised capacitors." },
+            { "WARNINGS", "Show only parts with warnings." }
         });
         opFilterBar.setSelected (0, juce::dontSendNotification);
         opFilterBar.onSelect = [this] (int index)
@@ -1173,18 +1174,10 @@ namespace Celine
         liveToggle.setClickingTogglesState (false);
         liveToggle.setWantsKeyboardFocus (false);
         liveToggle.setToggleState (isLive(), juce::dontSendNotification);
-        liveToggle.setTooltip ("Live mode: on, this tab works itself out again as the knobs, its settings or the sheet change. "
-                               "Off, only RUN or ANALYSE does");
+        liveToggle.setTooltip ("Automatically update this tab when knobs, settings, or the schematic change.");
         liveToggle.onClick = [this] { setLive (! isLive()); };
         addChildComponent (liveToggle);
         operatingPointWatch.startTimerHz (15);
-
-        // Beside RUN, as the quieter of the two: what was measured, taken away.
-        exportButton.setName ("Export");
-        exportButton.setWantsKeyboardFocus (false);
-        exportButton.setTooltip ("Export the measurement shown, as a CSV table or a PNG picture");
-        exportButton.onClick = [this] { showExportMenu(); };
-        addAndMakeVisible (exportButton);
 
         for (auto* plot : { &magnitude, &phase, &harmonics })
         {
@@ -1201,7 +1194,7 @@ namespace Celine
 
         // The zoom. The frequency bar moves every plot's frequency axis together, so a
         // magnitude and its phase always line up; each scale bar its own plot's scale.
-        frequencyBar.setTooltip ("Frequency shown: drag a dot to move that end, drag between them to slide, double-click for the whole sweep");
+        frequencyBar.setTooltip ("Frequency range. Drag endpoints to zoom, drag between them to pan, double-click to reset.");
         frequencyBar.onChange = [this] (double lo, double hi)
         {
             for (auto* plot : { &magnitude, &phase, &harmonics })
@@ -1237,11 +1230,11 @@ namespace Celine
             repaint();
         };
 
-        for (auto [bar, plot, what] : { std::tuple { &magnitudeBar, &magnitude, "Level shown, in dB" },
-                                        std::tuple { &phaseBar, &phase, "Phase shown, in degrees" },
-                                        std::tuple { &harmonicsBar, &harmonics, "Level shown, in dB" } })
+        for (auto [bar, plot, what] : { std::tuple { &magnitudeBar, &magnitude, "Magnitude range in dB" },
+                                        std::tuple { &phaseBar, &phase, "Phase range in degrees" },
+                                        std::tuple { &harmonicsBar, &harmonics, "Harmonic level range in dB" } })
         {
-            bar->setTooltip (juce::String (what) + ": drag a dot to move that end, drag between them to slide, double-click for the whole range");
+            bar->setTooltip (juce::String (what) + ". Drag endpoints to zoom, drag between them to pan, double-click to reset.");
             bar->onChange = [target = plot] (double lo, double hi) { target->setValueView (lo, hi); };
             addAndMakeVisible (*bar);
         }
@@ -1292,6 +1285,7 @@ namespace Celine
 
     void TestPage::stop()
     {
+        ++runGeneration;
         if (runner != nullptr)
         {
             runner->stopThread (10000);
@@ -1518,7 +1512,8 @@ namespace Celine
         const double rate = hostRate * processorRef.oversamplingFactor;
 
         progress = 0.0f;
-        runner = std::make_unique<Runner> (*this, tab, std::move (copy), std::move (positions), rate, settings);
+        const uint64_t gen = ++runGeneration;
+        runner = std::make_unique<Runner> (*this, tab, gen, std::move (copy), std::move (positions), rate, settings);
         runner->startThread();
 
         runButton.setEnabled (false);
@@ -1533,8 +1528,11 @@ namespace Celine
         repaint (statusArea);
     }
 
-    void TestPage::finished (std::shared_ptr<const Bench::Result> r, Tab measured)
+    void TestPage::finished (std::shared_ptr<const Bench::Result> r, Tab measured, uint64_t generation)
     {
+        if (generation != runGeneration)
+            return;
+
         stopTimer();
 
         if (runner != nullptr)
@@ -1713,32 +1711,11 @@ namespace Celine
         const auto unit = getLevelUnit();
         LevelUnit::setRangeOf (levelBox, unit);
         levelBox.setValue (static_cast<float> (LevelUnit::shown (currentSettings.levelDbu, unit)));
-        levelBox.setTooltip ("The sweep's level at the circuit's input, " + LevelUnit::meaning (unit)
-                             + ". Drag to change it, Shift for finer steps, double-click to reset, right-click to type");
+        levelBox.setTooltip ("Sweep input level in " + LevelUnit::meaning (unit)
+                             + ". Drag to adjust, Shift for fine control, double-click to reset, right-click to type.");
 
         unitChooser.setText (LevelUnit::name (unit));
-        unitChooser.setTooltip ("What the bench's levels read in: dBu, dB of full scale or volts peak. Now " + LevelUnit::meaning (unit));
-    }
-
-    juce::PopupMenu TestPage::exportMenu()
-    {
-        const auto ellipsis = juce::String::fromUTF8 ("\xe2\x80\xa6");
-        juce::PopupMenu menu;
-
-        // TODO: write the shown tab's result: CSV of the curves or tables, PNG of the plots.
-        // Nothing is wired up yet, by design: no file chooser, no writer.
-        menu.addItem ("Export as CSV" + ellipsis, [] {});
-        menu.addItem ("Export as PNG" + ellipsis, [] {});
-        return menu;
-    }
-
-    void TestPage::showExportMenu()
-    {
-        // In the page's look and feel: a menu has no parent to inherit one from, and without
-        // it a host shows JUCE's default menu.
-        auto menu = exportMenu();
-        menu.setLookAndFeel (&exportButton.getLookAndFeel());
-        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&exportButton));
+        unitChooser.setTooltip ("Level display unit: dBu, dBFS, or V peak.");
     }
 
     void TestPage::refreshReadouts()
@@ -1754,15 +1731,14 @@ namespace Celine
 
         // Top sub-bar: clean flush typographic SubNav tabs, status, and RUN/ANALYSE button.
         topBar = area.removeFromTop (36);
-        // The tabs take what RUN, EXPORT and LIVE leave, LIVE's room kept on every tab so the
+        // The tabs take what RUN and LIVE leave, LIVE's room kept on every tab so the
         // tabs do not move as it comes and goes.
         constexpr int liveWidth = 52;
         tabBar.setBounds (topBar.getX(), topBar.getY() + 2,
-                          juce::jmin (topBar.getWidth() - 204 - liveWidth - 8, tabBar.getPreferredWidth()), 34);
+                          juce::jmin (topBar.getWidth() - 104 - liveWidth - 8, tabBar.getPreferredWidth()), 34);
         runButton.setBounds (topBar.getRight() - 92, topBar.getY() + 3, 92, 28);
-        exportButton.setBounds (runButton.getX() - 8 - 92, topBar.getY() + 3, 92, 28);
-        liveToggle.setBounds (exportButton.getX() - 8 - liveWidth, topBar.getY() + 7, liveWidth, 20);
-        const int statusRight = liveToggle.isVisible() ? liveToggle.getX() : exportButton.getX();
+        liveToggle.setBounds (runButton.getX() - 8 - liveWidth, topBar.getY() + 7, liveWidth, 20);
+        const int statusRight = liveToggle.isVisible() ? liveToggle.getX() : runButton.getX();
         statusArea = juce::Rectangle<int> (tabBar.getRight() + 12, topBar.getY(),
                                            juce::jmax (0, statusRight - 12 - (tabBar.getRight() + 12)), 34);
 
@@ -2076,7 +2052,7 @@ namespace Celine
                     Ui::text (g, rightNote, line, noteFont, Theme::phDim(), juce::Justification::centredRight);
             };
 
-            drawPane (opDevicesPane, opDevicesHeader, { "ACTIVE DEVICES & ELECTROLYTICS", "DEVICES & ELECTROLYTICS", "DEVICES" }, {},
+            drawPane (opDevicesPane, opDevicesHeader, { "ACTIVE PARTS", "PARTS" }, {},
                       opDevicesHeader.getRight() - opFilterBar.getX());
 
             juce::String nodesCount;

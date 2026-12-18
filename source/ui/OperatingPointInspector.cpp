@@ -28,8 +28,8 @@ namespace Celine
 
         if (result == nullptr || ! result->ok())
         {
-            title = "Nothing picked";
-            subtitle = "The operating point, part by part";
+            title = "Nothing Selected";
+            subtitle = "Operating point";
             repaint();
             return;
         }
@@ -112,8 +112,8 @@ namespace Celine
 
         if (rows.empty())
         {
-            title = "Nothing picked";
-            subtitle = "The operating point, part by part";
+            title = "Nothing Selected";
+            subtitle = "Operating point";
         }
 
         repaint();

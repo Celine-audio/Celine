@@ -233,7 +233,14 @@ namespace Bench
         // but a coupling capacitor charging through a megohm is slower than the solve.
         const auto settle = (size_t) (0.5 * sampleRate);
         for (size_t i = 0; i < settle; ++i)
+        {
+            if ((i & 4095) == 0 && stopped())
+            {
+                result.error = "Stopped.";
+                return result;
+            }
             circuit.process(0.0f);
+        }
 
         // Play it through.
         const int heldBefore = circuit.getNonConvergenceCount();

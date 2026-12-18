@@ -189,7 +189,7 @@ public:
     std::vector<SchematicModel::LiveControl> getLiveControls() const;
 
     /** How many there are, without copying them. Message thread. */
-    size_t getLiveControlCount() const noexcept { return messageControls.size(); }
+    size_t getLiveControlCount() const;
 
     //==========================================================================
     // The whole circuit as one document

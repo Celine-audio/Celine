@@ -48,8 +48,8 @@ namespace Celine::UiScale
             return;
 
         scale = clamped;
-        saveTo (storedFile());
-        lastSeenOnDisk = storedFile().getLastModificationTime();
+        if (saveTo (storedFile()))
+            lastSeenOnDisk = storedFile().getLastModificationTime();
         sendChangeMessage();
     }
 
@@ -145,16 +145,16 @@ namespace Celine::UiScale
             scale = clamp (static_cast<float> (static_cast<double> (prop)));
     }
 
-    void Settings::saveTo (const juce::File& file) const
+    bool Settings::saveTo (const juce::File& file) const
     {
         if (! file.getParentDirectory().createDirectory())
-            return;
+            return false;
 
         auto* root = new juce::DynamicObject();
         root->setProperty (versionKey, fileVersion);
         root->setProperty (scaleKey, static_cast<double> (scale));
 
-        file.replaceWithText (juce::JSON::toString (juce::var (root), false, 4));
+        return file.replaceWithText (juce::JSON::toString (juce::var (root), false, 4));
     }
 
     Settings& settings()

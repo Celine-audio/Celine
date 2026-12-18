@@ -198,10 +198,6 @@ namespace Celine
         void stop();
         void sheetChanged();
 
-        /** What EXPORT offers: the measurement shown, as CSV or as a picture. Neither is
-            wired up yet; the items are there so the place for them is settled. */
-        static juce::PopupMenu exportMenu();
-
         /** What the operating point's row under the pointer (or the one clicked) is about,
             empty when there is none: the editor points it out on the sheet. */
         std::function<void (const Bench::OnSheet&)> onHighlight;
@@ -257,7 +253,6 @@ namespace Celine
 
         void timerCallback() override;
         void run();
-        void showExportMenu();
         void refreshLevelUnit();
         juce::String describeRun (const Bench::Result&) const;
         void refreshStatus();
@@ -277,7 +272,7 @@ namespace Celine
 
         /** The knobs the last analysis was made with. */
         std::vector<float> analysedPositions;
-        void finished (std::shared_ptr<const Bench::Result> r, Tab tab);
+        void finished (std::shared_ptr<const Bench::Result> r, Tab tab, uint64_t generation);
         void showTab (Tab);
         void refreshReadouts();
 
@@ -287,7 +282,6 @@ namespace Celine
         // Top sub-bar.
         TabBar tabBar;
         juce::TextButton runButton { "RUN" };
-        juce::TextButton exportButton { "EXPORT" };
         Ui::Toggle liveToggle { "Live mode" };
 
         // Left rail: Sweep & Hammerstein settings (exact LEAN NumberBoxes).
@@ -344,6 +338,7 @@ namespace Celine
 
         struct Runner;
         std::unique_ptr<Runner> runner;
+        uint64_t runGeneration = 0;
         std::atomic<float> progress { 0.0f };
 
         juce::String status;

@@ -47,6 +47,8 @@ namespace Celine
         /** What the cursor reads, snapped to a sample, or nothing with no cursor or no result. */
         std::optional<Reading> getReading() const;
 
+        std::function<void()> onCursorMoved;
+
         void paint (juce::Graphics&) override;
         void mouseMove (const juce::MouseEvent&) override;
         void mouseExit (const juce::MouseEvent&) override;
@@ -124,7 +126,7 @@ namespace Celine
 
         KnobWatch knobWatch { *this };
         std::vector<float> playedPositions;
-        void finished (std::shared_ptr<const Bench::WaveformResult>);
+        void finished (std::shared_ptr<const Bench::WaveformResult>, uint64_t generation);
 
         struct Runner;
 
@@ -140,9 +142,11 @@ namespace Celine
 
         std::shared_ptr<const Bench::WaveformResult> result;
         std::unique_ptr<Runner> runner;
+        uint64_t runGeneration = 0;
         bool runAgain = false;
 
-        juce::Rectangle<int> rail, well, settingsHeader, unitArea, showHeader, readoutHeader, readoutArea, plotHeader;
+        juce::Rectangle<int> rail, well, settingsHeader, unitArea, showHeader, readoutHeader, readoutArea,
+            cursorReadoutHeader, cursorReadoutArea, plotHeader;
         std::array<juce::Rectangle<int>, 3> settingRows;
         juce::Rectangle<int> shapeRow;
 

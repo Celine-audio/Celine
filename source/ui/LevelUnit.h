@@ -65,9 +65,9 @@ namespace Celine::LevelUnit
     /** What each means, for the dropdown's tooltip and the level boxes'. */
     inline juce::String meaning (Unit unit)
     {
-        return unit == Unit::dbu    ? "in dBu, where 0 dBu is 0.775 V rms and a full-scale sine is -0.79 dBu"
-             : unit == Unit::dbfs   ? "in dB of full scale, where 0 dBFS is a full-scale sine, 1 V peak"
-                                    : "as a sine's peak in volts at the circuit's input, where 1 V is full scale";
+        return unit == Unit::dbu    ? "dBu, where 0 dBu is 0.775 V rms and full scale is -0.79 dBu"
+             : unit == Unit::dbfs   ? "dBFS, where 0 dBFS is 1 V peak"
+                                    : "volts peak, where 1 V is full scale";
     }
 
     /** The level box's range, the same span of level in every unit: -40 to +10 dBu, starting
