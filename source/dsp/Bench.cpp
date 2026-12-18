@@ -175,6 +175,20 @@ namespace Bench
         return curveAt(frequencies, phaseDegrees, hz);
     }
 
+    void setControls(const SchematicModel::BuildResult& built, Circuit& circuit,
+                     const SchematicModel::Schematic& schematic, const std::vector<float>& positions)
+    {
+        for (size_t i = 0; i < built.controls.size(); ++i)
+        {
+            const auto& control = built.controls[i];
+
+            if (i < positions.size())
+                control.apply(circuit, positions[i]);
+            else if (const auto* part = schematic.findElement(control.primaryElementId()))
+                control.apply(circuit, part->getControlPosition());
+        }
+    }
+
     Result measure(const SchematicModel::Schematic& schematic, const std::vector<float>& positions,
                    double sampleRate, const Settings& requested, std::atomic<float>* progress,
                    std::function<bool()> shouldStop)
@@ -202,8 +216,7 @@ namespace Bench
 
         auto& circuit = *built.circuits.front();
 
-        for (size_t i = 0; i < built.controls.size() && i < positions.size(); ++i)
-            built.controls[i].apply(circuit, positions[i]);
+        setControls(built, circuit, schematic, positions);
 
         // The synchronised sweep: L is chosen so that f1 L is whole, which is what makes every
         // harmonic of the sweep the sweep itself, shifted.

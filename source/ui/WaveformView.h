@@ -67,6 +67,18 @@ namespace Celine
         double fullLow = -1.0, fullHigh = 1.0, low = -1.0, high = 1.0, step = 0.5;
     };
 
+    /** Whether `c` and everything it sits in are visible: what BENCH's Live mode asks before
+        it works anything out. Not isShowing(), which also needs a window on the desktop, and so
+        is never true in a test. */
+    inline bool isShownOnPage (const juce::Component& c) noexcept
+    {
+        for (const auto* p = &c; p != nullptr; p = p->getParentComponent())
+            if (! p->isVisible())
+                return false;
+
+        return true;
+    }
+
     //==========================================================================
     /** BENCH's WAVEFORM tab: a sine, square, triangle or saw at a chosen frequency and level,
         played through the sheet (Bench::playWaveform, offline, on a thread of its own), and
@@ -83,8 +95,14 @@ namespace Celine
         explicit WaveformView (PluginProcessor&);
         ~WaveformView() override;
 
-        /** Plays the signal through the sheet as it is now. */
+        /** Plays the signal through the circuit as last built: what is heard, not the
+            drawing being edited (`PluginProcessor::copyBuiltSchematic`). */
         void run();
+
+        /** What is shown was played on an earlier build: Rebuild was pressed since (or the
+            host restored a sheet, or the oversampling changed), and it is of another circuit
+            until it plays again. */
+        bool isStale() const noexcept;
         void stop();
         void clear();
         bool isRunning() const noexcept { return runner != nullptr; }
@@ -126,6 +144,7 @@ namespace Celine
 
         KnobWatch knobWatch { *this };
         std::vector<float> playedPositions;
+        uint32_t playedBuild = 0;
         void finished (std::shared_ptr<const Bench::WaveformResult>, uint64_t generation);
 
         struct Runner;

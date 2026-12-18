@@ -53,6 +53,12 @@ public:
     /** Loads a .celsch through the processor. Every preset load goes through here. */
     bool loadPresetFile (const juce::File& file);
 
+    /** Where a circuit chosen in the save dialog is written: the name with ".celsch" added
+        when it does not end in it already, added rather than put in place of another, since a
+        dot in a name ("Plexi 1.2") is no extension. Only that file is ever written, so the
+        preset menu, which lists ".celsch" alone, always finds it. */
+    static juce::File circuitFileFor (const juce::File& chosen);
+
     /** Merges a .celsch into the current drawing and selects what was added. On failure
         the drawing is left untouched. */
     bool importSchematicFile (const juce::File& file);
@@ -221,6 +227,9 @@ private:
     void updateToolButtons();
     /** The Save and Load dialogs. */
     void browseForCircuit (bool saving);
+
+    /** Writes the circuit to `file` and reports how it went. */
+    void writeCircuit (const juce::File& file);
 
     /** Picks an impulse response for the selected Output terminal. */
     void browseForCabinetFile();

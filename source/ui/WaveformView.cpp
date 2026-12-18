@@ -335,9 +335,10 @@ namespace Celine
     //==========================================================================
     struct WaveformView::Runner : juce::Thread
     {
-        Runner (WaveformView& v, uint64_t gen, std::unique_ptr<SchematicModel::Schematic> s, std::vector<float> pos, double rate,
+        /** `s` carries the knobs on its parts (`KnobPositions::stampInto`). */
+        Runner (WaveformView& v, uint64_t gen, std::unique_ptr<SchematicModel::Schematic> s, double rate,
                 Bench::WaveformSettings set)
-            : juce::Thread ("Celine waveform"), view (&v), generation (gen), schematic (std::move (s)), positions (std::move (pos)),
+            : juce::Thread ("Celine waveform"), view (&v), generation (gen), schematic (std::move (s)),
               sampleRate (rate), settings (set)
         {
         }
@@ -345,7 +346,7 @@ namespace Celine
         void run() override
         {
             auto played = std::make_shared<const Bench::WaveformResult> (
-                Bench::playWaveform (*schematic, positions, sampleRate, settings, [this] { return threadShouldExit(); }));
+                Bench::playWaveform (*schematic, {}, sampleRate, settings, [this] { return threadShouldExit(); }));
 
             if (threadShouldExit())
                 return;
@@ -360,7 +361,6 @@ namespace Celine
         juce::Component::SafePointer<WaveformView> view;
         uint64_t generation;
         std::unique_ptr<SchematicModel::Schematic> schematic;
-        std::vector<float> positions;
         double sampleRate;
         Bench::WaveformSettings settings;
     };
@@ -385,7 +385,7 @@ namespace Celine
 
         frequencyBox.setRange (20.0f, 20000.0f, 440.0f, 0, "HZ");
         frequencyBox.setValue (static_cast<float> (settings.hz));
-        frequencyBox.setTooltip ("Test signal frequency. Drag to adjust, Shift for fine control, double-click to reset, right-click to type.");
+        frequencyBox.setTooltip ("Test signal frequency. Shift for fine control, double-click to reset, right-click to type.");
         frequencyBox.onChange = [this] (float v)
         {
             settings.hz = static_cast<double> (v);
@@ -468,7 +468,7 @@ namespace Celine
         LevelUnit::setRangeOf (levelBox, unit);
         levelBox.setValue (static_cast<float> (LevelUnit::shown (settings.levelDbu, unit)));
         levelBox.setTooltip ("Test signal peak level in " + LevelUnit::meaning (unit)
-                             + ". Drag to adjust, Shift for fine control, double-click to reset, right-click to type.");
+                             + ". Shift for fine control, double-click to reset, right-click to type.");
         repaint();
     }
 
@@ -497,18 +497,18 @@ namespace Celine
             return;
         }
 
+        auto built = processorRef.copyBuiltSchematic();
         auto copy = std::make_unique<SchematicModel::Schematic>();
-        copy->restoreFromValueTree (processorRef.getSchematic().toValueTree());
-
-        auto positions = KnobPositions::read (processorRef);
-        playedPositions = positions;
+        copy->restoreFromValueTree (built.drawing);
+        playedPositions = KnobPositions::stampInto (processorRef, *copy);
+        playedBuild = built.build;
 
         const double hostRate = processorRef.getSampleRate() > 0.0 ? processorRef.getSampleRate() : 48000.0;
         const double rate = hostRate * processorRef.oversamplingFactor;
 
         runAgain = false;
         const uint64_t gen = ++runGeneration;
-        runner = std::make_unique<Runner> (*this, gen, std::move (copy), std::move (positions), rate, settings);
+        runner = std::make_unique<Runner> (*this, gen, std::move (copy), rate, settings);
         runner->startThread();
 
         if (onStatusChanged != nullptr)
@@ -518,18 +518,18 @@ namespace Celine
     void WaveformView::KnobWatch::timerCallback()
     {
         // Only while it is looked at, and only once it has played: a knob turned on another
-        // tab is played when the tab is opened again.
-        // Shown: it and everything it sits in visible (not isShowing(), which also needs a
-        // window on the desktop, and so is never true in a test).
-        for (const juce::Component* c = &view; c != nullptr; c = c->getParentComponent())
-            if (! c->isVisible())
-                return;
-
-        if (view.result == nullptr || ! view.processorRef.benchLive)
+        // tab is played when the tab is opened again. A rebuild while it is shown (the host
+        // restoring a sheet, the oversampling changed) is played too.
+        if (! isShownOnPage (view) || view.result == nullptr || ! view.processorRef.benchLive)
             return;
 
-        if (KnobPositions::movedFrom (view.processorRef, view.playedPositions))
+        if (view.isStale() || KnobPositions::movedFrom (view.processorRef, view.playedPositions))
             view.run();
+    }
+
+    bool WaveformView::isStale() const noexcept
+    {
+        return result != nullptr && playedBuild != processorRef.getBuildCount();
     }
 
     void WaveformView::stop()

@@ -2034,8 +2034,92 @@ TEST_CASE ("Every knob in the pool reaches a drawn control", "[plugin]")
     // Controls past the ceiling are reported by name.
     const auto warnings = joinDiagnostics (result);
     INFO (warnings);
-    CHECK (warnings.contains ("no knob"));
+    CHECK (warnings.contains ("no control"));
     CHECK (warnings.contains (controls[static_cast<size_t> (PluginProcessor::maxLiveControls)].name));
+
+}
+
+TEST_CASE ("A pot past the knob pool plays at the position it is drawn at", "[plugin]")
+{
+    using namespace SchematicModel;
+
+    PluginProcessor plugin;
+    plugin.prepareToPlay (48000.0, 512);
+
+    auto& sheet = plugin.getSchematic();
+    sheet.clear();
+
+    const auto pin = [&sheet] (int id, int p) { return sheet.findElement (id)->getPinPosition (p); };
+
+    // A knob's worth of pots off the signal path, each shorted to ground: they take the pool.
+    for (int i = 0; i < PluginProcessor::maxLiveControls; ++i)
+    {
+        const int x = i * 8;
+        const auto pot = sheet.addElement (ElementType::Potentiometer, x, 40);
+        sheet.findElement (pot)->value = 100000.0;
+        sheet.findElement (pot)->label = "Idle" + juce::String (i + 1);
+        const auto ground = sheet.addElement (ElementType::Ground, x, 50);
+
+        sheet.addWire (pin (pot, 0), pin (pot, 2));
+        sheet.addWire (pin (pot, 1), { x, 40 });
+        sheet.addWire (pin (pot, 2), pin (ground, 0));
+    }
+
+    // The seventeenth, drawn last so it is past the pool, is the only thing between input and
+    // output: a divider, its wiper the output.
+    const auto input = sheet.addElement (ElementType::Input, -10, 0);
+    const auto divider = sheet.addElement (ElementType::Potentiometer, 0, 0);
+    sheet.findElement (divider)->value = 100000.0;
+    sheet.findElement (divider)->label = "Past the pool";
+    const auto output = sheet.addElement (ElementType::Output, 12, 0);
+    const auto ground = sheet.addElement (ElementType::Ground, 0, 10);
+    sheet.addWire (pin (input, 0), pin (divider, 0));
+    sheet.addWire (pin (divider, 2), pin (ground, 0));
+    sheet.addWire (pin (divider, 1), pin (output, 0));
+
+    const auto levelDrawnAt = [&] (float drawnAt)
+    {
+        sheet.findElement (divider)->setControlPosition (drawnAt);
+
+        const auto result = plugin.rebuild();
+        INFO (joinDiagnostics (result));
+        REQUIRE (result.isValid());
+        REQUIRE (static_cast<int> (plugin.getLiveControls().size()) == PluginProcessor::maxLiveControls + 1);
+
+        juce::AudioBuffer<float> buffer (2, 512);
+        juce::MidiBuffer midi;
+        double phase = 0.0;
+        float peak = 0.0f;
+
+        // Past the rebuild's dip and fade in.
+        for (int block = 0; block < 30; ++block)
+        {
+            fillSine (buffer, phase, 440.0, 0.5f);
+            plugin.processBlock (buffer, midi);
+
+            if (block >= 20)
+                peak = std::max (peak, buffer.getMagnitude (0, 0, 512));
+        }
+
+        return peak;
+    };
+
+    // The warning says it works at its drawn value; it used to sit at mid-track, where the
+    // engine adds a pot, whatever was drawn.
+    const float low = levelDrawnAt (0.1f), middle = levelDrawnAt (0.5f), high = levelDrawnAt (0.9f);
+    INFO ("drawn at 0.1: " << low << ", at 0.5: " << middle << ", at 0.9: " << high);
+    CHECK (std::abs (high - low) > 0.1f);
+    CHECK ((middle - low) * (high - middle) > 0.0f);
+}
+
+TEST_CASE ("A circuit is saved under the .celsch extension, added to the name rather than put in place of another", "[plugin]")
+{
+    const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory);
+
+    CHECK (PluginEditor::circuitFileFor (folder.getChildFile ("Amp")) == folder.getChildFile ("Amp.celsch"));
+    CHECK (PluginEditor::circuitFileFor (folder.getChildFile ("Amp.celsch")) == folder.getChildFile ("Amp.celsch"));
+    CHECK (PluginEditor::circuitFileFor (folder.getChildFile ("Plexi 1.2")) == folder.getChildFile ("Plexi 1.2.celsch"));
+    CHECK (PluginEditor::circuitFileFor (folder.getChildFile ("Amp.txt")) == folder.getChildFile ("Amp.txt.celsch"));
 }
 
 TEST_CASE ("A freshly placed part has no value and refuses to build", "[schematic]")
@@ -6307,6 +6391,147 @@ TEST_CASE ("BENCH's Live mode follows the knobs on WAVEFORM and OPERATING POINT,
         CHECK (! again.isLive());
     }
     page.setLive (true);
+
+    // BENCH measures what is heard: the circuit as last built. Edits are made on DESIGN,
+    // where BENCH is hidden, and reach it with Rebuild, not before; nothing is worked out
+    // while hidden, and the tab shown is worked out again as BENCH comes into view.
+    auto& drawn = plugin.getSchematic();
+    const auto idOf = [&drawn] (ElementType type, const juce::String& label = {})
+    {
+        for (const auto& e : drawn.getElements())
+            if (e.type == type && (label.isEmpty() || e.label == label))
+                return e.id;
+        return 0;
+    };
+    const int biasId = idOf (ElementType::Potentiometer, "Bias");
+    const int loadId = idOf (ElementType::Resistor), capId = idOf (ElementType::Capacitor);
+    REQUIRE (biasId > 0);
+    REQUIRE (loadId > 0);
+    REQUIRE (capId > 0);
+    const auto wiper = [biasId] (const Bench::OperatingPointResult& r)
+    {
+        const auto* part = r.findPart (biasId);
+        return part != nullptr && part->pins.size() == 3 ? part->pins[1].volts : std::numeric_limits<double>::quiet_NaN();
+    };
+    const auto onDesign = [&] (std::function<void()> work)
+    {
+        page.setVisible (false);
+        work();
+        pump (100);
+    };
+    const auto rebuilt = [&] { REQUIRE (plugin.rebuild().isValid()); };
+
+    measurements->setSelected (3, juce::sendNotificationSync);
+    const auto beforeEdit = analysis();
+    REQUIRE (beforeEdit != nullptr);
+
+    // Edited but not rebuilt: not what is heard, so not what is measured, in Live mode or by
+    // ANALYSE.
+    onDesign ([&] { drawn.findElement (loadId)->value = 10000.0; });
+    page.setVisible (true);
+    pump (300);
+    CHECK (analysis() == beforeEdit);
+    run->triggerClick();
+    pump (20);
+    REQUIRE (analysis() != nullptr);
+    CHECK (wiper (*analysis()) == Catch::Approx (wiper (*beforeEdit)).margin (1.0e-9));
+
+    // Rebuilt: worked out again as BENCH comes into view, with no knob turned.
+    const auto beforeRebuild = analysis();
+    onDesign (rebuilt);
+    CHECK (analysis() == beforeRebuild);
+    page.setVisible (true);
+    const auto afterRebuild = analysis();
+    REQUIRE (afterRebuild != nullptr);
+    CHECK (afterRebuild != beforeRebuild);
+    CHECK (wiper (*afterRebuild) < wiper (*beforeRebuild) - 0.01);
+
+    // And rebuilt while shown (a host restoring its state, the oversampling changed): the
+    // watch sees the new build.
+    drawn.findElement (loadId)->value = 100000.0;
+    rebuilt();
+    pump (300);
+    REQUIRE (analysis() != afterRebuild);
+    CHECK (wiper (*analysis()) > wiper (*afterRebuild) + 0.01);
+
+    // A rebuild replaces what is shown even with the same bias: a part renamed moves no
+    // level, and a result kept for its same bias went on naming it as before.
+    const auto beforeRename = analysis();
+    onDesign ([&] { drawn.findElement (loadId)->label = "Rload"; rebuilt(); });
+    page.setVisible (true);
+    REQUIRE (analysis() != beforeRename);
+    REQUIRE (analysis()->findPart (loadId) != nullptr);
+    CHECK (analysis()->findPart (loadId)->title == "Rload");
+    CHECK (analysis()->sameBiasAs (*beforeRename));
+
+    // WAVEFORM too: an edit in the signal's path is played once it is rebuilt.
+    measurements->setSelected (2, juce::sendNotificationSync);
+    settle();
+    const auto beforeCapEdit = view->getResult();
+    REQUIRE (beforeCapEdit != nullptr);
+    onDesign ([&] { drawn.findElement (capId)->value = 1.0e-9; });
+    CHECK (! view->isStale());
+    page.setVisible (true);
+    pump (300);
+    settle();
+    CHECK (view->getResult() == beforeCapEdit);
+    onDesign (rebuilt);
+    CHECK (view->isStale());
+    CHECK (view->getResult() == beforeCapEdit);
+    CHECK (! view->isRunning());
+    page.setVisible (true);
+    settle();
+    CHECK (! view->isStale());
+    CHECK (view->getResult() != beforeCapEdit);
+}
+
+TEST_CASE ("BENCH measures the drawing as last built, copied under the document lock", "[bench]")
+{
+    PluginProcessor plugin;
+    plugin.prepareToPlay (48000.0, 512);
+    SchematicModel::Examples::load (plugin.getSchematic(), 2);
+    REQUIRE (plugin.rebuild().isValid());
+
+    // The copy is the drawing as built, and counts the build.
+    auto built = plugin.copyBuiltSchematic();
+    CHECK (built.drawing.isEquivalentTo (plugin.getSchematic().toValueTree()));
+    CHECK (built.build == plugin.getBuildCount());
+    const auto firstBuild = built.build;
+
+    // An edit is not heard until Rebuild, so the copy stays as it was.
+    const auto asBuilt = built.drawing;
+    auto& drawn = plugin.getSchematic();
+    drawn.getElements().front().label = "Edited";
+    CHECK (plugin.copyBuiltSchematic().drawing.isEquivalentTo (asBuilt));
+    CHECK (plugin.getBuildCount() == firstBuild);
+
+    // A failed build keeps the running circuit, so the copy and the count too.
+    const auto edited = drawn.toValueTree();
+    drawn.clear();
+    CHECK (! plugin.rebuild().isValid());
+    CHECK (plugin.getBuildCount() == firstBuild);
+    CHECK (plugin.copyBuiltSchematic().drawing.isEquivalentTo (asBuilt));
+
+    drawn.restoreFromValueTree (edited);
+    REQUIRE (plugin.rebuild().isValid());
+    built = plugin.copyBuiltSchematic();
+    CHECK (built.build == firstBuild + 1);
+    CHECK (built.drawing.isEquivalentTo (edited));
+
+    // Every part analysed carries its type, which is all the inspector took from the drawing,
+    // for its symbol and its name; a part picked on the sheet is told a Node by it too.
+    SchematicModel::Schematic copy;
+    copy.restoreFromValueTree (built.drawing);
+    const auto analysed = Bench::analyseOperatingPoint (copy, {}, 48000.0);
+    REQUIRE (analysed.ok());
+    REQUIRE (! analysed.parts.empty());
+
+    for (const auto& part : analysed.parts)
+    {
+        const auto* element = copy.findElement (part.elementId);
+        REQUIRE (element != nullptr);
+        CHECK (part.type == element->type);
+    }
 }
 
 TEST_CASE ("SWEEP's tooltips have no parentheses", "[bench][ui]")
@@ -6387,6 +6612,87 @@ TEST_CASE ("BENCH's levels read in dBu, dB of full scale or volts, from one drop
     CHECK (plugin.benchLevelUnit == 1);
     page.setLevelUnit (Unit::dbu);
     CHECK (plugin.benchLevelUnit == 0);
+}
+
+TEST_CASE ("Rebuild shows on BENCH, and a failed one is said in its status line", "[bench][ui]")
+{
+    PluginProcessor plugin;
+    SchematicModel::Examples::load (plugin.getSchematic(), 2); // the 12AX7 gain stage
+    REQUIRE (plugin.rebuild().isValid());
+    plugin.workflow = static_cast<int> (Celine::Workflow::bench);
+
+    const std::unique_ptr<juce::AudioProcessorEditor> made (plugin.createEditorAndMakeActive());
+
+    {
+        auto* editor = dynamic_cast<PluginEditor*> (made.get());
+        REQUIRE (editor != nullptr);
+        editor->setSize (1280, 860);
+
+        Celine::WorkflowTabs* tabs = nullptr;
+        Celine::TestPage* bench = nullptr;
+        Celine::MessageConsole* console = nullptr;
+        juce::Button* rebuild = nullptr;
+        for (auto* child : Celine::UiScale::contentOf (*editor).getChildren())
+        {
+            if (auto* t = dynamic_cast<Celine::WorkflowTabs*> (child)) tabs = t;
+            if (auto* b = dynamic_cast<Celine::TestPage*> (child)) bench = b;
+            if (auto* m = dynamic_cast<Celine::MessageConsole*> (child)) console = m;
+            if (auto* b = dynamic_cast<juce::TextButton*> (child); b != nullptr && b->getButtonText() == "Rebuild") rebuild = b;
+        }
+        REQUIRE (tabs != nullptr);
+        REQUIRE (bench != nullptr);
+        REQUIRE (console != nullptr);
+        REQUIRE (rebuild != nullptr);
+
+        const auto pump = [] { juce::MessageManager::getInstance()->runDispatchLoopUntil (50); };
+
+        // On BENCH, where DESIGN has it; not on PLAY, which measures nothing.
+        CHECK (rebuild->isVisible());
+        CHECK (rebuild->getX() > tabs->getRight());
+        CHECK (rebuild->getRight() <= editor->getWidth());
+        tabs->setWorkflow (Celine::Workflow::play, juce::sendNotificationSync);
+        CHECK (! rebuild->isVisible());
+        tabs->setWorkflow (Celine::Workflow::bench, juce::sendNotificationSync);
+        CHECK (rebuild->isVisible());
+
+        // Pressed on BENCH: the drawing goes live, and BENCH measures it. The console is
+        // DESIGN's and stays out of the way.
+        auto& drawn = plugin.getSchematic();
+        SchematicModel::Element* load = nullptr;
+        for (auto& e : drawn.getElements())
+            if (e.type == SchematicModel::ElementType::Resistor && load == nullptr)
+                load = &e;
+        REQUIRE (load != nullptr);
+        const double value = load->value;
+
+        const auto built = plugin.getBuildCount();
+        rebuild->triggerClick();
+        pump();
+        CHECK (plugin.getBuildCount() == built + 1);
+        CHECK (! console->isVisible());
+        CHECK (! bench->getStatusText().contains ("Rebuild failed"));
+
+        // A drawing that will not build: the last build keeps playing and BENCH keeps
+        // measuring it, and says so; the console's reasons wait for DESIGN.
+        load->value = 0.0;
+        rebuild->triggerClick();
+        pump();
+        CHECK (plugin.getBuildCount() == built + 1);
+        CHECK (bench->getStatusText().startsWith ("Rebuild failed"));
+        CHECK (! console->isVisible());
+
+        tabs->setWorkflow (Celine::Workflow::design, juce::sendNotificationSync);
+        CHECK (console->isVisible());
+        CHECK (console->hasProblems());
+
+        // Until a build goes live.
+        load->value = value;
+        tabs->setWorkflow (Celine::Workflow::bench, juce::sendNotificationSync);
+        rebuild->triggerClick();
+        pump();
+        CHECK (plugin.getBuildCount() == built + 2);
+        CHECK (! bench->getStatusText().contains ("Rebuild failed"));
+    }
 }
 
 TEST_CASE ("An operating point row under the pointer is pointed out on the sheet", "[bench][ui]")

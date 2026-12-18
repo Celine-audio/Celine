@@ -122,8 +122,7 @@ namespace Bench
 
         auto& circuit = *built.circuits.front();
 
-        for (size_t i = 0; i < built.controls.size() && i < positions.size(); ++i)
-            built.controls[i].apply (circuit, positions[i]);
+        setControls (built, circuit, schematic, positions);
 
         // Settled at rest first, and the output's level there taken as its zero.
         const auto settle = static_cast<size_t> (0.25 * sampleRate);

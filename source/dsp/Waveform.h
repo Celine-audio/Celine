@@ -69,7 +69,7 @@ namespace Bench
         on its rising edge, the saw at the middle of its ramp. */
     std::vector<double> bandLimitedPeriod (Shape shape, int length, int harmonics);
 
-    /** Builds `schematic` at `sampleRate`, sets its controls to `positions` (strip order),
+    /** Builds `schematic` at `sampleRate`, sets its controls (`setControls`),
         plays the signal until the circuit has settled to it, and keeps the last cycles.
         `shouldStop` is polled; a run it stops returns an error. Any thread. */
     WaveformResult playWaveform (const SchematicModel::Schematic& schematic, const std::vector<float>& positions,

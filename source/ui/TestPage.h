@@ -198,6 +198,16 @@ namespace Celine
         void stop();
         void sheetChanged();
 
+        /** The last Rebuild failed with `error`, so what BENCH measures is the circuit built
+            before it, not the drawing: said in the status line, on every tab, until a build
+            goes live. Empty clears it. */
+        void setBuildProblem (const juce::String& error);
+
+        /** What the status line beside the tabs says. */
+        const juce::String& getStatusText() const noexcept { return status; }
+
+        void visibilityChanged() override;
+
         /** What the operating point's row under the pointer (or the one clicked) is about,
             empty when there is none: the editor points it out on the sheet. */
         std::function<void (const Bench::OnSheet&)> onHighlight;
@@ -236,9 +246,11 @@ namespace Celine
         LevelUnit::Unit getLevelUnit() const noexcept;
 
         /** Live mode, the LIVE switch on WAVEFORM and OPERATING POINT: on, each works itself
-            out again when it comes into view, when the sheet changes, when one of its settings
-            changes and when a knob moves; off, only RUN or ANALYSE does. One choice for both
-            tabs, kept on the processor (`benchLive`). */
+            out again on first sight, when the sheet changes, when it is rebuilt, when one of
+            its settings changes and when a knob moves; off, only RUN or ANALYSE does. Every
+            measurement is of the circuit as last built, what is heard: an edit on DESIGN
+            reaches BENCH with Rebuild. One choice for both tabs, kept on the processor
+            (`benchLive`). */
         void setLive (bool);
         bool isLive() const noexcept;
 
@@ -256,11 +268,28 @@ namespace Celine
         void refreshLevelUnit();
         juce::String describeRun (const Bench::Result&) const;
         void refreshStatus();
-        void runOperatingPoint();
+        /** A manual ANALYSE, Live mode switched on, a new sheet or a rebuild: the new analysis
+            replaces what is shown. Only the knob watch keeps a result whose bias is the same. */
+        enum class Analysis
+        {
+            replace,
+            keepIfSameBias
+        };
+
+        void runOperatingPoint (Analysis);
+
+        /** In Live mode, works the shown tab out again if it has nothing, or was worked out
+            on an earlier build or other knobs. */
+        void refreshLiveTab();
+
+        /** The build the operating point shown was analysed on (`getBuildCount`). */
+        uint32_t analysedBuild = 0;
+        bool analysedOnEarlierBuild() const noexcept;
 
         /** Analyses again in Live mode while the operating point is shown, when a knob has
-            moved since the last analysis. A knob that moves no DC level (a volume after a
-            coupling capacitor) leaves the result as it was, so the tables do not flicker. */
+            moved since the last analysis, or the circuit was rebuilt. A knob that moves no DC
+            level (a volume after a coupling capacitor) leaves the result as it was, so the
+            tables do not flicker. */
         struct OperatingPointWatch : juce::Timer
         {
             explicit OperatingPointWatch (TestPage& p) : page (p) {}
@@ -343,6 +372,9 @@ namespace Celine
 
         juce::String status;
         bool statusIsError = false;
+
+        juce::String buildProblem;
+        uint32_t buildProblemOnBuild = 0;
 
         // Cached layout rects.
         juce::Rectangle<int> topBar, statusArea, leftRail, mainWell;

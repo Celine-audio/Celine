@@ -89,6 +89,7 @@ namespace Bench
     struct PartOperatingPoint
     {
         int elementId = 0;
+        SchematicModel::ElementType type = SchematicModel::ElementType::Resistor;
         juce::String title;  // the designator, the label, or the part's name
         juce::String detail; // its model or value: "12AX7", "100k"
         std::vector<PinReading> pins;
@@ -133,8 +134,8 @@ namespace Bench
     /** A quantity in engineering notation, three figures: "1.24 mA", "312 mW", "0 A". */
     juce::String formatQuantity (double value, const juce::String& unit);
 
-    /** Builds `schematic`, applies `positions`, solves its DC operating point, and extracts
-        all active device bias points and node voltages. */
+    /** Builds `schematic`, sets its controls (`setControls`), solves its DC operating point,
+        and extracts all active device bias points and node voltages. */
     OperatingPointResult analyseOperatingPoint (const SchematicModel::Schematic& schematic,
                                                 const std::vector<float>& positions,
                                                 double sampleRate);

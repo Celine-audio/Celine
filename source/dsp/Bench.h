@@ -110,7 +110,15 @@ namespace Bench
     /** A phase to the whole degree: "-178°"; "--" when there is none. */
     juce::String formatDegrees(double degrees);
 
-    /** Builds `schematic` at `sampleRate`, sets its controls to `positions` (strip order), and
+    /** Sets each control of `built` to `positions[i]`, in the build's own order, or, past the
+        end of `positions`, to where the control's first part stands on `schematic`. BENCH
+        passes none and writes the strip's knobs onto its copy's parts instead
+        (`KnobPositions::stampInto`), so each knob reaches its own part whatever order a build
+        gives the controls. */
+    void setControls(const SchematicModel::BuildResult& built, Circuit& circuit,
+                     const SchematicModel::Schematic& schematic, const std::vector<float>& positions);
+
+    /** Builds `schematic` at `sampleRate`, sets its controls (`setControls`), and
         measures it. `progress`, when given, is set from 0 to 1; `shouldStop` is polled and a
         run it stops returns an error. Any thread: allocates, builds and solves. */
     Result measure(const SchematicModel::Schematic& schematic, const std::vector<float>& positions,

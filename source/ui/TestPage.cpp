@@ -1035,18 +1035,19 @@ namespace Celine
     {
         /** The page is held by a SafePointer made here, on the message thread: a SafePointer
             registers with the component, which is not safe to do from the worker. The progress
-            it writes is the page's, which outlives the thread (the page stops it on the way out). */
-        Runner (TestPage& p, Tab t, uint64_t gen, std::unique_ptr<SchematicModel::Schematic> s, std::vector<float> pos, double rate,
+            it writes is the page's, which outlives the thread (the page stops it on the way out).
+            `s` carries the knobs on its parts (`KnobPositions::stampInto`). */
+        Runner (TestPage& p, Tab t, uint64_t gen, std::unique_ptr<SchematicModel::Schematic> s, double rate,
                 Bench::Settings set)
             : juce::Thread ("Celine bench"), page (&p), progress (&p.progress), tab (t), generation (gen), schematic (std::move (s)),
-              positions (std::move (pos)), sampleRate (rate), settings (set)
+              sampleRate (rate), settings (set)
         {
         }
 
         void run() override
         {
             auto result = std::make_shared<const Bench::Result> (Bench::measure (
-                *schematic, positions, sampleRate, settings, progress, [this] { return threadShouldExit(); }));
+                *schematic, {}, sampleRate, settings, progress, [this] { return threadShouldExit(); }));
 
             if (threadShouldExit())
                 return;
@@ -1063,7 +1064,6 @@ namespace Celine
         Tab tab;
         uint64_t generation;
         std::unique_ptr<SchematicModel::Schematic> schematic;
-        std::vector<float> positions;
         double sampleRate;
         Bench::Settings settings;
     };
@@ -1077,7 +1077,7 @@ namespace Celine
         tabBar.setItems ({
             { "SWEEP",           "Linear magnitude and phase response" },
             { "HAMMERSTEIN",     "Harmonic orders separated by synchronised sweep" },
-            { "WAVEFORM",        "A sine, square, triangle or saw through the circuit, input beside output" },
+            { "WAVEFORM",        "Run a simple signal through the circuit and visualise the output" },
             { "OPERATING POINT", "DC bias points, node voltages, and polarity checks", "OP POINT" }
         });
         tabBar.setSelected (0, juce::dontSendNotification);
@@ -1108,12 +1108,12 @@ namespace Celine
         fromBox.setRange (10.0f, 200.0f, 20.0f, 0, "HZ");
         fromBox.setValue (static_cast<float> (currentSettings.fromHz));
         fromBox.onChange = [this] (float v) { currentSettings.fromHz = static_cast<double> (v); };
-        fromBox.setTooltip ("Sweep start frequency. Drag to adjust, Shift for fine control, double-click to reset, right-click to type.");
+        fromBox.setTooltip ("Sweep start frequency. Shift for fine control, double-click to reset, right-click to type.");
 
         toBox.setRange (2000.0f, 22000.0f, 20000.0f, 0, "HZ");
         toBox.setValue (static_cast<float> (currentSettings.toHz));
         toBox.onChange = [this] (float v) { currentSettings.toHz = static_cast<double> (v); };
-        toBox.setTooltip ("Sweep end frequency. Drag to adjust, Shift for fine control, double-click to reset, right-click to type.");
+        toBox.setTooltip ("Sweep end frequency. Shift for fine control, double-click to reset, right-click to type.");
 
         lengthBox.setRange (0.5f, 10.0f, 2.0f, 1, "S");
         lengthBox.setValue (static_cast<float> (currentSettings.seconds));
@@ -1335,11 +1335,11 @@ namespace Celine
 
         if (elementId > 0)
         {
-            // A drawn Node is a name for its net: picked, it is the net.
-            const auto* element = processorRef.getSchematic().findElement (elementId);
+            // A drawn Node is a name for its net: picked, it is the net. Read from the analysis,
+            // not the drawing, which a host may be rewriting on another thread.
             const auto* part = opResult->findPart (elementId);
 
-            if (element != nullptr && element->type == SchematicModel::ElementType::Node && part != nullptr
+            if (part != nullptr && part->type == SchematicModel::ElementType::Node
                 && ! part->pins.empty() && opResult->nodeNamed (part->pins.front().netName) >= 0)
                 inspectedNet = part->pins.front().netName;
             else if (part != nullptr)
@@ -1382,7 +1382,7 @@ namespace Celine
     void TestPage::inspectedChanged()
     {
         const auto inspected = getInspected();
-        opInspector.show (inspected.result, &processorRef.getSchematic(), inspected.elementId, inspected.node);
+        opInspector.show (inspected.result, inspected.elementId, inspected.node);
 
         if (onInspectedChanged != nullptr)
             onInspectedChanged();
@@ -1422,24 +1422,31 @@ namespace Celine
         if (isVisible() && isLive())
         {
             if (tab == Tab::operatingPoint)
-                runOperatingPoint();
+                runOperatingPoint (Analysis::replace);
             else if (tab == Tab::waveform)
                 waveformView.run();
         }
     }
 
-    void TestPage::runOperatingPoint()
+    void TestPage::runOperatingPoint (Analysis analysis)
     {
-        analysedPositions = KnobPositions::read (processorRef);
+        const auto built = processorRef.copyBuiltSchematic();
+        SchematicModel::Schematic copy;
+        copy.restoreFromValueTree (built.drawing);
+        analysedPositions = KnobPositions::stampInto (processorRef, copy);
 
         const double hostRate = processorRef.getSampleRate() > 0.0 ? processorRef.getSampleRate() : 48000.0;
         const double rate = hostRate * processorRef.oversamplingFactor;
 
-        auto analysed = std::make_shared<const Bench::OperatingPointResult> (
-            Bench::analyseOperatingPoint (processorRef.getSchematic(), analysedPositions, rate));
+        auto analysed = std::make_shared<const Bench::OperatingPointResult> (Bench::analyseOperatingPoint (copy, {}, rate));
 
-        // The same bias as before (a knob that moves no DC level): nothing to show again.
-        if (opResult != nullptr && analysed->sameBiasAs (*opResult))
+        // A knob that moved no DC level, on the build already shown: nothing to show again.
+        // Only then: the bias is all sameBiasAs compares, so a rebuilt drawing (a part renamed,
+        // a wire added) with the same bias would keep its old names and wires.
+        const bool sameBuild = opResult != nullptr && analysedBuild == built.build;
+        analysedBuild = built.build;
+
+        if (analysis == Analysis::keepIfSameBias && sameBuild && analysed->sameBiasAs (*opResult))
             return;
 
         opResult = std::move (analysed);
@@ -1456,15 +1463,40 @@ namespace Celine
 
     void TestPage::OperatingPointWatch::timerCallback()
     {
-        // Shown: the page and everything it sits in visible (not isShowing(), which also
-        // needs a window on the desktop, and so is never true in a test).
-        for (const juce::Component* c = &page; c != nullptr; c = c->getParentComponent())
-            if (! c->isVisible())
-                return;
+        if (! isShownOnPage (page) || page.tab != Tab::operatingPoint || ! page.isLive() || page.opResult == nullptr)
+            return;
 
-        if (page.tab == Tab::operatingPoint && page.isLive() && page.opResult != nullptr
-            && KnobPositions::movedFrom (page.processorRef, page.analysedPositions))
-            page.runOperatingPoint();
+        // Rebuilt while shown (the host restoring a sheet, the oversampling changed): another
+        // circuit, so it replaces what is shown.
+        if (page.analysedOnEarlierBuild())
+            page.runOperatingPoint (Analysis::replace);
+        else if (KnobPositions::movedFrom (page.processorRef, page.analysedPositions))
+            page.runOperatingPoint (Analysis::keepIfSameBias);
+    }
+
+    bool TestPage::analysedOnEarlierBuild() const noexcept
+    {
+        return opResult != nullptr && analysedBuild != processorRef.getBuildCount();
+    }
+
+    void TestPage::refreshLiveTab()
+    {
+        if (! isLive())
+            return;
+
+        if (tab == Tab::operatingPoint
+            && (opResult == nullptr || analysedOnEarlierBuild() || KnobPositions::movedFrom (processorRef, analysedPositions)))
+            runOperatingPoint (Analysis::keepIfSameBias);
+        else if (tab == Tab::waveform
+                 && ((! waveformView.hasResult() && ! waveformView.isRunning()) || waveformView.isStale()))
+            waveformView.run();
+    }
+
+    void TestPage::visibilityChanged()
+    {
+        // Coming into view from DESIGN, where the circuit may have been rebuilt.
+        if (isVisible())
+            refreshLiveTab();
     }
 
     bool TestPage::isLive() const noexcept
@@ -1479,7 +1511,7 @@ namespace Celine
 
         // Switched on, the tab shown catches up with the sheet and the knobs at once.
         if (shouldBeLive && tab == Tab::operatingPoint)
-            runOperatingPoint();
+            runOperatingPoint (Analysis::replace);
         else if (shouldBeLive && tab == Tab::waveform && ! waveformView.isRunning())
             waveformView.run();
     }
@@ -1488,7 +1520,7 @@ namespace Celine
     {
         if (tab == Tab::operatingPoint)
         {
-            runOperatingPoint();
+            runOperatingPoint (Analysis::replace);
             return;
         }
 
@@ -1504,16 +1536,15 @@ namespace Celine
         settings.orders = tab == Tab::sweep ? 1 : juce::jlimit (2, 8, currentSettings.orders);
 
         auto copy = std::make_unique<SchematicModel::Schematic>();
-        copy->restoreFromValueTree (processorRef.getSchematic().toValueTree());
-
-        auto positions = KnobPositions::read (processorRef);
+        copy->restoreFromValueTree (processorRef.copyBuiltSchematic().drawing);
+        KnobPositions::stampInto (processorRef, *copy);
 
         const double hostRate = processorRef.getSampleRate() > 0.0 ? processorRef.getSampleRate() : 48000.0;
         const double rate = hostRate * processorRef.oversamplingFactor;
 
         progress = 0.0f;
         const uint64_t gen = ++runGeneration;
-        runner = std::make_unique<Runner> (*this, tab, gen, std::move (copy), std::move (positions), rate, settings);
+        runner = std::make_unique<Runner> (*this, tab, gen, std::move (copy), rate, settings);
         runner->startThread();
 
         runButton.setEnabled (false);
@@ -1553,11 +1584,32 @@ namespace Celine
         showTab (tab);
     }
 
+    void TestPage::setBuildProblem (const juce::String& error)
+    {
+        buildProblem = error;
+        buildProblemOnBuild = processorRef.getBuildCount();
+
+        // A sweep under way says how far it is; it reads this when it ends.
+        if (runner == nullptr)
+            refreshStatus();
+
+        repaint (statusArea);
+    }
+
     void TestPage::refreshStatus()
     {
         // The status line is the shown tab's: its last run, or nothing yet.
         status = {};
         statusIsError = false;
+
+        // Unless the drawing would not build: until one does, every tab measures the circuit
+        // built before. A build since (a sheet loaded, the host restoring one) ends it.
+        if (buildProblem.isNotEmpty() && buildProblemOnBuild == processorRef.getBuildCount())
+        {
+            status = "Rebuild failed, measuring the last build: " + buildProblem;
+            statusIsError = true;
+            return;
+        }
 
         if (tab == Tab::operatingPoint)
         {
@@ -1662,13 +1714,7 @@ namespace Celine
 
         liveToggle.setVisible (isWave || isOp);
 
-        if (isWave)
-        {
-            // In Live mode, played on first sight, as the operating point is worked out.
-            if (isLive() && ! waveformView.hasResult() && ! waveformView.isRunning())
-                waveformView.run();
-        }
-        else if (! isOp)
+        if (! isWave && ! isOp)
         {
             const auto& result = results[static_cast<size_t> (tab)];
             magnitude.setResult (isSweep ? result : nullptr);
@@ -1676,10 +1722,10 @@ namespace Celine
             harmonics.setResult (isHarm ? result : nullptr);
             harmonics.setOrdersShown (ordersShown);
         }
-        else if (isLive() && (opResult == nullptr || KnobPositions::movedFrom (processorRef, analysedPositions)))
-        {
-            runOperatingPoint();
-        }
+
+        // In Live mode, worked out on first sight, and again for a rebuild or knobs turned
+        // since.
+        refreshLiveTab();
 
         // The inspector shows only on the operating point's tab.
         inspectedChanged();
@@ -1712,7 +1758,7 @@ namespace Celine
         LevelUnit::setRangeOf (levelBox, unit);
         levelBox.setValue (static_cast<float> (LevelUnit::shown (currentSettings.levelDbu, unit)));
         levelBox.setTooltip ("Sweep input level in " + LevelUnit::meaning (unit)
-                             + ". Drag to adjust, Shift for fine control, double-click to reset, right-click to type.");
+                             + ". Shift for fine control, double-click to reset, right-click to type.");
 
         unitChooser.setText (LevelUnit::name (unit));
         unitChooser.setTooltip ("Level display unit: dBu, dBFS, or V peak.");

@@ -62,6 +62,22 @@ public:
     SchematicModel::Schematic& getSchematic() noexcept { return schematic; }
     const SchematicModel::Schematic& getSchematic() const noexcept { return schematic; }
 
+    /** The drawing as it was at the last build that went live: what is heard, edits since
+        waiting for Rebuild. BENCH measures this, not the drawing being edited, so it follows
+        what is playing. Taken under `documentLock`, since a host may restore its state on
+        another thread; `build` is getBuildCount() for that drawing. Invalid before the
+        first build. */
+    struct BuiltDrawing
+    {
+        juce::ValueTree drawing;
+        uint32_t build = 0;
+    };
+
+    BuiltDrawing copyBuiltSchematic() const;
+
+    /** Counts the builds that went live. A failed build keeps the circuit, and the count. */
+    uint32_t getBuildCount() const noexcept { return buildCount.load (std::memory_order_acquire); }
+
     /** Builds the schematic and swaps it in. All the work happens before the swap, so the
         audio thread is locked out only to move pointers; a failed build keeps the previous
         circuit running. Message thread; allocates.
@@ -372,6 +388,11 @@ private:
     /** Message-thread copy of `controls`, updated in rebuildAt() so getLiveControls() and
         adoptControlPositions() never need to take `circuitLock`. */
     std::vector<SchematicModel::LiveControl> messageControls;
+
+    // The drawing messageControls were built from, and how many builds went live. Under
+    // documentLock.
+    juce::ValueTree builtSchematic;
+    std::atomic<uint32_t> buildCount { 0 };
 
     /** The circuit a rebuild replaced, while it fades out. Guarded by `circuitLock`, freed
         by releaseFadedCircuits() or the next rebuild. */
