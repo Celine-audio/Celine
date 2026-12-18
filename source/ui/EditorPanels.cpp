@@ -1247,11 +1247,14 @@ namespace Celine
             cabButton.setToggleState(element->cabEnabled, juce::dontSendNotification);
 
             // Shows the file's name, and says so if the file is missing.
-            const juce::File file(element->cabFile);
+            const juce::File file = juce::File::isAbsolutePath(element->cabFile)
+                                        ? juce::File(element->cabFile)
+                                        : juce::File{};
 
             cabFileButton.setButtonText(element->cabFile.isEmpty() ? "Choose..."
                                         : file.existsAsFile()      ? file.getFileName()
-                                                                   : file.getFileName() + "  (missing)");
+                                        : file != juce::File{}     ? file.getFileName() + "  (missing)"
+                                                                   : element->cabFile + "  (missing)");
         }
 
         // Only parts that can have a reading; current only for resistors.
@@ -1352,6 +1355,9 @@ namespace Celine
 
     void ElementInspector::repaintReadouts()
     {
+        if (! isVisible())
+            return;
+
         if (transportView.isVisible())
             syncFilePlayer();
 

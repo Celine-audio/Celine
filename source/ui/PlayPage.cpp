@@ -217,6 +217,9 @@ namespace Celine
 
     void PlayPage::setSheetName(const juce::String& name, const juce::String& kind)
     {
+        if (sheetName == name && sheetKind == kind)
+            return;
+
         sheetName = name;
         sheetKind = kind;
         repaint();
@@ -287,55 +290,64 @@ namespace Celine
             button->setEnabled(output != nullptr);
 
         // The response: the file's magnitude, smoothed to a sixth of an octave, 0 dB its
-        // average across the middle of the band.
-        response.levels.clear();
-        response.frequencies.clear();
+        // average across the middle of the band. Cached by file + modification time so toggling
+        // bypass or revisiting PLAY does not re-read the WAV or re-run the 32k FFT.
+        const bool exists = file.existsAsFile();
+        const auto stamp = exists ? file.getLastModificationTime() : juce::Time{};
 
-        if (file.existsAsFile())
+        if (file != analysedCabinetFile || stamp != analysedCabinetStamp)
         {
-            juce::AudioFormatManager formats;
-            formats.registerBasicFormats();
+            analysedCabinetFile = file;
+            analysedCabinetStamp = stamp;
+            response.levels.clear();
+            response.frequencies.clear();
 
-            if (std::unique_ptr<juce::AudioFormatReader> reader { formats.createReaderFor(file) })
+            if (exists)
             {
-                constexpr int order = 15;
-                constexpr int size = 1 << order;
-                const int length = (int) juce::jmin<juce::int64>(reader->lengthInSamples, size);
+                juce::AudioFormatManager formats;
+                formats.registerBasicFormats();
 
-                juce::AudioBuffer<float> buffer(1, size);
-                buffer.clear();
-                reader->read(&buffer, 0, length, 0, true, false);
-
-                std::vector<float> data(2 * size, 0.0f);
-                std::copy(buffer.getReadPointer(0), buffer.getReadPointer(0) + size, data.begin());
-                juce::dsp::FFT(order).performFrequencyOnlyForwardTransform(data.data());
-
-                const double rate = reader->sampleRate > 0.0 ? reader->sampleRate : 48000.0;
-                const auto binOf = [&](double hz) { return juce::jlimit(1, size / 2 - 1, (int) std::round(hz / rate * size)); };
-
-                response.frequencies = responseFrequencies();
-                double reference = 0.0;
-                int counted = 0;
-
-                for (const auto hz : response.frequencies)
+                if (std::unique_ptr<juce::AudioFormatReader> reader { formats.createReaderFor(file) })
                 {
-                    double power = 0.0;
-                    const int lo = binOf(hz * std::pow(2.0, -1.0 / 12.0)), hi = binOf(hz * std::pow(2.0, 1.0 / 12.0));
-                    for (int b = lo; b <= hi; ++b)
-                        power += (double) data[(size_t) b] * data[(size_t) b];
+                    constexpr int order = 15;
+                    constexpr int size = 1 << order;
+                    const int length = (int) juce::jmin<juce::int64>(reader->lengthInSamples, size);
 
-                    const auto db = (float) (10.0 * std::log10(juce::jmax(1.0e-20, power / (hi - lo + 1))));
-                    response.levels.push_back(db);
+                    juce::AudioBuffer<float> buffer(1, size);
+                    buffer.clear();
+                    reader->read(&buffer, 0, length, 0, true, false);
 
-                    if (hz >= 200.0f && hz <= 5000.0f)
+                    std::vector<float> data(2 * size, 0.0f);
+                    std::copy(buffer.getReadPointer(0), buffer.getReadPointer(0) + size, data.begin());
+                    juce::dsp::FFT(order).performFrequencyOnlyForwardTransform(data.data());
+
+                    const double rate = reader->sampleRate > 0.0 ? reader->sampleRate : 48000.0;
+                    const auto binOf = [&](double hz) { return juce::jlimit(1, size / 2 - 1, (int) std::round(hz / rate * size)); };
+
+                    response.frequencies = responseFrequencies();
+                    double reference = 0.0;
+                    int counted = 0;
+
+                    for (const auto hz : response.frequencies)
                     {
-                        reference += db;
-                        ++counted;
-                    }
-                }
+                        double power = 0.0;
+                        const int lo = binOf(hz * std::pow(2.0, -1.0 / 12.0)), hi = binOf(hz * std::pow(2.0, 1.0 / 12.0));
+                        for (int b = lo; b <= hi; ++b)
+                            power += (double) data[(size_t) b] * data[(size_t) b];
 
-                for (auto& level : response.levels)
-                    level -= (float) (reference / juce::jmax(1, counted));
+                        const auto db = (float) (10.0 * std::log10(juce::jmax(1.0e-20, power / (hi - lo + 1))));
+                        response.levels.push_back(db);
+
+                        if (hz >= 200.0f && hz <= 5000.0f)
+                        {
+                            reference += db;
+                            ++counted;
+                        }
+                    }
+
+                    for (auto& level : response.levels)
+                        level -= (float) (reference / juce::jmax(1, counted));
+                }
             }
         }
 

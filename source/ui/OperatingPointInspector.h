@@ -30,7 +30,7 @@ namespace Celine
         bool isShowingSomething() const noexcept { return ! rows.empty(); }
 
         /** What it says with nothing picked, under its heading. */
-        static constexpr const char* nothingPicked = "Click a part or a wire on the sheet, or a row in the tables, to read it here.";
+        static constexpr const char* nothingPicked = "Click on a part, wire or row to show more information.";
 
         /** As tall as its rows: the heading, then each row. */
         int getPreferredHeight() const noexcept;

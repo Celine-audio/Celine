@@ -21,7 +21,7 @@ namespace Celine
             setWantsKeyboardFocus (false);
             setRepaintsOnMouseActivity (true);
             setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
-            setTooltip ("Drag to see more or less of the circuit; double-click to reset");
+            setTooltip ("Drag to resize the schematic pane. Double-click to reset.");
         }
 
         /** Where the edge should go, as an x in the parent, while it is dragged. */

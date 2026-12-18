@@ -557,7 +557,10 @@ void PluginEditor::schematicChangedExternally()
     // Every load route passes through here, so this fires once per document.
     if (processorRef.wasDocumentFromNewerBuild())
     {
-        Ui::showPrompt (
+        if (auto* previous = openPrompt.getComponent())
+            delete previous;
+
+        openPrompt = Ui::showPrompt (
             this, PresetLibrary::getProductName(), "Made in a newer version",
             juce::String::fromUTF8 ("This schematic was made in a newer version of Céline. Some elements or"
                                     " models might not be available and might not work properly."),
@@ -1099,10 +1102,17 @@ void PluginEditor::applyCabinetChange()
 void PluginEditor::browseForCircuit (bool saving)
 {
     // One dialog for both; they differ only in title, flags and result handling.
+    // When saving with no prior file, pre-fill a filename with the extension so the OS
+    // overwrite prompt checks the exact path we will write.
+    const auto defaultDir = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
+    const auto initialFile = lastCircuitFile != juce::File{}
+                                 ? lastCircuitFile
+                                 : (saving ? defaultDir.getChildFile (juce::String ("Untitled") + PluginProcessor::circuitFileExtension)
+                                           : defaultDir);
+
     fileChooser = std::make_unique<juce::FileChooser> (
         saving ? "Save circuit" : "Load circuit",
-        lastCircuitFile != juce::File{} ? lastCircuitFile
-                                       : juce::File::getSpecialLocation (juce::File::userDocumentsDirectory),
+        initialFile,
         juce::String ("*") + PluginProcessor::circuitFileExtension);
 
     const auto chooserFlags = juce::FileBrowserComponent::canSelectFiles
@@ -1248,6 +1258,7 @@ void PluginEditor::startNewSheet()
     history.reset (processorRef.getSchematic().toValueTree());
     updateActionButtons();
     rebuildCircuit();
+    playPage.refreshCabinet();
     testPage.sheetChanged();
 }
 
@@ -1267,6 +1278,7 @@ void PluginEditor::loadFactoryPreset (int index)
     history.reset (processorRef.getSchematic().toValueTree());
     updateActionButtons();
     rebuildCircuit();
+    playPage.refreshCabinet();
     testPage.sheetChanged();
 
     // After rebuildCircuit and the canvas refresh; neither goes through restoreDocument,

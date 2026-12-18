@@ -99,6 +99,9 @@ namespace Celine
 
         cursorSeconds = seconds;
         repaint();
+
+        if (onCursorMoved != nullptr)
+            onCursorMoved();
     }
 
     std::optional<WaveformPlot::Reading> WaveformPlot::getReading() const
@@ -130,8 +133,8 @@ namespace Celine
         if (! reading.has_value())
             return;
 
-        // A line through the sample, a dot on each trace shown, and a box with the time and
-        // the values beside it, on whichever side has room.
+        // A hairline through the sample and a dot on each trace shown; the numeric readout
+        // sits in the side panel, matching SWEEP and HAMMERSTEIN.
         const float x = xFor (reading->seconds);
         g.setColour (Theme::phInk().withAlpha (0.45f));
         g.fillRect (std::round (x), area.getY(), 1.0f, area.getHeight());
@@ -146,42 +149,6 @@ namespace Celine
             dot (reading->input, Theme::phInk());
         if (showOutput)
             dot (reading->output, Theme::accent());
-
-        struct Line
-        {
-            juce::String label, value;
-            juce::Colour colour;
-        };
-
-        std::vector<Line> lines { { "T", juce::String (reading->seconds * 1000.0, 3) + " ms", Theme::phInk() } };
-        if (showInput)
-            lines.push_back ({ "IN", Bench::formatVolts (reading->input), Theme::phInk() });
-        if (showOutput)
-            lines.push_back ({ "OUT", Bench::formatVolts (reading->output), Theme::accent() });
-
-        const auto font = Ui::mono (7.4f);
-        constexpr float lineHeight = 13.0f, labelWidth = 26.0f, pad = 6.0f;
-        float valueWidth = 0.0f;
-        for (const auto& line : lines)
-            valueWidth = std::max (valueWidth, juce::GlyphArrangement::getStringWidth (font, line.value));
-
-        const float width = labelWidth + valueWidth + 2.0f * pad;
-        const float height = static_cast<float> (lines.size()) * lineHeight + 2.0f * pad;
-        const float left = x + 10.0f + width <= area.getRight() ? x + 10.0f : x - 10.0f - width;
-        auto box = juce::Rectangle<float> (left, area.getY() + 8.0f, width, height);
-
-        g.setColour (Theme::phTile().withAlpha (0.94f));
-        g.fillRoundedRectangle (box, 3.0f);
-        g.setColour (Theme::phRule());
-        g.drawRoundedRectangle (box, 3.0f, 1.0f);
-
-        box = box.reduced (pad);
-        for (const auto& line : lines)
-        {
-            auto row = box.removeFromTop (lineHeight);
-            Ui::text (g, line.label, row.removeFromLeft (labelWidth), font, Theme::phDim());
-            Ui::text (g, line.value, row, font, line.colour, juce::Justification::centredRight);
-        }
     }
 
     void WaveformPlot::setShown (bool input, bool output)
@@ -368,9 +335,9 @@ namespace Celine
     //==========================================================================
     struct WaveformView::Runner : juce::Thread
     {
-        Runner (WaveformView& v, std::unique_ptr<SchematicModel::Schematic> s, std::vector<float> pos, double rate,
+        Runner (WaveformView& v, uint64_t gen, std::unique_ptr<SchematicModel::Schematic> s, std::vector<float> pos, double rate,
                 Bench::WaveformSettings set)
-            : juce::Thread ("Celine waveform"), view (&v), schematic (std::move (s)), positions (std::move (pos)),
+            : juce::Thread ("Celine waveform"), view (&v), generation (gen), schematic (std::move (s)), positions (std::move (pos)),
               sampleRate (rate), settings (set)
         {
         }
@@ -383,14 +350,15 @@ namespace Celine
             if (threadShouldExit())
                 return;
 
-            juce::MessageManager::callAsync ([safe = view, played]
+            juce::MessageManager::callAsync ([safe = view, played, gen = generation]
             {
                 if (safe != nullptr)
-                    safe->finished (played);
+                    safe->finished (played, gen);
             });
         }
 
         juce::Component::SafePointer<WaveformView> view;
+        uint64_t generation;
         std::unique_ptr<SchematicModel::Schematic> schematic;
         std::vector<float> positions;
         double sampleRate;
@@ -409,7 +377,7 @@ namespace Celine
             toggle->setGlyph (shapeNames[i]);
             toggle->setClickingTogglesState (false);
             toggle->setWantsKeyboardFocus (false);
-            toggle->setTooltip (juce::String ("Play a ") + juce::String (shapeNames[i]).toLowerCase().replace ("tri", "triangle") + " wave, band-limited");
+            toggle->setTooltip ("Band-limited " + juce::String (shapeNames[i]).toLowerCase().replace ("tri", "triangle") + " wave.");
             toggle->onClick = [this, i] { setShape (static_cast<Bench::Shape> (i)); };
             addAndMakeVisible (*toggle);
             shapeToggles[i] = std::move (toggle);
@@ -417,7 +385,7 @@ namespace Celine
 
         frequencyBox.setRange (20.0f, 20000.0f, 440.0f, 0, "HZ");
         frequencyBox.setValue (static_cast<float> (settings.hz));
-        frequencyBox.setTooltip ("The signal's frequency. Drag to change it, Shift for finer steps, double-click to reset, right-click to type");
+        frequencyBox.setTooltip ("Test signal frequency. Drag to adjust, Shift for fine control, double-click to reset, right-click to type.");
         frequencyBox.onChange = [this] (float v)
         {
             settings.hz = static_cast<double> (v);
@@ -432,7 +400,7 @@ namespace Celine
 
         cyclesBox.setRange (1.0f, 10.0f, 3.0f, 0, {});
         cyclesBox.setValue (static_cast<float> (settings.cycles));
-        cyclesBox.setTooltip ("How many cycles to show");
+        cyclesBox.setTooltip ("Number of waveform cycles displayed.");
         cyclesBox.onChange = [this] (float v)
         {
             settings.cycles = juce::roundToInt (v);
@@ -449,18 +417,23 @@ namespace Celine
             toggle->setClickingTogglesState (true);
             toggle->setToggleState (true, juce::dontSendNotification);
             toggle->setWantsKeyboardFocus (false);
-            toggle->onClick = [this] { plot.setShown (inputToggle.getToggleState(), outputToggle.getToggleState()); };
+            toggle->onClick = [this]
+            {
+                plot.setShown (inputToggle.getToggleState(), outputToggle.getToggleState());
+                repaint();
+            };
             addAndMakeVisible (*toggle);
         }
 
-        inputToggle.setTooltip ("Show what goes into the circuit");
-        outputToggle.setTooltip ("Show what comes out of it");
+        inputToggle.setTooltip ("Show input waveform.");
+        outputToggle.setTooltip ("Show output waveform.");
 
+        plot.onCursorMoved = [this] { repaint (cursorReadoutArea); };
         addAndMakeVisible (plot);
 
-        timeBar.setTooltip ("Time shown: drag a dot to move that end, drag between them to slide, double-click for every cycle");
+        timeBar.setTooltip ("Time range. Drag endpoints to zoom, drag between them to pan, double-click to reset.");
         timeBar.onChange = [this] (double lo, double hi) { plot.setTimeView (lo, hi); };
-        scaleBar.setTooltip ("Volts shown: drag a dot to move that end, drag between them to slide, double-click for the whole range");
+        scaleBar.setTooltip ("Voltage range. Drag endpoints to zoom, drag between them to pan, double-click to reset.");
         scaleBar.onChange = [this] (double lo, double hi) { plot.setValueView (lo, hi); };
         addAndMakeVisible (timeBar);
         addAndMakeVisible (scaleBar);
@@ -494,8 +467,8 @@ namespace Celine
         const auto unit = LevelUnit::fromStored (processorRef.benchLevelUnit);
         LevelUnit::setRangeOf (levelBox, unit);
         levelBox.setValue (static_cast<float> (LevelUnit::shown (settings.levelDbu, unit)));
-        levelBox.setTooltip ("The signal's peak at the circuit's input, as a sine's at this level, " + LevelUnit::meaning (unit)
-                             + ". Drag to change it, Shift for finer steps, double-click to reset, right-click to type");
+        levelBox.setTooltip ("Test signal peak level in " + LevelUnit::meaning (unit)
+                             + ". Drag to adjust, Shift for fine control, double-click to reset, right-click to type.");
         repaint();
     }
 
@@ -534,7 +507,8 @@ namespace Celine
         const double rate = hostRate * processorRef.oversamplingFactor;
 
         runAgain = false;
-        runner = std::make_unique<Runner> (*this, std::move (copy), std::move (positions), rate, settings);
+        const uint64_t gen = ++runGeneration;
+        runner = std::make_unique<Runner> (*this, gen, std::move (copy), std::move (positions), rate, settings);
         runner->startThread();
 
         if (onStatusChanged != nullptr)
@@ -560,6 +534,7 @@ namespace Celine
 
     void WaveformView::stop()
     {
+        ++runGeneration;
         stopTimer();
         runAgain = false;
 
@@ -581,8 +556,11 @@ namespace Celine
             onStatusChanged();
     }
 
-    void WaveformView::finished (std::shared_ptr<const Bench::WaveformResult> played)
+    void WaveformView::finished (std::shared_ptr<const Bench::WaveformResult> played, uint64_t generation)
     {
+        if (generation != runGeneration)
+            return;
+
         if (runner != nullptr)
         {
             runner->stopThread (1000);
@@ -677,7 +655,21 @@ namespace Celine
         r.removeFromTop (14);
         readoutHeader = r.removeFromTop (Ui::Space::sectionHeader);
         r.removeFromTop (6);
-        readoutArea = r;
+        readoutArea = r.removeFromTop (60);
+
+        r.removeFromTop (14);
+        if (r.getHeight() >= Ui::Space::sectionHeader + 6 + 64)
+        {
+            cursorReadoutArea = r.removeFromBottom (64);
+            r.removeFromBottom (6);
+            cursorReadoutHeader = r.removeFromBottom (Ui::Space::sectionHeader);
+        }
+        else
+        {
+            cursorReadoutHeader = r.removeFromTop (Ui::Space::sectionHeader);
+            r.removeFromTop (6);
+            cursorReadoutArea = r;
+        }
 
         // The plot in the well, its scale bar at its right and the time bar under it, each
         // bar's dots at the ends of the axis it moves.
@@ -726,6 +718,22 @@ namespace Celine
         else
         {
             Ui::text (g, "Nothing played yet.", r.removeFromTop (20.0f), Ui::medium (7.6f), Theme::phLabel());
+        }
+
+        Ui::Sheet::drawHeading (g, cursorReadoutHeader.toFloat(), "CURSOR READOUT");
+
+        auto cr = cursorReadoutArea.toFloat();
+        if (const auto reading = plot.getReading(); reading.has_value() && (plot.isInputShown() || plot.isOutputShown()))
+        {
+            Ui::drawReadout (g, cr.removeFromTop (20.0f), "TIME", juce::String (reading->seconds * 1000.0, 3) + " MS", Theme::phInk());
+            if (plot.isInputShown())
+                Ui::drawReadout (g, cr.removeFromTop (20.0f), "INPUT", Bench::formatVolts (reading->input), Theme::phInk());
+            if (plot.isOutputShown())
+                Ui::drawReadout (g, cr.removeFromTop (20.0f), "OUTPUT", Bench::formatVolts (reading->output), Theme::accent());
+        }
+        else
+        {
+            Ui::text (g, "Hover over plot to inspect.", cr.removeFromTop (24.0f), Ui::medium (7.6f), Theme::phLabel());
         }
 
         // The plot's heading, with the two traces' colours as its key.

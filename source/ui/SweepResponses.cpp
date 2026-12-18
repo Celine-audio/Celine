@@ -39,8 +39,13 @@ namespace Celine
             syncShown();
             name.setBorderSize ({ 0, 0, 0, 0 });
             name.setMinimumHorizontalScale (1.0f);
-            name.setInterceptsMouseClicks (! isLatest(), false);
+            name.setInterceptsMouseClicks (! isLatest(), ! isLatest());
             name.addMouseListener (this, false);
+            name.onEditorShow = [this]
+            {
+                clickAway = std::make_unique<Ui::ClickAway> (name, [this] { name.hideEditor (false); });
+            };
+            name.onEditorHide = [this] { clickAway.reset(); };
             name.onTextChange = [this]
             {
                 // Only a saved row is editable, but a row can outlive its response by a
@@ -60,6 +65,12 @@ namespace Celine
                     panel.onChanged();
             };
             addAndMakeVisible (name);
+        }
+
+        ~Row() override
+        {
+            clickAway.reset();
+            name.removeMouseListener (this);
         }
 
         bool isLatest() const noexcept { return index == latest; }
@@ -87,12 +98,12 @@ namespace Celine
 
         juce::Rectangle<int> swatchArea() const { return getLocalBounds().removeFromLeft (22); }
         juce::Rectangle<int> removeArea() const { return getLocalBounds().removeFromRight (20); }
+        juce::Rectangle<int> editArea() const { return getLocalBounds().withTrimmedRight (20).removeFromRight (18); }
 
         void resized() override
         {
-            // The name on the first line, as wide as the row leaves; the second line is
-            // how it was measured and its reading.
-            auto r = getLocalBounds().withTrimmedLeft (22).withTrimmedRight (22);
+            // The name on the first line, leaving room for the edit pencil (saved rows) and cross.
+            auto r = getLocalBounds().withTrimmedLeft (22).withTrimmedRight (isLatest() ? 22 : 40);
             name.setBounds (r.withTrimmedTop (4).withHeight (15));
         }
 
@@ -142,6 +153,25 @@ namespace Celine
                           juce::Justification::centredRight);
             }
 
+            // The pencil icon on saved rows, to rename the response.
+            if (! isLatest())
+            {
+                const auto pen = editArea().toFloat().withSizeKeepingCentre (9.0f, 9.0f).withY (7.5f);
+                const bool overEdit = over && editArea().contains (getMouseXYRelative());
+                g.setColour (overEdit ? Theme::phInk() : Theme::phDim());
+
+                const float x0 = pen.getX(), y0 = pen.getY(), x1 = pen.getRight(), y1 = pen.getBottom();
+                juce::Path pencil;
+                pencil.startNewSubPath (x0, y1);
+                pencil.lineTo (x0 + 2.8f, y1 - 0.5f);
+                pencil.lineTo (x1, y0 + 2.3f);
+                pencil.lineTo (x1 - 2.3f, y0);
+                pencil.lineTo (x0 + 0.5f, y1 - 2.8f);
+                pencil.closeSubPath();
+                g.strokePath (pencil, juce::PathStrokeType (1.1f, juce::PathStrokeType::mitered, juce::PathStrokeType::rounded));
+                g.drawLine (x1 - 3.6f, y0 + 1.3f, x1 - 1.3f, y0 + 3.6f, 1.0f);
+            }
+
             // The cross, bright under the pointer.
             const auto cross = removeArea().toFloat().withSizeKeepingCentre (8.0f, 8.0f).withY (8.0f);
             const bool overCross = over && removeArea().contains (getMouseXYRelative());
@@ -156,6 +186,12 @@ namespace Celine
         {
             if (e.eventComponent != this || e.mouseWasDraggedSinceMouseDown())
                 return;
+
+            if (! isLatest() && editArea().contains (e.getPosition()))
+            {
+                name.showEditor();
+                return;
+            }
 
             if (removeArea().contains (e.getPosition()))
             {
@@ -197,6 +233,7 @@ namespace Celine
        private:
         ResponsesPanel& panel;
         size_t index;
+        std::unique_ptr<Ui::ClickAway> clickAway;
     };
 
     //==========================================================================
@@ -380,14 +417,14 @@ namespace Celine
 
         const bool full = responses.size() >= maximum;
         saveButton.setEnabled (live != nullptr && ! saved && ! full);
-        saveButton.setTooltip (full ? "Eight responses is the most: remove one to save another"
-                               : saved ? "The latest run is saved already: run another to compare it"
-                               : live == nullptr ? "Run a sweep first, then save its response to compare the next with"
-                                                 : "Save the latest run, to compare the next one with");
+        saveButton.setTooltip (full ? "Maximum of 8 saved responses reached. Remove one to save another."
+                               : saved ? "Already saved. Run a new sweep to compare."
+                               : live == nullptr ? "Run a sweep first to save its response."
+                                                 : "Save the latest sweep to compare against future runs.");
 
         clearButton.setEnabled (live != nullptr);
-        clearButton.setTooltip (live != nullptr ? "Take the latest run off the plots, leaving the saved responses"
-                                                : "Nothing to clear: run a sweep first");
+        clearButton.setTooltip (live != nullptr ? "Clear the latest sweep from the plots while keeping saved responses."
+                                                : "No sweep to clear.");
     }
 
     void ResponsesPanel::resized()
@@ -423,7 +460,7 @@ namespace Celine
         {
             g.setFont (Ui::medium (7.6f));
             g.setColour (Theme::phLabel());
-            g.drawFittedText ("Run a sweep and its response shows here. Save it to hold its curves on the plots, then change the sheet or the knobs and run again to compare.",
+            g.drawFittedText ("Run a sweep to see its response here. Save it to compare against future changes.",
                               emptyArea.withHeight (64), juce::Justification::topLeft, 5, 1.0f);
         }
     }

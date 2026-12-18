@@ -62,7 +62,7 @@ namespace Celine::UiScale
     private:
         void restore();
         void loadFrom (const juce::File&);
-        void saveTo (const juce::File&) const;
+        bool saveTo (const juce::File&) const;
 
         float scale = defaultScale;
         juce::Time lastSeenOnDisk;

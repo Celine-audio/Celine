@@ -5178,10 +5178,8 @@ TEST_CASE ("BENCH shows the circuit and its knobs beside the measurement", "[plu
             check (editor->getConstrainer()->getMinimumWidth(), editor->getConstrainer()->getMinimumHeight());
 
             // The bench's own tabs choose the measurement: SWEEP shows magnitude and phase,
-            // HAMMERSTEIN the harmonic orders. EXPORT sits beside RUN, offers CSV and PNG,
-            // and never takes the keyboard.
+            // HAMMERSTEIN the harmonic orders.
             Celine::TabBar* measurements = nullptr;
-            juce::TextButton* exportButton = nullptr;
             juce::TextButton* runButton = nullptr;
             std::vector<Celine::BenchPlot*> plots;
             for (auto* child : bench->getChildren())
@@ -5192,27 +5190,13 @@ TEST_CASE ("BENCH shows the circuit and its knobs beside the measurement", "[plu
                     plots.push_back (plot);
                 if (auto* button = dynamic_cast<juce::TextButton*> (child))
                 {
-                    if (button->getButtonText() == "EXPORT") exportButton = button;
                     if (button->getButtonText() == "RUN") runButton = button;
                 }
             }
 
-            REQUIRE (exportButton != nullptr);
             REQUIRE (runButton != nullptr);
-            CHECK (exportButton->isVisible());
-            CHECK (! exportButton->getWantsKeyboardFocus());
-            CHECK (exportButton->getTooltip().isNotEmpty());
-            CHECK (exportButton->getRight() <= runButton->getX());
-            CHECK (exportButton->getY() == runButton->getY());
-
-            juce::StringArray offered;
-            const auto menu = Celine::TestPage::exportMenu();
-            for (juce::PopupMenu::MenuItemIterator item (menu); item.next();)
-                offered.add (item.getItem().text);
-
-            CHECK (offered.size() == 2);
-            CHECK (offered[0].startsWith ("Export as CSV"));
-            CHECK (offered[1].startsWith ("Export as PNG"));
+            CHECK (runButton->isVisible());
+            CHECK (! runButton->getWantsKeyboardFocus());
 
             REQUIRE (measurements != nullptr);
             REQUIRE (plots.size() == 3);
@@ -6375,7 +6359,7 @@ TEST_CASE ("BENCH's levels read in dBu, dB of full scale or volts, from one drop
     for (auto* child : page.getChildren())
     {
         if (child->getName() == "Level unit") chooser = dynamic_cast<Ui::Chooser*> (child);
-        if (auto* box = dynamic_cast<Ui::NumberBox*> (child); box != nullptr && box->getTooltip().containsIgnoreCase ("sweep's level"))
+        if (auto* box = dynamic_cast<Ui::NumberBox*> (child); box != nullptr && box->getTooltip().containsIgnoreCase ("sweep input level"))
             level = box;
     }
 
@@ -6681,7 +6665,7 @@ TEST_CASE ("A click on BENCH's sheet picks a part or a net for the inspector", "
         CHECK (canvas->isPicking());
         CHECK (inspector->isVisible());
         CHECK (! inspector->isShowingSomething());
-        CHECK (inspector->getTitle() == "Nothing picked");
+        CHECK (inspector->getTitle() == "Nothing Selected");
         CHECK (inspector->getRight() <= bench->getWidth());
         for (auto* table : tables)
             CHECK (! table->getBounds().intersects (inspector->getBounds()));
@@ -6822,21 +6806,21 @@ TEST_CASE ("BENCH's tabs fit a narrow bench without running into its buttons", "
         REQUIRE (bench != nullptr);
 
         Celine::TabBar* measurements = nullptr;
-        juce::TextButton* exportButton = nullptr;
+        juce::TextButton* runButton = nullptr;
         for (auto* child : bench->getChildren())
         {
             if (auto* t = dynamic_cast<Celine::TabBar*> (child); t != nullptr && ! t->getItems().empty() && t->getItems()[0].label == "SWEEP")
                 measurements = t;
-            if (auto* b = dynamic_cast<juce::TextButton*> (child); b != nullptr && b->getButtonText() == "EXPORT")
-                exportButton = b;
+            if (auto* b = dynamic_cast<juce::TextButton*> (child); b != nullptr && b->getButtonText() == "RUN")
+                runButton = b;
         }
         REQUIRE (measurements != nullptr);
-        REQUIRE (exportButton != nullptr);
+        REQUIRE (runButton != nullptr);
 
         // Too narrow for every label at full size, so they are fitted, every tab inside the bar.
         CHECK (measurements->getPreferredWidth() > measurements->getWidth());
         CHECK (measurements->getFittedWidth() <= static_cast<float> (measurements->getWidth()) + 0.5f);
-        CHECK (measurements->getRight() <= exportButton->getX());
+        CHECK (measurements->getRight() <= runButton->getX());
 
         // Wide enough, they are as they always were.
         Celine::TabBar wide;

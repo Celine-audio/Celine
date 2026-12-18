@@ -461,7 +461,14 @@ void PluginProcessor::releaseFadedCircuits()
 
 std::vector<SchematicModel::LiveControl> PluginProcessor::getLiveControls() const
 {
+    const std::scoped_lock docLock (documentLock);
     return messageControls;
+}
+
+size_t PluginProcessor::getLiveControlCount() const
+{
+    const std::scoped_lock docLock (documentLock);
+    return messageControls.size();
 }
 
 // ==============================================================================
@@ -878,6 +885,14 @@ juce::String PluginProcessor::refreshCabinet()
         cabinetActive = false;
         loadedCabinetFile = juce::File{};
         return {};
+    }
+
+    if (! juce::File::isAbsolutePath (output->cabFile))
+    {
+        cabinetActive = false;
+        loadedCabinetFile = juce::File{};
+        return "Cab impulse response not found: " + output->cabFile
+             + " -- the switch is still on, and audio passes through without it.";
     }
 
     const juce::File file (output->cabFile);
@@ -1437,7 +1452,7 @@ void PluginProcessor::setStateInformation (const void* data, int sizeInBytes)
     {
         const auto document = juce::ValueTree::fromXml (*xml);
 
-        if (! document.hasType (documentType))
+        if (! document.hasType (documentType) || ! document.getChildWithName ("SCHEMATIC").isValid())
             return;
 
         {
@@ -1456,7 +1471,7 @@ void PluginProcessor::setStateInformation (const void* data, int sizeInBytes)
                 presetModified = static_cast<bool> (document["presetModified"]);
 
                 const auto path = document["presetFile"].toString();
-                presetFile = path.isEmpty() ? juce::File{} : juce::File (path);
+                presetFile = juce::File::isAbsolutePath (path) ? juce::File (path) : juce::File{};
             }
         }
 

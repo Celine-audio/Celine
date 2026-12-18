@@ -234,7 +234,7 @@ TEST_CASE ("BENCH's measurements (pictures)", "[.measurementpictures]")
         {
             if (auto* p = dynamic_cast<Celine::ResponsesPanel*> (child))
                 responses = p;
-            if (auto* box = dynamic_cast<Ui::NumberBox*> (child); box != nullptr && level == nullptr && box->getTooltip().containsIgnoreCase ("sweep's level"))
+            if (auto* box = dynamic_cast<Ui::NumberBox*> (child); box != nullptr && level == nullptr && box->getTooltip().containsIgnoreCase ("sweep input level"))
                 level = box;
         }
         REQUIRE (responses != nullptr);
