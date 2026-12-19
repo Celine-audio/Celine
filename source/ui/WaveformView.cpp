@@ -378,7 +378,7 @@ namespace Celine
             toggle->setGlyph (shapeNames[i]);
             toggle->setClickingTogglesState (false);
             toggle->setWantsKeyboardFocus (false);
-            toggle->setTooltip ("Band-limited " + juce::String (shapeNames[i]).toLowerCase().replace ("tri", "triangle") + " wave.");
+            toggle->setTooltip ("Band-limited " + juce::String (shapeNames[i]).toLowerCase().replace ("tri", "triangle") + " wave");
             toggle->onClick = [this, i] { setShape (static_cast<Bench::Shape> (i)); };
             addAndMakeVisible (*toggle);
             shapeToggles[i] = std::move (toggle);
@@ -401,7 +401,7 @@ namespace Celine
 
         cyclesBox.setRange (1.0f, 10.0f, 3.0f, 0, {});
         cyclesBox.setValue (static_cast<float> (settings.cycles));
-        cyclesBox.setTooltip ("Number of waveform cycles displayed.");
+        cyclesBox.setTooltip ("Number of waveform cycles displayed");
         cyclesBox.onChange = [this] (float v)
         {
             settings.cycles = juce::roundToInt (v);
@@ -426,8 +426,8 @@ namespace Celine
             addAndMakeVisible (*toggle);
         }
 
-        inputToggle.setTooltip ("Show input waveform.");
-        outputToggle.setTooltip ("Show output waveform.");
+        inputToggle.setTooltip ("Show input waveform");
+        outputToggle.setTooltip ("Show output waveform");
 
         plot.onCursorMoved = [this] { repaint (cursorReadoutArea); };
         addAndMakeVisible (plot);

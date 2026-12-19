@@ -29,6 +29,8 @@
 #include "PluginProcessor.h"
 #include "Schematic/Schematic.h"
 #include "Schematic/SchematicBuilder.h"
+#include "Schematic/ExampleSchematics.h"
+#include "dsp/OperatingPoint.h"
 
 #include <CelineEngine/Circuits.h>
 #include <CelineEngine/Components/FastMath.h>
@@ -46,6 +48,7 @@
 #include <functional>
 #include <memory>
 #include <numbers>
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -511,6 +514,97 @@ TEST_CASE ("Heavy amp sheets settle every sample", "[plugin][heavysheets]")
         // Within half a decibel of what it measured when it was added.
         CHECK (std::abs (played.rmsDb - sheet.outputRmsDb) < 0.5);
     }
+}
+
+namespace
+{
+    /** The terminal currents an active part reads in the operating point, each with
+        whether it is read flowing out. */
+    struct CurrentKey { const char* name; bool out; };
+
+    std::vector<CurrentKey> currentKeysFor (SchematicModel::ElementType type)
+    {
+        using SchematicModel::ElementType;
+        if (type == ElementType::Transistor)  return { { "Ib", false }, { "Ic", false }, { "Ie", true } };
+        if (type == ElementType::Jfet || type == ElementType::Mosfet)
+            return { { "Id", false }, { "Ig", false }, { "Is", true } };
+        if (type == ElementType::Triode)      return { { "Ia", false }, { "Ig", false }, { "Ik", true } };
+        if (type == ElementType::Pentode)     return { { "Ia", false }, { "Ig2", false }, { "Ig1", false }, { "Ik", true } };
+        if (type == ElementType::VacuumDiode) return { { "Ia", false }, { "Ik", true } };
+        if (type == ElementType::Diode)       return { { "If", false } };
+        return {};
+    }
+
+    /** Checks every active part on `sheet` reads every terminal current, in balance;
+        returns how many parts it checked. */
+    int checkDeviceCurrents (const SchematicModel::Schematic& sheet, const juce::String& name)
+    {
+        const auto op = Bench::analyseOperatingPoint (sheet, {}, 48000.0);
+        INFO (name << ": " << op.error);
+        REQUIRE (op.ok());
+
+        int checked = 0;
+
+        for (const auto& e : sheet.getElements())
+        {
+            const auto keys = currentKeysFor (e.type);
+            if (keys.empty())
+                continue;
+
+            INFO (name << ", part " << e.id);
+            const auto* part = op.findPart (e.id);
+            REQUIRE (part != nullptr);
+            ++checked;
+
+            // Every terminal, whatever it is wired to (a supply, a pot, another device, the
+            // input, ground), and what goes in comes out.
+            double sum = 0.0, largest = 0.0;
+            for (const auto& key : keys)
+            {
+                std::optional<double> value;
+                for (const auto& q : part->readings)
+                    if (q.key == key.name)
+                        value = q.value;
+
+                CHECK (value.has_value());
+                if (! value)
+                    continue;
+
+                sum += key.out ? -*value : *value;
+                largest = std::max (largest, std::abs (*value));
+            }
+
+            if (keys.size() > 1)
+                CHECK (std::abs (sum) <= 1.0e-9 * std::max (largest, 1.0e-6));
+        }
+
+        return checked;
+    }
+} // namespace
+
+TEST_CASE ("Every diode, transistor, FET and valve reads all its currents off the device", "[bench][heavysheets]")
+{
+    int checked = 0;
+
+    const auto names = SchematicModel::Examples::getNames();
+    for (int example = 0; example < names.size(); ++example)
+    {
+        SchematicModel::Schematic sheet;
+        SchematicModel::Examples::load (sheet, example);
+        if (SchematicModel::buildCircuits (sheet, 48000.0, 1).isValid())
+            checked += checkDeviceCurrents (sheet, names[example]);
+    }
+
+    for (const auto& heavy : heavySheets)
+    {
+        const auto xml = juce::parseXML (documentOf (heavy));
+        REQUIRE (xml != nullptr);
+        PluginProcessor plugin;
+        REQUIRE (plugin.restoreDocument (juce::ValueTree::fromXml (*xml)));
+        checked += checkDeviceCurrents (plugin.getSchematic(), heavy.description);
+    }
+
+    CHECK (checked > 40);
 }
 
 TEST_CASE ("Heavy amp sheets: write them out", "[.heavysheets]")

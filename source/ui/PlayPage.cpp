@@ -153,13 +153,13 @@ namespace Celine
 
         channelsBox.addItemList({ "Stereo", "Mono L", "Mono R", "Mono L+R" }, 1);
         channelsBox.setWantsKeyboardFocus(false);
-        channelsBox.setTooltip("Channel selector. Stereo is twice as computationally heavy.");
+        channelsBox.setTooltip("Channel selector. Stereo is twice as computationally heavy");
         addAndMakeVisible(channelsBox);
         channelsAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(processorRef.apvts,
                                                                                                        "channels", channelsBox);
 
         standby.setWantsKeyboardFocus(false);
-        standby.setTooltip("Standby bypasses the amp, as the power button does.");
+        standby.setTooltip("Standby bypasses the amp, as the power button does");
         standby.onStateChange = [this] { repaint(lamp); };
         addAndMakeVisible(standby);
         standbyAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(processorRef.apvts,
@@ -171,7 +171,7 @@ namespace Celine
         // The cabinet: the Output terminal's own switch and file.
         cabinetOn.getProperties().set(pillSwitchProperty, true);
         cabinetOn.setWantsKeyboardFocus(false);
-        cabinetOn.setTooltip("The speaker cabinet: the impulse response the sheet's Output terminal names.");
+        cabinetOn.setTooltip("The speaker cabinet: the impulse response the sheet's Output terminal names");
         cabinetOn.onClick = [this]
         {
             if (auto* output = outputTerminal())

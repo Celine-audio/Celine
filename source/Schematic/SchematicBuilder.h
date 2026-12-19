@@ -156,6 +156,16 @@ namespace SchematicModel
         Circuit::NodeIndex indexA = -1, indexB = -1;
     };
 
+    /** A part built as one of the engine's nonlinear devices, and which one: its terminal
+        currents are read off the device (`Circuit::get*Currents`, in pin order), not worked
+        out from what it is wired to. */
+    struct DevicePart
+    {
+        int elementId = 0;
+        ElementType type{};
+        Circuit::ComponentId device = -1;
+    };
+
     struct BuildResult
     {
         std::vector<std::unique_ptr<Circuit>> circuits;
@@ -166,6 +176,9 @@ namespace SchematicModel
 
         /** Every part whose current can be read. */
         std::vector<CurrentProbe> currentProbes;
+
+        /** Every diode, transistor, FET and valve, with its device in the circuits. */
+        std::vector<DevicePart> deviceParts;
 
         /** The blocking error, if any. Also in `diagnostics`. */
         juce::String error;

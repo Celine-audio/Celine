@@ -6591,7 +6591,7 @@ TEST_CASE ("A tooltip says what its control is, not how to use the mouse", "[edi
 
     // Every control in the window, on every page and every BENCH tab, shown or not: the knobs,
     // fields and bars all work the same way, so how to drag one is nobody's tooltip. A tip is
-    // a few words on what the control is.
+    // a few words on what the control is, with no full stop at its end.
     int tips = 0;
     std::function<void (juce::Component&)> walk = [&] (juce::Component& c)
     {
@@ -6605,6 +6605,9 @@ TEST_CASE ("A tooltip says what its control is, not how to use the mouse", "[edi
                 for (const auto* gesture : { "drag", "double-click", "right-click", "shift for", "shift fine", "click to" })
                     CHECK (! tip.containsIgnoreCase (gesture));
                 CHECK (tip.length() <= 90);
+
+                // No full stop at the end, so every tip reads alike.
+                CHECK (! tip.trimEnd().endsWithChar ('.'));
             }
         }
 

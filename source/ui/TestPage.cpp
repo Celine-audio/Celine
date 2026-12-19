@@ -1119,12 +1119,12 @@ namespace Celine
         lengthBox.setRange (0.5f, 10.0f, 2.0f, 1, "S");
         lengthBox.setValue (static_cast<float> (currentSettings.seconds));
         lengthBox.onChange = [this] (float v) { currentSettings.seconds = static_cast<double> (v); };
-        lengthBox.setTooltip ("Sweep duration in seconds. Longer sweeps improve harmonic separation.");
+        lengthBox.setTooltip ("Sweep duration in seconds. Longer sweeps improve harmonic separation");
 
         ordersBox.setRange (2.0f, 8.0f, 5.0f, 0, {});
         ordersBox.setValue (static_cast<float> (currentSettings.orders));
         ordersBox.onChange = [this] (float v) { currentSettings.orders = juce::roundToInt (v); };
-        ordersBox.setTooltip ("Number of harmonic orders to separate, including the fundamental.");
+        ordersBox.setTooltip ("Number of harmonic orders to separate, including the fundamental");
 
         for (auto* box : { &levelBox, &fromBox, &toBox, &lengthBox, &ordersBox })
             addAndMakeVisible (*box);
@@ -1175,7 +1175,7 @@ namespace Celine
         liveToggle.setClickingTogglesState (false);
         liveToggle.setWantsKeyboardFocus (false);
         liveToggle.setToggleState (isLive(), juce::dontSendNotification);
-        liveToggle.setTooltip ("Automatically update this tab when knobs, settings, or the schematic change.");
+        liveToggle.setTooltip ("Automatically update this tab when knobs, settings, or the schematic change");
         liveToggle.onClick = [this] { setLive (! isLive()); };
         addChildComponent (liveToggle);
         operatingPointWatch.startTimerHz (15);
@@ -1740,7 +1740,7 @@ namespace Celine
         levelBox.setTooltip ("Sweep input level, in " + LevelUnit::spoken (unit));
 
         unitChooser.setText (LevelUnit::name (unit));
-        unitChooser.setTooltip ("Level display unit: dBu, dBFS, or V peak.");
+        unitChooser.setTooltip ("Level display unit: dBu, dBFS, or V peak");
     }
 
     void TestPage::refreshReadouts()

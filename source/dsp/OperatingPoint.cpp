@@ -488,8 +488,31 @@ namespace Bench
                 return on >= 0 && static_cast<size_t> (on) < nets.netNames.size() ? nets.netNames[static_cast<size_t> (on)] : juce::String();
             };
 
-            // The current a pin draws into its part, by Kirchhoff's law at its net: what every
-            // other pin there puts in. Known only when every other pin's current is.
+            // A diode's, a transistor's, a FET's or a valve's currents, off the device itself: its
+            // model at the bias point, in pin order, whatever each pin is wired to.
+            std::map<int, Circuit::TerminalCurrents> deviceCurrents;
+            for (const auto& part : built.deviceParts)
+            {
+                const auto read = [&]() -> Circuit::TerminalCurrents
+                {
+                    const auto t = part.type;
+                    if (t == ElementType::Diode)       return circuit.getDiodeCurrents (part.device);
+                    if (t == ElementType::Transistor)  return circuit.getTransistorCurrents (part.device);
+                    if (t == ElementType::Jfet)        return circuit.getJfetCurrents (part.device);
+                    if (t == ElementType::Mosfet)      return circuit.getMosfetCurrents (part.device);
+                    if (t == ElementType::VacuumDiode) return circuit.getVacuumDiodeCurrents (part.device);
+                    if (t == ElementType::Triode)      return circuit.getTriodeCurrents (part.device);
+                    if (t == ElementType::Pentode)     return circuit.getPentodeCurrents (part.device);
+                    return {};
+                };
+
+                if (const auto currents = read(); currents.count > 0)
+                    deviceCurrents[part.elementId] = currents;
+            }
+
+            // Anything else's -- an op-amp's output, assembled from parts rather than one
+            // device -- by Kirchhoff's law at its net: what every other pin there puts in.
+            // Known only when every other pin's current is.
             const auto currentInto = [&] (size_t self, int selfPin) -> std::optional<double>
             {
                 const auto net = netOf (self, selfPin);
@@ -613,12 +636,27 @@ namespace Bench
                 {
                     std::map<juce::String, double> amps;
 
+                    const auto fromDevice = deviceCurrents.find (e.id);
+
                     for (const auto& c : pinCurrents (e.type))
-                        if (const auto into = currentInto (i, c.pin))
+                    {
+                        std::optional<double> into;
+                        if (fromDevice != deviceCurrents.end())
+                        {
+                            if (c.pin < fromDevice->second.count)
+                                into = fromDevice->second.into[static_cast<size_t> (c.pin)];
+                        }
+                        else
+                        {
+                            into = currentInto (i, c.pin);
+                        }
+
+                        if (into)
                         {
                             amps[c.key] = c.out ? -*into : *into;
                             part.readings.push_back ({ c.key, amps[c.key], "A" });
                         }
+                    }
 
                     // What it dissipates, where the current that does it is known.
                     const auto across = [&] (int a, int b) { return pinVoltage (i, a) - pinVoltage (i, b); };

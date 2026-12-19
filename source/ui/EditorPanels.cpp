@@ -973,7 +973,7 @@ namespace Celine
         loopButton.getProperties().set(pillSwitchProperty, true);
 
         fileInputButton.setTooltip("Feed the circuit from the loaded file instead of the input. "
-                                   "Not saved with the sheet.");
+                                   "Not saved with the sheet");
         inputFileButton.setTooltip("Choose an audio file to play through the circuit");
         loopButton.setTooltip("Play the file over and over instead of once");
         playButton.setTooltip("Play the file through the circuit");

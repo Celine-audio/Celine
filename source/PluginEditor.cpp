@@ -471,7 +471,7 @@ void PluginEditor::buildBottomBand()
     bypassButton->setWantsKeyboardFocus (false);
     root.addAndMakeVisible (*bypassButton);
 
-    channelModeBox.setTooltip ("Channel selector. Stereo is twice as computationally heavy.");
+    channelModeBox.setTooltip ("Channel selector. Stereo is twice as computationally heavy");
     channelModeBox.addItemList ({ "Stereo", "Mono L", "Mono R", "Mono L+R" }, 1);
     channelModeBox.setWantsKeyboardFocus (false);
 

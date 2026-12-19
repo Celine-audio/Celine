@@ -638,8 +638,11 @@ namespace SchematicModel
 
         /** Stamps one element. Terminals, annotations and scopes stamp nothing. */
         void addElement(Circuit& circuit, const Element& element, const PinNets& net, double sampleRate,
-                        std::vector<LiveControl>& controls, int& potOrdinal, int& switchOrdinal)
+                        std::vector<LiveControl>& controls, int& potOrdinal, int& switchOrdinal,
+                        std::vector<DevicePart>& deviceParts)
         {
+            const auto device = [&](Circuit::ComponentId id) { deviceParts.push_back({element.id, element.type, id}); };
+
             switch (element.type)
             {
                 case ElementType::Ground:
@@ -684,19 +687,19 @@ namespace SchematicModel
                     break;
 
                 case ElementType::Diode:
-                    circuit.addDiode(net(0), net(1), diodeModelFor(element.modelIndex));
+                    device(circuit.addDiode(net(0), net(1), diodeModelFor(element.modelIndex)));
                     break;
 
                 case ElementType::Transistor:
-                    circuit.addTransistor(net(0), net(1), net(2), transistorModelFor(element.modelIndex));
+                    device(circuit.addTransistor(net(0), net(1), net(2), transistorModelFor(element.modelIndex)));
                     break;
 
                 case ElementType::Jfet:
-                    circuit.addJfet(net(0), net(1), net(2), jfetModelFor(element.modelIndex));
+                    device(circuit.addJfet(net(0), net(1), net(2), jfetModelFor(element.modelIndex)));
                     break;
 
                 case ElementType::Mosfet:
-                    circuit.addMosfet(net(0), net(1), net(2), mosfetModelFor(element.modelIndex));
+                    device(circuit.addMosfet(net(0), net(1), net(2), mosfetModelFor(element.modelIndex)));
                     break;
 
                 case ElementType::PowerAmp:
@@ -706,16 +709,16 @@ namespace SchematicModel
                     break;
 
                 case ElementType::Triode:
-                    circuit.addTriode(net(0), net(1), net(2), triodeModelFor(element.modelIndex));
+                    device(circuit.addTriode(net(0), net(1), net(2), triodeModelFor(element.modelIndex)));
                     break;
 
                 case ElementType::VacuumDiode:
-                    circuit.addVacuumDiode(net(0), net(1), rectifierModelFor(element.modelIndex));
+                    device(circuit.addVacuumDiode(net(0), net(1), rectifierModelFor(element.modelIndex)));
                     break;
 
                 case ElementType::Pentode:
                     // No suppressor node: the Koren model has none (g3 at the cathode).
-                    circuit.addPentode(net(0), net(1), net(2), net(3), pentodeModelFor(element.modelIndex));
+                    device(circuit.addPentode(net(0), net(1), net(2), net(3), pentodeModelFor(element.modelIndex)));
                     break;
 
                 case ElementType::OpAmp:
@@ -867,7 +870,7 @@ namespace SchematicModel
 
         for (size_t e = 0; e < elements.size(); ++e)
             addElement(*primary, elements[e], PinNets{nets, e}, sampleRate,
-                       controls, potOrdinal, switchOrdinal);
+                       controls, potOrdinal, switchOrdinal, result.deviceParts);
 
         primary->setInputNode("in");
         primary->setOutputNode("out");

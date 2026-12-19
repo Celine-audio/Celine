@@ -425,14 +425,14 @@ namespace Celine
 
         const bool full = responses.size() >= maximum;
         saveButton.setEnabled (live != nullptr && ! saved && ! full);
-        saveButton.setTooltip (full ? "Maximum of 8 saved responses reached. Remove one to save another."
-                               : saved ? "Already saved. Run a new sweep to compare."
-                               : live == nullptr ? "Run a sweep first to save its response."
-                                                 : "Save the latest sweep to compare against future runs.");
+        saveButton.setTooltip (full ? "Maximum of 8 saved responses reached. Remove one to save another"
+                               : saved ? "Already saved. Run a new sweep to compare"
+                               : live == nullptr ? "Run a sweep first to save its response"
+                                                 : "Save the latest sweep to compare against future runs");
 
         clearButton.setEnabled (live != nullptr);
-        clearButton.setTooltip (live != nullptr ? "Clear the latest sweep from the plots while keeping saved responses."
-                                                : "No sweep to clear.");
+        clearButton.setTooltip (live != nullptr ? "Clear the latest sweep from the plots while keeping saved responses"
+                                                : "No sweep to clear");
     }
 
     void ResponsesPanel::resized()
