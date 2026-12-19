@@ -57,11 +57,11 @@ namespace Celine
         /** The turning block, round its three buttons. */
         juce::Rectangle<float> turnBlock() const;
 
-        ActionButton rotate { "Rotate a quarter turn (Ctrl/Cmd-R)", "rotate.svg", false, true };
-        ActionButton mirror { "Mirror left to right (Ctrl/Cmd-F)", "mirror.svg", false, true };
+        ActionButton rotate { "Rotate a quarter turn (Cmd/Ctrl+R)", "rotate.svg", false, true };
+        ActionButton mirror { "Mirror left to right (Cmd/Ctrl+F)", "mirror.svg", false, true };
         ActionButton flip { "Flip top to bottom", "flip.svg", false, true };
-        ActionButton duplicate { "Duplicate", "copy.svg", false, false };
-        ActionButton remove { "Delete the selection (Delete key)", "trash-can-solid-full.svg", true, false };
+        ActionButton duplicate { "Duplicate (Cmd/Ctrl+D)", "copy.svg", false, false };
+        ActionButton remove { "Delete the selection (Delete)", "trash-can-solid-full.svg", true, false };
 
         juce::Image shadowCache;
     };

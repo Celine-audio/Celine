@@ -347,7 +347,7 @@ namespace Celine
         juce::Label cabFileCaption;
         juce::TextButton cabFileButton;
         /** The shortcut list shown with nothing selected. A Label for its text and font,
-            but it paints each line's key ("S", "Ctrl/Cmd-R", "Delete", the text before the
+            but it paints each line's key ("S", "Cmd/Ctrl+R", "Delete", the text before the
             line's double space) in bold, in the page's ink, and the rest in the grey. */
         struct ShortcutList : juce::Label
         {

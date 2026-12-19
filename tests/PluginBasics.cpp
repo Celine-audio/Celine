@@ -6595,9 +6595,16 @@ TEST_CASE ("A tooltip says what its control is, not how to use the mouse", "[edi
     int tips = 0;
     std::function<void (juce::Component&)> walk = [&] (juce::Component& c)
     {
-        if (auto* client = dynamic_cast<juce::TooltipClient*> (&c))
+        // A tab bar answers for the tab under the pointer: every tab's, then.
+        juce::StringArray shown;
+        if (auto* bar = dynamic_cast<Celine::TabBar*> (&c))
+            for (const auto& item : bar->getItems())
+                shown.add (item.tooltip);
+        else if (auto* client = dynamic_cast<juce::TooltipClient*> (&c))
+            shown.add (client->getTooltip());
+
+        for (const auto& tip : shown)
         {
-            const auto tip = client->getTooltip();
             if (tip.isNotEmpty())
             {
                 ++tips;
@@ -6608,6 +6615,11 @@ TEST_CASE ("A tooltip says what its control is, not how to use the mouse", "[edi
 
                 // No full stop at the end, so every tip reads alike.
                 CHECK (! tip.trimEnd().endsWithChar ('.'));
+
+                // A shortcut written one way: "Cmd/Ctrl+R", never "Ctrl/Cmd-R".
+                CHECK (! tip.contains ("Ctrl/Cmd"));
+                CHECK (! tip.contains ("Cmd-"));
+                CHECK (! tip.contains ("Ctrl-"));
             }
         }
 

@@ -1152,8 +1152,8 @@ namespace Celine
 
         opFilterBar.setStyle (TabBar::Style::SubNav);
         opFilterBar.setItems ({
-            { "ALL",      "Show all active parts and polarised capacitors." },
-            { "WARNINGS", "Show only parts with warnings." }
+            { "ALL",      "Show all active parts and polarised capacitors" },
+            { "WARNINGS", "Show only parts with warnings" }
         });
         opFilterBar.setSelected (0, juce::dontSendNotification);
         opFilterBar.onSelect = [this] (int index)

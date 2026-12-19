@@ -1115,8 +1115,8 @@ namespace Celine
                             "D  diode\n"
                             "T  transistor\n"
                             "B  box\n\n"
-                            "Ctrl/Cmd-R  rotate\n"
-                            "Ctrl/Cmd-F  flip\n\n"
+                            "Cmd/Ctrl+R  rotate\n"
+                            "Cmd/Ctrl+F  flip\n\n"
                             "Delete  removes the selection.\n\n"
                             + mouseHints,
                             juce::dontSendNotification);
