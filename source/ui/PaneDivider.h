@@ -21,7 +21,7 @@ namespace Celine
             setWantsKeyboardFocus (false);
             setRepaintsOnMouseActivity (true);
             setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
-            setTooltip ("Drag to resize the schematic pane. Double-click to reset.");
+            setTooltip ("Divider between the schematic and the bench");
         }
 
         /** Where the edge should go, as an x in the parent, while it is dragged. */

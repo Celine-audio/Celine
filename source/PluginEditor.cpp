@@ -234,7 +234,7 @@ void PluginEditor::buildToolbar()
         "Choose the preset folder", Celine::Assets::drawable ("folder-open-solid-full.svg"));
     presetFolderButton->setDrawsFrame (false);
     presetFolderButton->setWantsKeyboardFocus (false);
-    presetFolderButton->setTooltip ("Choose the folder your presets are kept in. Right-click the library to reveal it.");
+    presetFolderButton->setTooltip ("Choose the preset folder");
     presetFolderButton->onClick = [this] { choosePresetFolder(); };
     root.addAndMakeVisible (*presetFolderButton);
 
@@ -1559,7 +1559,7 @@ void PluginEditor::applyLevelReadouts()
                 [] (double gain) { return Strip::formatDbu (PluginProcessor::inputGainToDbu (gain)); },
                 [number] (const juce::String& text)
                 { return number (text) - PluginProcessor::fullScaleSineDbu(); });
-            inputField->setTooltip ("Input level, as the dBu a full-scale sine reaches the circuit at (drag, Shift fine, double-click reset, right-click type)");
+            inputField->setTooltip ("Input level, in dBu at the circuit");
         }
 
         if (outputField != nullptr)
@@ -1568,7 +1568,7 @@ void PluginEditor::applyLevelReadouts()
                 [] (double gain) { return Strip::formatDbu (PluginProcessor::outputGainToDbu (gain)); },
                 [number] (const juce::String& text)
                 { return PluginProcessor::fullScaleSineDbu() - number (text); });
-            outputField->setTooltip ("Output level, as the dBu at the circuit's output that comes out at full scale (drag, Shift fine, double-click reset, right-click type)");
+            outputField->setTooltip ("Output level, in dBu at the circuit");
         }
     }
     else
@@ -1576,13 +1576,13 @@ void PluginEditor::applyLevelReadouts()
         if (inputField != nullptr)
         {
             inputField->setFormatAndParse (Strip::formatDecibels, number);
-            inputField->setTooltip ("Input level (drag vertically, Shift fine, double-click reset, right-click type)");
+            inputField->setTooltip ("Input level");
         }
 
         if (outputField != nullptr)
         {
             outputField->setFormatAndParse (Strip::formatDecibels, number);
-            outputField->setTooltip ("Output level (drag vertically, Shift fine, double-click reset, right-click type)");
+            outputField->setTooltip ("Output level");
         }
     }
 

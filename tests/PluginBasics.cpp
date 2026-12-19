@@ -6578,26 +6578,42 @@ TEST_CASE ("BENCH measures the drawing as last built, copied under the document 
     }
 }
 
-TEST_CASE ("SWEEP's tooltips have no parentheses", "[bench][ui]")
+TEST_CASE ("A tooltip says what its control is, not how to use the mouse", "[editor][ui]")
 {
     PluginProcessor plugin;
-    Celine::TestPage page (plugin);
-    page.setSize (1100, 760);
+    SchematicModel::Examples::load (plugin.getSchematic(), 1); // the tone control: a knob on the strip
+    REQUIRE (plugin.rebuild().isValid());
 
-    // Every control on the tab, the responses' and the rows' included.
+    const std::unique_ptr<juce::AudioProcessorEditor> made (plugin.createEditorAndMakeActive());
+    auto* editor = dynamic_cast<PluginEditor*> (made.get());
+    REQUIRE (editor != nullptr);
+    editor->setSize (1280, 860);
+
+    // Every control in the window, on every page and every BENCH tab, shown or not: the knobs,
+    // fields and bars all work the same way, so how to drag one is nobody's tooltip. A tip is
+    // a few words on what the control is.
+    int tips = 0;
     std::function<void (juce::Component&)> walk = [&] (juce::Component& c)
     {
-        if (c.isVisible())
-            if (auto* tip = dynamic_cast<juce::TooltipClient*> (&c))
+        if (auto* client = dynamic_cast<juce::TooltipClient*> (&c))
+        {
+            const auto tip = client->getTooltip();
+            if (tip.isNotEmpty())
             {
-                INFO (tip->getTooltip());
-                CHECK (! tip->getTooltip().containsAnyOf ("()"));
+                ++tips;
+                INFO (tip);
+                for (const auto* gesture : { "drag", "double-click", "right-click", "shift for", "shift fine", "click to" })
+                    CHECK (! tip.containsIgnoreCase (gesture));
+                CHECK (tip.length() <= 90);
             }
+        }
 
         for (auto* child : c.getChildren())
             walk (*child);
     };
-    walk (page);
+
+    walk (*editor);
+    CHECK (tips > 20);
 }
 
 TEST_CASE ("BENCH's levels read in dBu, dB of full scale or volts, from one dropdown", "[bench][ui]")

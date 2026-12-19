@@ -248,11 +248,12 @@ namespace Celine
                 outputReadout->setFormatAndParse(ControlStrip::formatDecibels, number);
         }
 
-        const juce::String tip = "Drag vertically, Shift for fine, double-click to reset, right-click to type";
-        if (inputFader != nullptr)   inputFader->setTooltip("Input level (" + tip + ")");
-        if (inputReadout != nullptr) inputReadout->setTooltip("Input level (" + tip + ")");
-        if (outputFader != nullptr)   outputFader->setTooltip("Output level (" + tip + ")");
-        if (outputReadout != nullptr) outputReadout->setTooltip("Output level (" + tip + ")");
+        const juce::String in = inDbu ? "Input level, in dBu at the circuit" : "Input level";
+        const juce::String out = inDbu ? "Output level, in dBu at the circuit" : "Output level";
+        if (inputFader != nullptr)   inputFader->setTooltip(in);
+        if (inputReadout != nullptr) inputReadout->setTooltip(in);
+        if (outputFader != nullptr)   outputFader->setTooltip(out);
+        if (outputReadout != nullptr) outputReadout->setTooltip(out);
     }
 
     SchematicModel::Element* PlayPage::outputTerminal() const

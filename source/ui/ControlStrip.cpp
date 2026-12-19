@@ -101,7 +101,7 @@ namespace Celine
             {
                 widget.lever = std::make_unique<LeverSwitch>();
                 widget.lever->setTitle(control.name);
-                widget.lever->setTooltip(control.name + " (click or drag to select stop, double-click to reset)");
+                widget.lever->setTooltip(control.name);
                 widget.lever->setWantsKeyboardFocus(false);
                 widget.lever->offPosition = control.offPosition;
 
@@ -160,7 +160,7 @@ namespace Celine
             {
                 widget.knob = std::make_unique<LeanKnob>(*widget.parameter);
                 widget.knob->setTitle(control.name);
-                widget.knob->setTooltip(control.name + " (drag vertically, Shift for fine, double-click to reset, right-click to type)");
+                widget.knob->setTooltip(control.name);
                 widget.knob->setKnobDiameter(metrics().knob);
                 widget.knob->setValueAreaHeight(metrics().value);
                 widget.knob->setFormatAndParse(formatPosition, [](const juce::String& text)

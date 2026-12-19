@@ -386,7 +386,7 @@ namespace Celine
 
         frequencyBox.setRange (20.0f, 20000.0f, 440.0f, 0, "HZ");
         frequencyBox.setValue (static_cast<float> (settings.hz));
-        frequencyBox.setTooltip ("Test signal frequency. Shift for fine control, double-click to reset, right-click to type.");
+        frequencyBox.setTooltip ("Test signal frequency");
         frequencyBox.onChange = [this] (float v)
         {
             settings.hz = static_cast<double> (v);
@@ -432,9 +432,9 @@ namespace Celine
         plot.onCursorMoved = [this] { repaint (cursorReadoutArea); };
         addAndMakeVisible (plot);
 
-        timeBar.setTooltip ("Time range. Drag endpoints to zoom, drag between them to pan, double-click to reset.");
+        timeBar.setTooltip ("Time range shown");
         timeBar.onChange = [this] (double lo, double hi) { plot.setTimeView (lo, hi); };
-        scaleBar.setTooltip ("Voltage range. Drag endpoints to zoom, drag between them to pan, double-click to reset.");
+        scaleBar.setTooltip ("Voltage range shown");
         scaleBar.onChange = [this] (double lo, double hi) { plot.setValueView (lo, hi); };
         addAndMakeVisible (timeBar);
         addAndMakeVisible (scaleBar);
@@ -468,8 +468,7 @@ namespace Celine
         const auto unit = LevelUnit::fromStored (processorRef.benchLevelUnit);
         LevelUnit::setRangeOf (levelBox, unit);
         levelBox.setValue (static_cast<float> (LevelUnit::shown (settings.levelDbu, unit)));
-        levelBox.setTooltip ("Test signal peak level in " + LevelUnit::meaning (unit)
-                             + ". Shift for fine control, double-click to reset, right-click to type.");
+        levelBox.setTooltip ("Test signal peak level, in " + LevelUnit::spoken (unit));
         repaint();
     }
 

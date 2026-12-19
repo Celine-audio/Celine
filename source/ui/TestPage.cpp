@@ -1109,12 +1109,12 @@ namespace Celine
         fromBox.setRange (10.0f, 200.0f, 20.0f, 0, "HZ");
         fromBox.setValue (static_cast<float> (currentSettings.fromHz));
         fromBox.onChange = [this] (float v) { currentSettings.fromHz = static_cast<double> (v); };
-        fromBox.setTooltip ("Sweep start frequency. Shift for fine control, double-click to reset, right-click to type.");
+        fromBox.setTooltip ("Sweep start frequency");
 
         toBox.setRange (2000.0f, 22000.0f, 20000.0f, 0, "HZ");
         toBox.setValue (static_cast<float> (currentSettings.toHz));
         toBox.onChange = [this] (float v) { currentSettings.toHz = static_cast<double> (v); };
-        toBox.setTooltip ("Sweep end frequency. Shift for fine control, double-click to reset, right-click to type.");
+        toBox.setTooltip ("Sweep end frequency");
 
         lengthBox.setRange (0.5f, 10.0f, 2.0f, 1, "S");
         lengthBox.setValue (static_cast<float> (currentSettings.seconds));
@@ -1195,7 +1195,7 @@ namespace Celine
 
         // The zoom. The frequency bar moves every plot's frequency axis together, so a
         // magnitude and its phase always line up; each scale bar its own plot's scale.
-        frequencyBar.setTooltip ("Frequency range. Drag endpoints to zoom, drag between them to pan, double-click to reset.");
+        frequencyBar.setTooltip ("Frequency range shown");
         frequencyBar.onChange = [this] (double lo, double hi)
         {
             for (auto* plot : { &magnitude, &phase, &harmonics })
@@ -1231,11 +1231,11 @@ namespace Celine
             repaint();
         };
 
-        for (auto [bar, plot, what] : { std::tuple { &magnitudeBar, &magnitude, "Magnitude range in dB" },
-                                        std::tuple { &phaseBar, &phase, "Phase range in degrees" },
-                                        std::tuple { &harmonicsBar, &harmonics, "Harmonic level range in dB" } })
+        for (auto [bar, plot, what] : { std::tuple { &magnitudeBar, &magnitude, "Magnitude range shown" },
+                                        std::tuple { &phaseBar, &phase, "Phase range shown" },
+                                        std::tuple { &harmonicsBar, &harmonics, "Harmonic level range shown" } })
         {
-            bar->setTooltip (juce::String (what) + ". Drag endpoints to zoom, drag between them to pan, double-click to reset.");
+            bar->setTooltip (what);
             bar->onChange = [target = plot] (double lo, double hi) { target->setValueView (lo, hi); };
             addAndMakeVisible (*bar);
         }
@@ -1737,8 +1737,7 @@ namespace Celine
         const auto unit = getLevelUnit();
         LevelUnit::setRangeOf (levelBox, unit);
         levelBox.setValue (static_cast<float> (LevelUnit::shown (currentSettings.levelDbu, unit)));
-        levelBox.setTooltip ("Sweep input level in " + LevelUnit::meaning (unit)
-                             + ". Shift for fine control, double-click to reset, right-click to type.");
+        levelBox.setTooltip ("Sweep input level, in " + LevelUnit::spoken (unit));
 
         unitChooser.setText (LevelUnit::name (unit));
         unitChooser.setTooltip ("Level display unit: dBu, dBFS, or V peak.");

@@ -62,12 +62,10 @@ namespace Celine::LevelUnit
         return unit == Unit::dbu ? "dBu" : unit == Unit::dbfs ? "dBFS" : "V peak";
     }
 
-    /** What each means, for the dropdown's tooltip and the level boxes'. */
-    inline juce::String meaning (Unit unit)
+    /** The unit in a few words, for the level boxes' tooltips. */
+    inline juce::String spoken (Unit unit)
     {
-        return unit == Unit::dbu    ? "dBu, where 0 dBu is 0.775 V rms and full scale is -0.79 dBu"
-             : unit == Unit::dbfs   ? "dBFS, where 0 dBFS is 1 V peak"
-                                    : "volts peak, where 1 V is full scale";
+        return unit == Unit::dbu ? "dBu" : unit == Unit::dbfs ? "dBFS" : "volts peak";
     }
 
     /** The level box's range, the same span of level in every unit: -40 to +10 dBu, starting
