@@ -395,14 +395,15 @@ namespace Celine
         for (const auto hz : ticks)
             g.fillRect (std::round (xFor (hz)), area.getY(), 1.0f, area.getHeight());
 
-        // Axis labels, with a decimal only when the step needs one.
+        // Axis labels, each with its unit, as the frequencies under the plot are read: on the
+        // plot, not in its heading. A decimal only when the step needs one.
         const int decimals = step < 1.0 ? 1 : 0;
         for (const auto v : levels)
         {
             const auto number = decimals > 0 ? juce::String (v, decimals) : juce::String (juce::roundToInt (v));
             const auto label = kind == Kind::phase
                                    ? number + juce::String::fromUTF8 ("\xc2\xb0")
-                                   : (v > 0 ? "+" : "") + number;
+                                   : (v > 0 ? "+" : "") + number + " dB";
             Ui::text (g, label, { 0.0f, yFor (v) - 6.0f, area.getX() - 6.0f, 12.0f }, monoFont(), Theme::phLabel(),
                       juce::Justification::centredRight);
         }
@@ -1584,32 +1585,11 @@ namespace Celine
         showTab (tab);
     }
 
-    void TestPage::setBuildProblem (const juce::String& error)
-    {
-        buildProblem = error;
-        buildProblemOnBuild = processorRef.getBuildCount();
-
-        // A sweep under way says how far it is; it reads this when it ends.
-        if (runner == nullptr)
-            refreshStatus();
-
-        repaint (statusArea);
-    }
-
     void TestPage::refreshStatus()
     {
         // The status line is the shown tab's: its last run, or nothing yet.
         status = {};
         statusIsError = false;
-
-        // Unless the drawing would not build: until one does, every tab measures the circuit
-        // built before. A build since (a sheet loaded, the host restoring one) ends it.
-        if (buildProblem.isNotEmpty() && buildProblemOnBuild == processorRef.getBuildCount())
-        {
-            status = "Rebuild failed, measuring the last build: " + buildProblem;
-            statusIsError = true;
-            return;
-        }
 
         if (tab == Tab::operatingPoint)
         {
@@ -2178,9 +2158,8 @@ namespace Celine
             Ui::text (g, "Hover over plot to inspect.", r.removeFromTop (24.0f), Ui::medium (7.6f), Theme::phLabel());
         }
 
-        // Plot sub-headers inside mainWell.
-        // The heading, then its note as fully as the room beside it allows, or not at all.
-        const auto drawSubHeader = [&] (juce::Rectangle<int> h, const juce::String& left, std::initializer_list<juce::String> right)
+        // Plot sub-headers inside mainWell: the plot's name alone, its units being on its axis.
+        const auto drawSubHeader = [&] (juce::Rectangle<int> h, const juce::String& left)
         {
             g.setColour (Theme::phTile());
             g.fillRect (h);
@@ -2190,19 +2169,16 @@ namespace Celine
             const auto titleFont = Ui::spaced (Ui::heavy (7.4f), 1.4f);
             const auto line = h.toFloat().reduced (10.0f, 0.0f);
             Ui::text (g, left, line, titleFont, Theme::phInk());
-
-            const float room = line.getWidth() - juce::GlyphArrangement::getStringWidth (titleFont, left) - 16.0f;
-            Ui::text (g, fitting (right, Ui::mono (7.0f), room), line, Ui::mono (7.0f), Theme::phDim(), juce::Justification::centredRight);
         };
 
         if (tab == Tab::sweep)
         {
-            drawSubHeader (magHeader, "MAGNITUDE", { "DB RELATIVE TO INPUT", "DB" });
-            drawSubHeader (phaseHeader, "PHASE", { "DEGREES" });
+            drawSubHeader (magHeader, "MAGNITUDE");
+            drawSubHeader (phaseHeader, "PHASE");
         }
         else
         {
-            drawSubHeader (harmHeader, "HARMONIC RESPONSES", { "DB RELATIVE TO INPUT", "DB" });
+            drawSubHeader (harmHeader, "HARMONIC RESPONSES");
         }
     }
 } // namespace Celine

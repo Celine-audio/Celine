@@ -125,8 +125,10 @@ namespace Celine
 
     //==========================================================================
     /** The toolbar's REBUILD button: stays monochrome (`phControl` + `phRule`) while the
-        circuit is in sync, and switches to amber `pending` with a status dot whenever the
-        schematic needs rebuilding. Inherits `TextButton` with text `"Rebuild"`. */
+        circuit is in sync, switches to amber `pending` whenever the schematic needs
+        rebuilding, and to the danger red (bypass's) while the last build failed, which says
+        more than pending: what is heard is not the drawing, and Rebuild alone will not make
+        it so. Inherits `TextButton` with text `"Rebuild"`. */
     class RebuildButton : public juce::TextButton
     {
        public:
@@ -147,16 +149,29 @@ namespace Celine
 
         bool isPending() const noexcept { return pending; }
 
+        void setFailed (bool lastBuildFailed)
+        {
+            if (failed == lastBuildFailed)
+                return;
+
+            failed = lastBuildFailed;
+            repaint();
+        }
+
+        bool isFailed() const noexcept { return failed; }
+
         void paintButton (juce::Graphics& g, bool highlighted, bool down) override
         {
             const auto bounds = getLocalBounds().toFloat();
-            const auto base = pending ? Theme::pending() : Theme::phTile();
+            const bool lit = failed || pending;
+            const auto fill = failed ? Theme::danger() : Theme::pending();
+            const auto base = lit ? fill : Theme::phTile();
             g.setColour (Theme::underPointer (base, highlighted, down));
             g.fillRect (bounds);
 
-            if (pending)
+            if (lit)
             {
-                g.setColour (Theme::pending().brighter (0.2f));
+                g.setColour (fill.brighter (0.2f));
                 g.drawRect (bounds, 1.0f);
             }
             else if (highlighted || down)
@@ -165,13 +180,14 @@ namespace Celine
                 g.drawRect (bounds, 1.0f);
             }
 
-            const auto ink = pending ? juce::Colours::white : Theme::phInk();
+            const auto ink = lit ? juce::Colours::white : Theme::phInk();
             const auto font = Lean::spaced (Lean::bold (8.2f), 1.4f);
             Lean::text (g, "REBUILD", bounds, font, ink, juce::Justification::centred);
         }
 
        private:
         bool pending = false;
+        bool failed = false;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RebuildButton)
     };

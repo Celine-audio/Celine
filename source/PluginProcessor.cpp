@@ -290,6 +290,8 @@ SchematicModel::BuildResult PluginProcessor::rebuildAt (int factor, PreparedOver
         result.diagnostics = std::move (combined);
     }
 
+    lastBuildFailed.store (! result.isValid(), std::memory_order_release);
+
     if (! result.isValid())
     {
         // On failure keep the running circuit and its matching oversampler intact so we

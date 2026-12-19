@@ -387,7 +387,8 @@ namespace Celine
 
         A pill above the bottom band, sized to its contents. Shows on new messages and
         hides after `hideDelayMs`, unless it shows an error or warning, and never while the
-        pointer is over it. */
+        pointer is over it. The cross at its top right puts it away at once, problems or
+        not; the next message brings it back. */
     class MessageConsole : public juce::Component, private juce::Timer
     {
        public:
@@ -424,6 +425,13 @@ namespace Celine
 
         /** A row naming a part was clicked. */
         std::function<void(int elementId)> onMessageClicked;
+
+        /** Puts the console away now, as its cross does, whatever it shows. The next
+            message shows it again. */
+        void dismiss();
+
+        /** The cross at the top right. */
+        juce::Button& getCloseButton() noexcept { return closeButton; }
 
         void paint(juce::Graphics&) override;
         void resized() override;
@@ -476,6 +484,15 @@ namespace Celine
         };
 
         Rows rowList{*this};
+
+        /** The cross at the top right: faint, brighter on a soft square under the pointer. */
+        struct CloseButton : juce::Button
+        {
+            CloseButton();
+            void paintButton(juce::Graphics&, bool highlighted, bool down) override;
+        };
+
+        CloseButton closeButton;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MessageConsole)
     };

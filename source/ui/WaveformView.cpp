@@ -235,14 +235,15 @@ namespace Celine
 
         const auto mono = Ui::mono (7.4f);
 
-        // The volts: a line on every step, labelled, zero a shade brighter.
+        // The volts: a line on every step, labelled with its unit as the time is, zero a shade
+        // brighter.
         g.setColour (Theme::phRule().withAlpha (0.7f));
         for (double v = std::ceil (low / step - 1.0e-6) * step; v <= high + 1.0e-6; v += step)
         {
             const bool zero = std::abs (v) < step * 1.0e-6;
             g.setColour (zero ? Theme::phRule() : Theme::phRule().withAlpha (0.7f));
             g.fillRect (area.getX(), std::round (yFor (v)), area.getWidth(), zero ? 1.5f : 1.0f);
-            Ui::text (g, axisNumber (zero ? 0.0 : v, step),
+            Ui::text (g, axisNumber (zero ? 0.0 : v, step) + " V",
                       { 0.0f, yFor (v) - 6.0f, area.getX() - 6.0f, 12.0f }, mono, Theme::phLabel(), juce::Justification::centredRight);
         }
 
@@ -589,9 +590,13 @@ namespace Celine
         if (! result->ok())
             return result->error;
 
-        // Short: the status line shares the bar with four tabs and two buttons.
-        juce::String text = juce::String (result->settings.hz, result->settings.hz < 100.0 ? 1 : 0) + " HZ AT "
-                          + LevelUnit::format (result->settings.levelDbu, LevelUnit::fromStored (processorRef.benchLevelUnit));
+        // Short: the status line shares the bar with four tabs and two buttons. What was played,
+        // as it would be said: "2.700 V SINE AT 3453 HZ".
+        static constexpr const char* spoken[] = { "SINE", "TRIANGLE", "SAW", "SQUARE" }; // Bench::Shape's order
+        const auto shape = juce::jlimit (0, 3, static_cast<int> (result->settings.shape));
+        juce::String text = LevelUnit::format (result->settings.levelDbu, LevelUnit::fromStored (processorRef.benchLevelUnit))
+                          + " " + spoken[shape] + " AT "
+                          + juce::String (result->settings.hz, result->settings.hz < 100.0 ? 1 : 0) + " HZ";
 
         if (result->heldSamples > 0)
             text << "  |  " << result->heldSamples << " HELD";
@@ -758,6 +763,5 @@ namespace Celine
             g.fillRect (juce::Rectangle<float> (12.0f, 2.0f).withCentre ({ cell.getX() + 6.0f, cell.getCentreY() }));
         }
 
-        Ui::text (g, "VOLTS AT THE CIRCUIT", key.withTrimmedRight (6.0f), keyFont, Theme::phDim(), juce::Justification::centredRight);
     }
 } // namespace Celine

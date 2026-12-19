@@ -711,9 +711,6 @@ void PluginEditor::rebuildCircuit()
 {
     const auto result = processorRef.rebuild();
 
-    // BENCH measures the circuit last built, so it says when that is not the drawing.
-    testPage.setBuildProblem (result.isValid() ? juce::String() : result.error);
-
     // The console is DESIGN's and hidden on BENCH: what a build pressed there has to say
     // waits for DESIGN if it is a problem (the console holds those up), and otherwise goes.
     const bool consoleHidden = workflow == Celine::Workflow::bench && ! console.isVisible();
@@ -731,6 +728,7 @@ void PluginEditor::rebuildCircuit()
         // The previous circuit keeps running; the reason is the first diagnostic.
         console.setMessages ("Build failed", true, result.diagnostics);
         keepConsoleForDesign();
+        refreshRebuildButtonColour();
         return;
     }
 
@@ -816,6 +814,10 @@ void PluginEditor::timerCallback()
     adoptNativeTitleBar();
 
     reportHeldSamples();
+
+    // A build the editor did not make (the host restoring its state, the oversampling
+    // changed) may have failed, or succeeded after one that did.
+    refreshRebuildButtonColour();
 
     // First-run questions and update notices, only with the window on screen, one dialog
     // at a time.
@@ -1789,6 +1791,7 @@ void PluginEditor::showSettingsMenu()
 void PluginEditor::refreshRebuildButtonColour()
 {
     rebuildButton.setPending (pendingRebuild);
+    rebuildButton.setFailed (processorRef.didLastBuildFail());
 }
 
 void PluginEditor::applyColours()

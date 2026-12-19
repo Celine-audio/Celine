@@ -970,6 +970,44 @@ TEST_CASE ("The console goes after a clean message and stays for a problem", "[p
     }
 }
 
+TEST_CASE ("The console's cross hides it, problems or not, until the next message", "[plugin][ui]")
+{
+    juce::Component parent;
+    parent.setSize (800, 600);
+
+    Celine::MessageConsole console;
+    parent.addAndMakeVisible (console);
+    console.setBounds (100, 100, 400, 60);
+
+    // The cross is in the top right corner, clear of the rows, and leaves the keyboard alone.
+    auto& cross = console.getCloseButton();
+    CHECK (cross.isVisible());
+    CHECK (cross.getRight() <= console.getWidth());
+    CHECK (cross.getX() > console.getWidth() / 2);
+    CHECK (cross.getY() < console.getHeight() / 2);
+    CHECK (! cross.getWantsKeyboardFocus());
+
+    // A failed build would hold the console up; the cross puts it away anyway.
+    console.setMessages ("Build failed", true, {});
+    REQUIRE (console.isVisible());
+    REQUIRE (! console.isWaitingToHide());
+
+    cross.triggerClick();
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+    CHECK (! console.isVisible());
+    CHECK (! console.isWaitingToHide());
+
+    // The next message brings it back.
+    console.setMessages ("Built 15 parts", false, {});
+    CHECK (console.isVisible());
+    CHECK (console.getAlpha() == Catch::Approx (1.0f));
+
+    // A clean one goes at once too, without waiting for its clock.
+    console.dismiss();
+    CHECK (! console.isVisible());
+    CHECK (! console.isWaitingToHide());
+}
+
 TEST_CASE ("A message arriving while the console fades out stays up", "[plugin][ui]")
 {
     juce::Component parent;
@@ -5917,11 +5955,14 @@ TEST_CASE ("BENCH's waveform tab shows the signal through the circuit", "[bench]
     CHECK (! plot->isInputShown());
     CHECK (plot->isOutputShown());
 
-    // The level reads in the bench's unit.
+    // What was played, as it would be said, the level in the bench's unit: "0.346 V SQUARE AT
+    // 440 HZ" (the square chosen above).
     page.setLevelUnit (Celine::LevelUnit::Unit::dbfs);
     CHECK (view->getStatus().contains ("DBFS"));
     page.setLevelUnit (Celine::LevelUnit::Unit::volts);
-    CHECK (view->getStatus().endsWith (" V"));
+    INFO (view->getStatus());
+    CHECK (view->getStatus().matchesWildcard ("* V SQUARE AT * HZ*", false));
+    CHECK (! view->getStatus().startsWith (" "));
     page.setLevelUnit (Celine::LevelUnit::Unit::dbu);
     CHECK (view->getStatus().contains ("DBU"));
 }
@@ -6507,13 +6548,16 @@ TEST_CASE ("BENCH measures the drawing as last built, copied under the document 
 
     // A failed build keeps the running circuit, so the copy and the count too.
     const auto edited = drawn.toValueTree();
+    CHECK (! plugin.didLastBuildFail());
     drawn.clear();
     CHECK (! plugin.rebuild().isValid());
+    CHECK (plugin.didLastBuildFail());
     CHECK (plugin.getBuildCount() == firstBuild);
     CHECK (plugin.copyBuiltSchematic().drawing.isEquivalentTo (asBuilt));
 
     drawn.restoreFromValueTree (edited);
     REQUIRE (plugin.rebuild().isValid());
+    CHECK (! plugin.didLastBuildFail());
     built = plugin.copyBuiltSchematic();
     CHECK (built.build == firstBuild + 1);
     CHECK (built.drawing.isEquivalentTo (edited));
@@ -6614,7 +6658,7 @@ TEST_CASE ("BENCH's levels read in dBu, dB of full scale or volts, from one drop
     CHECK (plugin.benchLevelUnit == 0);
 }
 
-TEST_CASE ("Rebuild shows on BENCH, and a failed one is said in its status line", "[bench][ui]")
+TEST_CASE ("Rebuild shows on BENCH, and a failed one lights it red, with no message on BENCH", "[bench][ui]")
 {
     PluginProcessor plugin;
     SchematicModel::Examples::load (plugin.getSchematic(), 2); // the 12AX7 gain stage
@@ -6631,13 +6675,13 @@ TEST_CASE ("Rebuild shows on BENCH, and a failed one is said in its status line"
         Celine::WorkflowTabs* tabs = nullptr;
         Celine::TestPage* bench = nullptr;
         Celine::MessageConsole* console = nullptr;
-        juce::Button* rebuild = nullptr;
+        Celine::RebuildButton* rebuild = nullptr;
         for (auto* child : Celine::UiScale::contentOf (*editor).getChildren())
         {
             if (auto* t = dynamic_cast<Celine::WorkflowTabs*> (child)) tabs = t;
             if (auto* b = dynamic_cast<Celine::TestPage*> (child)) bench = b;
             if (auto* m = dynamic_cast<Celine::MessageConsole*> (child)) console = m;
-            if (auto* b = dynamic_cast<juce::TextButton*> (child); b != nullptr && b->getButtonText() == "Rebuild") rebuild = b;
+            if (auto* b = dynamic_cast<Celine::RebuildButton*> (child)) rebuild = b;
         }
         REQUIRE (tabs != nullptr);
         REQUIRE (bench != nullptr);
@@ -6670,20 +6714,24 @@ TEST_CASE ("Rebuild shows on BENCH, and a failed one is said in its status line"
         pump();
         CHECK (plugin.getBuildCount() == built + 1);
         CHECK (! console->isVisible());
-        CHECK (! bench->getStatusText().contains ("Rebuild failed"));
+        CHECK (bench->getStatusText().isEmpty());
+        CHECK (! rebuild->isFailed());
 
         // A drawing that will not build: the last build keeps playing and BENCH keeps
-        // measuring it, and says so; the console's reasons wait for DESIGN.
+        // measuring it. Rebuild going red, on both pages, is all BENCH says of it: no line in
+        // its status, and the console's reasons wait for DESIGN.
         load->value = 0.0;
         rebuild->triggerClick();
         pump();
         CHECK (plugin.getBuildCount() == built + 1);
-        CHECK (bench->getStatusText().startsWith ("Rebuild failed"));
+        CHECK (bench->getStatusText().isEmpty());
         CHECK (! console->isVisible());
+        CHECK (rebuild->isFailed());
 
         tabs->setWorkflow (Celine::Workflow::design, juce::sendNotificationSync);
         CHECK (console->isVisible());
         CHECK (console->hasProblems());
+        CHECK (rebuild->isFailed());
 
         // Until a build goes live.
         load->value = value;
@@ -6691,7 +6739,20 @@ TEST_CASE ("Rebuild shows on BENCH, and a failed one is said in its status line"
         rebuild->triggerClick();
         pump();
         CHECK (plugin.getBuildCount() == built + 2);
-        CHECK (! bench->getStatusText().contains ("Rebuild failed"));
+        CHECK (bench->getStatusText().isEmpty());
+        CHECK (! rebuild->isFailed());
+
+        // A build the editor did not make fails too (here, straight on the processor, as an
+        // oversampling change or the host would): the editor's timer lights it, and puts it
+        // out after the next that goes live.
+        load->value = 0.0;
+        CHECK (! plugin.rebuild().isValid());
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+        CHECK (rebuild->isFailed());
+        load->value = value;
+        REQUIRE (plugin.rebuild().isValid());
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+        CHECK (! rebuild->isFailed());
     }
 }
 

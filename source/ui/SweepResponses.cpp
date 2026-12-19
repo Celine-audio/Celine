@@ -40,12 +40,19 @@ namespace Celine
             name.setBorderSize ({ 0, 0, 0, 0 });
             name.setMinimumHorizontalScale (1.0f);
             name.setInterceptsMouseClicks (! isLatest(), ! isLatest());
-            name.addMouseListener (this, false);
+            // The text box being typed into too: the pointer can leave the row from inside it,
+            // and the row's own exit, long past, would leave its highlight standing.
+            name.addMouseListener (this, true);
             name.onEditorShow = [this]
             {
                 clickAway = std::make_unique<Ui::ClickAway> (name, [this] { name.hideEditor (false); });
             };
-            name.onEditorHide = [this] { clickAway.reset(); };
+            name.onEditorHide = [this]
+            {
+                clickAway.reset();
+                // The edit is done: the highlight follows the pointer again at once.
+                repaint();
+            };
             name.onTextChange = [this]
             {
                 // Only a saved row is editable, but a row can outlive its response by a
@@ -181,6 +188,7 @@ namespace Celine
         }
 
         void mouseMove (const juce::MouseEvent&) override { repaint(); }
+        void mouseExit (const juce::MouseEvent&) override { repaint(); }
 
         void mouseUp (const juce::MouseEvent& e) override
         {

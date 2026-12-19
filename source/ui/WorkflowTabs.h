@@ -60,8 +60,8 @@ namespace Celine
             setStyle (Style::Masthead);
             setItems ({
                 { "DESIGN", "Schematic editor" },
-                { "BENCH",  "Sweep, Hammerstein & DC operating point, beside the circuit" },
-                { "PLAY",   "Amp head & cabinet player" }
+                { "BENCH",  "Schematic analysis" },
+                { "PLAY",   "Schematic player" }
             });
             setSelected (0, juce::dontSendNotification);
             setTitle ("Workflow");

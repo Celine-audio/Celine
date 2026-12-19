@@ -2122,13 +2122,20 @@ namespace Celine
         constexpr int promptSize = 26;
         constexpr int promptTop = 7;
 
-        /** The rows' list inside the pill; one message gives a 43 px pill. */
+        /** The rows' list inside the pill; one message gives a 43 px pill. The right-hand
+            margin holds the close cross. */
         constexpr int listTop = 7;
         constexpr int listBottom = 4;
-        constexpr int listRight = 11;
+        constexpr int listRight = 34;
+
+        /** The close cross's square, its right edge and top in the pill: centred on the
+            first row, level with the prompt. */
+        constexpr int closeSize = 22;
+        constexpr int closeRight = 8;
+        constexpr int closeTop = 9;
 
         /** Narrowest a message column may be. */
-        constexpr int minimumTextWidth = 120;
+        constexpr int minimumTextWidth = 97;
 
         static_assert(MessageConsole::minimumWidth == gutterWidth + 2 * rowPadding + listRight + minimumTextWidth,
                       "the console's published minimum must be what it actually lays out at");
@@ -2148,6 +2155,9 @@ namespace Celine
         viewport.setScrollBarsShown(true, false);
         viewport.setWantsKeyboardFocus(false);
         addAndMakeVisible(viewport);
+
+        closeButton.onClick = [this] { dismiss(); };
+        addAndMakeVisible(closeButton);
 
         // A rounded, translucent pill.
         setOpaque(false);
@@ -2183,6 +2193,38 @@ namespace Celine
 
         if (onPreferredSizeChanged)
             onPreferredSizeChanged();
+    }
+
+    void MessageConsole::dismiss()
+    {
+        stopTimer();
+
+        if (isVisible())
+            juce::Desktop::getInstance().getAnimator().fadeOut(this, fadeOutMs);
+    }
+
+    MessageConsole::CloseButton::CloseButton() : juce::Button("Hide the console")
+    {
+        setTooltip("Hide the console");
+        // The sheet keeps the keyboard: its shortcuts must not stop working after a click here.
+        setWantsKeyboardFocus(false);
+        setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    }
+
+    void MessageConsole::CloseButton::paintButton(juce::Graphics& g, bool highlighted, bool down)
+    {
+        const auto bounds = getLocalBounds().toFloat();
+
+        if (highlighted || down)
+        {
+            g.setColour(Theme::text().withAlpha(down ? 0.16f : 0.1f));
+            g.fillRoundedRectangle(bounds, 4.0f);
+        }
+
+        const auto cross = bounds.withSizeKeepingCentre(8.0f, 8.0f);
+        g.setColour(Theme::text().withAlpha(highlighted || down ? 0.95f : 0.5f));
+        g.drawLine({cross.getTopLeft(), cross.getBottomRight()}, 1.4f);
+        g.drawLine({cross.getTopRight(), cross.getBottomLeft()}, 1.4f);
     }
 
     void MessageConsole::timerCallback()
@@ -2354,6 +2396,7 @@ namespace Celine
                                .withTrimmedTop(listTop)
                                .withTrimmedBottom(listBottom)
                                .withTrimmedRight(listRight));
+        closeButton.setBounds(getWidth() - closeRight - closeSize, closeTop, closeSize, closeSize);
         layOutRows();
     }
 

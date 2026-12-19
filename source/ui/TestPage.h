@@ -198,11 +198,6 @@ namespace Celine
         void stop();
         void sheetChanged();
 
-        /** The last Rebuild failed with `error`, so what BENCH measures is the circuit built
-            before it, not the drawing: said in the status line, on every tab, until a build
-            goes live. Empty clears it. */
-        void setBuildProblem (const juce::String& error);
-
         /** What the status line beside the tabs says. */
         const juce::String& getStatusText() const noexcept { return status; }
 
@@ -372,9 +367,6 @@ namespace Celine
 
         juce::String status;
         bool statusIsError = false;
-
-        juce::String buildProblem;
-        uint32_t buildProblemOnBuild = 0;
 
         // Cached layout rects.
         juce::Rectangle<int> topBar, statusArea, leftRail, mainWell;

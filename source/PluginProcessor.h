@@ -78,6 +78,11 @@ public:
     /** Counts the builds that went live. A failed build keeps the circuit, and the count. */
     uint32_t getBuildCount() const noexcept { return buildCount.load (std::memory_order_acquire); }
 
+    /** Whether the last build failed, by any route (Rebuild, a load, the host restoring its
+        state, the oversampling changed): the circuit heard is an earlier one. The next build
+        that goes live clears it. */
+    bool didLastBuildFail() const noexcept { return lastBuildFailed.load (std::memory_order_acquire); }
+
     /** Builds the schematic and swaps it in. All the work happens before the swap, so the
         audio thread is locked out only to move pointers; a failed build keeps the previous
         circuit running. Message thread; allocates.
@@ -393,6 +398,7 @@ private:
     // documentLock.
     juce::ValueTree builtSchematic;
     std::atomic<uint32_t> buildCount { 0 };
+    std::atomic<bool> lastBuildFailed { false };
 
     /** The circuit a rebuild replaced, while it fades out. Guarded by `circuitLock`, freed
         by releaseFadedCircuits() or the next rebuild. */
