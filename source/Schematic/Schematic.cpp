@@ -849,27 +849,30 @@ namespace SchematicModel
     {
         juce::ValueTree tree("SCHEMATIC");
 
-        // Detect any (type, id) referenced by more than one distinct slot on this sheet so
-        // `modelHash` can disambiguate them without cluttering normal sheets.
-        std::map<std::pair<ElementType, juce::String>, int> firstSlotForId;
-        std::vector<std::pair<ElementType, juce::String>> ambiguousModelIds;
-
-        for (const auto& element : elements)
+        auto collectAmbiguousModelIds = [&]
         {
-            if (! isUserModelIndex(element.type, element.modelIndex) || element.unresolvedModelId.isNotEmpty())
-                continue;
+            std::map<std::pair<ElementType, juce::String>, int> firstSlotForId;
+            std::vector<std::pair<ElementType, juce::String>> ambiguous;
 
-            const int slot = element.modelIndex - getFactoryModelCount(element.type);
-            const auto modelId = getModelId(element.type, element.modelIndex);
-            if (modelId.isEmpty())
-                continue;
+            for (const auto& element : elements)
+            {
+                if (! isUserModelIndex(element.type, element.modelIndex) || element.unresolvedModelId.isNotEmpty())
+                    continue;
 
-            const std::pair<ElementType, juce::String> key { element.type, modelId };
-            const auto [it, inserted] = firstSlotForId.emplace(key, slot);
-            if (! inserted && it->second != slot
-                && std::find(ambiguousModelIds.begin(), ambiguousModelIds.end(), key) == ambiguousModelIds.end())
-                ambiguousModelIds.push_back(key);
-        }
+                const int slot = element.modelIndex - getFactoryModelCount(element.type);
+                const auto modelId = getModelId(element.type, element.modelIndex);
+                if (modelId.isEmpty())
+                    continue;
+
+                const std::pair<ElementType, juce::String> key { element.type, modelId };
+                const auto [it, inserted] = firstSlotForId.emplace(key, slot);
+                if (! inserted && it->second != slot
+                    && std::find(ambiguous.begin(), ambiguous.end(), key) == ambiguous.end())
+                    ambiguous.push_back(key);
+            }
+            return ambiguous;
+        };
+        const auto ambiguousModelIds = collectAmbiguousModelIds();
 
         for (const auto& element : elements)
         {
@@ -1067,6 +1070,20 @@ namespace SchematicModel
             }
         }
 
+        const auto findCarriedSlot = [&carriedSlotsByHash, &carriedSlotsById]
+                                     (ElementType type, const juce::String& id, const juce::String& hash) -> const CarriedEntry*
+        {
+            if (hash.isNotEmpty())
+            {
+                // An explicit modelHash must match exactly; never fall back to a
+                // different snapshot sharing the same id.
+                const auto it = carriedSlotsByHash.find({type, id, hash});
+                return it != carriedSlotsByHash.end() ? &it->second : nullptr;
+            }
+            const auto it = carriedSlotsById.find({type, id});
+            return it != carriedSlotsById.end() ? &it->second : nullptr;
+        };
+
         juce::StringArray carriedUsed;
         juce::StringArray differedUsed;
 
@@ -1112,26 +1129,13 @@ namespace SchematicModel
                 {
                     const auto id = node.getProperty("modelId", "").toString();
 
+                    const auto hash = node.getProperty("modelHash", "").toString();
                     if (id.isEmpty())
                     {
                         element.modelIndex = 0;
                         ++elementsWithoutModelId;
                     }
-                    else if (const auto* carried = [&]() -> const CarriedEntry*
-                             {
-                                 const auto hash = node.getProperty("modelHash", "").toString();
-                                 if (hash.isNotEmpty())
-                                 {
-                                     // An explicit modelHash must match exactly; never fall back to a
-                                     // different snapshot sharing the same id.
-                                     if (const auto it = carriedSlotsByHash.find({element.type, id, hash}); it != carriedSlotsByHash.end())
-                                         return &it->second;
-                                     return nullptr;
-                                 }
-                                 if (const auto it = carriedSlotsById.find({element.type, id}); it != carriedSlotsById.end())
-                                     return &it->second;
-                                 return nullptr;
-                             }(); carried != nullptr)
+                    else if (const auto* carried = findCarriedSlot(element.type, id, hash))
                     {
                         element.modelIndex = getFactoryModelCount(element.type) + carried->slot;
 
@@ -1140,8 +1144,7 @@ namespace SchematicModel
                         else if (carried->sheetOnly)
                             carriedUsed.addIfNotAlreadyThere(getModelName(element.type, element.modelIndex));
                     }
-                    else if (node.getProperty("modelHash", "").toString().isEmpty()
-                             && findModelById(element.type, id) >= 0)
+                    else if (hash.isEmpty() && findModelById(element.type, id) >= 0)
                     {
                         element.modelIndex = findModelById(element.type, id);
                     }

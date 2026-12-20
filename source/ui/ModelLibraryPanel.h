@@ -204,6 +204,8 @@ namespace Celine
         int filledWidth() const;
 
         bool isModelUsedByOpenSheet(const juce::String& modelId) const;
+        bool isSlotPendingAdd(SchematicModel::ElementType type, int slot) const;
+        void reportSheetKeepFailure(const SchematicModel::UserModel& model);
         void confirmRemoveModel(const juce::String& modelId);
         void confirmKindChange(const juce::String& modelId, const juce::String& newKind);
 

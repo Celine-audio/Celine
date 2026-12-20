@@ -38,6 +38,56 @@ namespace SchematicModel
             return juce::String(static_cast<int>(type)) + ":" + id;
         }
 
+        bool isValidUserModelId(const juce::String& id)
+        {
+            return id.isNotEmpty() && ! id.startsWith("celine:") && ! id.containsAnyOf("|; ");
+        }
+
+        juce::String normaliseKind(ElementType type, const juce::String& kind)
+        {
+            const auto kinds = getModelKinds(type);
+            return kinds.contains(kind) ? kind : kinds[0];
+        }
+
+        bool isValidLibraryCandidate(const UserModel& model)
+        {
+            return supportsLibraryModels(model.type) && model.name.trim().isNotEmpty()
+                && model.findInvalidValue() == nullptr;
+        }
+
+        /** Parses a library XML file and extracts its deduplicated (first-wins) models. */
+        bool parseLibraryFile(const juce::File& file, juce::String& authorOut,
+                              std::vector<UserModel>& modelsOut, juce::StringArray& keysOut)
+        {
+            const auto xml = juce::XmlDocument::parse(file);
+            if (xml == nullptr)
+                return false;
+
+            const auto tree = juce::ValueTree::fromXml(*xml);
+            if (! tree.hasType(libraryTag))
+                return false;
+
+            authorOut = tree.getProperty("author").toString();
+            modelsOut.clear();
+            keysOut.clear();
+
+            for (const auto& child : tree)
+            {
+                UserModel model;
+                if (! UserModel::fromValueTree(child, model))
+                    continue;
+
+                const auto key = modelKey(model.type, model.id);
+                if (keysOut.contains(key))
+                    continue; // Always keep the first occurrence of a duplicate (type, id).
+
+                keysOut.add(key);
+                modelsOut.push_back(std::move(model));
+            }
+
+            return true;
+        }
+
         /** A number from a tree: a double in memory, its text once it has been through XML.
             Strictly rejects partial/malformed text such as "1.2.3", "1e", or "abc". */
         bool readNumber(const juce::var& value, double& out)
@@ -205,15 +255,11 @@ namespace SchematicModel
         model.name = tree.getProperty("name").toString().trim();
         model.description = tree.getProperty("description").toString();
         model.author = tree.getProperty("author").toString().trim();
-        model.kind = tree.getProperty("kind").toString();
-
-        if (const auto kinds = getModelKinds(model.type); ! kinds.contains(model.kind))
-            model.kind = kinds[0];
+        model.kind = normaliseKind(model.type, tree.getProperty("kind").toString());
 
         // The factory's namespace is never a user model's: one claiming it would shadow a
         // shipped part, or be shadowed by one added later.
-        if (model.id.isEmpty() || model.name.isEmpty() || model.id.startsWith("celine:")
-            || model.id.containsAnyOf("|; "))
+        if (model.name.isEmpty() || ! isValidUserModelId(model.id))
             return false;
 
         const auto card = tree.getChildWithName(cardTag);
@@ -307,57 +353,75 @@ namespace SchematicModel
             sendChangeMessage();
     }
 
+    bool ModelLibrary::promoteMatchingSheetLocked(const UserModel& model)
+    {
+        const auto hash = model.contentHash();
+        for (auto& slot : slots[static_cast<size_t>(model.type)])
+        {
+            if (slot.origin == Origin::sheet && slot.model.id == model.id
+                && slot.model.contentHash() == hash)
+            {
+                slot.model = model;
+                slot.origin = Origin::library;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool ModelLibrary::saveChangeLocked(const juce::String& key, bool isDelete, const juce::String& rejectDiskKey)
+    {
+        const auto prevDirty = dirtyIds;
+        const auto prevDeleted = deletedIds;
+
+        if (isDelete)
+        {
+            deletedIds.addIfNotAlreadyThere(key);
+            dirtyIds.removeString(key);
+        }
+        else
+        {
+            dirtyIds.addIfNotAlreadyThere(key);
+            deletedIds.removeString(key);
+        }
+
+        if (saveLocked(rejectDiskKey))
+            return true;
+
+        dirtyIds = prevDirty;
+        deletedIds = prevDeleted;
+        return false;
+    }
+
     bool ModelLibrary::readLocked()
     {
         if (file == juce::File{} || ! file.existsAsFile())
             return false;
 
-        const auto xml = juce::XmlDocument::parse(file);
-
-        if (xml == nullptr)
-            return false;
-
-        const auto tree = juce::ValueTree::fromXml(*xml);
-
-        if (! tree.hasType(libraryTag))
+        juce::String diskAuthor;
+        std::vector<UserModel> diskModels;
+        juce::StringArray newBaseline;
+        if (! parseLibraryFile(file, diskAuthor, diskModels, newBaseline))
             return false;
 
         bool changed = false;
 
-        if (! authorDirty)
+        if (! authorDirty && diskAuthor != author)
         {
-            const auto newAuthor = tree.getProperty("author").toString();
-            if (newAuthor != author)
-            {
-                author = newAuthor;
-                changed = true;
-            }
+            author = diskAuthor;
+            changed = true;
         }
 
-        juce::StringArray newBaseline;
         std::array<juce::StringArray, numElementTypes> inFile;
 
-        for (const auto& child : tree)
+        for (const auto& model : diskModels)
         {
-            UserModel model;
-
-            if (! UserModel::fromValueTree(child, model))
-                continue;
-
             const auto key = modelKey(model.type, model.id);
-
-            // Consistent with saveLocked(): keep the first occurrence of a duplicate (type, id).
-            if (inFile[static_cast<size_t>(model.type)].contains(model.id))
-                continue;
-
-            newBaseline.addIfNotAlreadyThere(key);
             inFile[static_cast<size_t>(model.type)].add(model.id);
 
             // Preserve local unsaved edits/deletions if a prior save failed.
             if (dirtyIds.contains(key) || deletedIds.contains(key))
                 continue;
-
-            const auto hash = model.contentHash();
 
             if (auto* existing = findLibraryLocked(model.type, model.id))
             {
@@ -369,30 +433,9 @@ namespace SchematicModel
             }
             else
             {
-                // Promote any matching Origin::sheet slot (exact id + contentHash) rather
-                // than pushing a duplicate library slot.
-                Slot* matchingSheet = nullptr;
-                for (auto& slot : slots[static_cast<size_t>(model.type)])
-                {
-                    if (slot.origin == Origin::sheet && slot.model.id == model.id
-                        && slot.model.contentHash() == hash)
-                    {
-                        matchingSheet = &slot;
-                        break;
-                    }
-                }
-
-                if (matchingSheet != nullptr)
-                {
-                    matchingSheet->model = model;
-                    matchingSheet->origin = Origin::library;
-                    changed = true;
-                }
-                else
-                {
+                if (! promoteMatchingSheetLocked(model))
                     slots[static_cast<size_t>(model.type)].push_back({model, Origin::library});
-                    changed = true;
-                }
+                changed = true;
             }
         }
 
@@ -427,29 +470,9 @@ namespace SchematicModel
 
         if (file.existsAsFile())
         {
-            const auto diskXml = juce::XmlDocument::parse(file);
-            if (diskXml == nullptr)
+            if (! parseLibraryFile(file, diskAuthor, diskModels, diskKeys))
                 return false;
-
-            const auto diskTree = juce::ValueTree::fromXml(*diskXml);
-            if (! diskTree.hasType(libraryTag))
-                return false;
-
             hasDiskTree = true;
-            diskAuthor = diskTree.getProperty("author").toString();
-
-            for (const auto& child : diskTree)
-            {
-                UserModel diskModel;
-                if (UserModel::fromValueTree(child, diskModel))
-                {
-                    const auto key = modelKey(diskModel.type, diskModel.id);
-                    if (diskKeys.contains(key))
-                        continue; // Keep the first occurrence, matching readLocked().
-                    diskKeys.add(key);
-                    diskModels.push_back(std::move(diskModel));
-                }
-            }
         }
 
         if (rejectDiskKey.isNotEmpty() && diskKeys.contains(rejectDiskKey) && ! deletedIds.contains(rejectDiskKey))
@@ -491,27 +514,9 @@ namespace SchematicModel
 
                 // Keep in-memory slots aligned with accepted disk state.
                 if (auto* existing = findLibraryLocked(diskModel.type, diskModel.id))
-                {
                     existing->model = diskModel;
-                }
-                else
-                {
-                    bool promoted = false;
-                    const auto hash = diskModel.contentHash();
-                    for (auto& slot : slots[static_cast<size_t>(diskModel.type)])
-                    {
-                        if (slot.origin == Origin::sheet && slot.model.id == diskModel.id
-                            && slot.model.contentHash() == hash)
-                        {
-                            slot.model = diskModel;
-                            slot.origin = Origin::library;
-                            promoted = true;
-                            break;
-                        }
-                    }
-                    if (! promoted)
-                        slots[static_cast<size_t>(diskModel.type)].push_back({diskModel, Origin::library});
-                }
+                else if (! promoteMatchingSheetLocked(diskModel))
+                    slots[static_cast<size_t>(diskModel.type)].push_back({diskModel, Origin::library});
             }
         }
 
@@ -776,36 +781,26 @@ namespace SchematicModel
     {
         model.name = model.name.trim();
 
-        if (! supportsLibraryModels(model.type) || model.name.isEmpty() || model.findInvalidValue() != nullptr)
+        if (! isValidLibraryCandidate(model))
             return {};
 
         if (model.author.isEmpty())
             model.author = author;
 
-        if (const auto kinds = getModelKinds(model.type); ! kinds.contains(model.kind))
-            model.kind = kinds[0];
+        model.kind = normaliseKind(model.type, model.kind);
 
         // Fresh ids practically never meet; drawn again if one does.
         do
             model.id = makeUserModelId(model.author, model.name);
-        while (model.id.startsWith("celine:") || model.id.containsAnyOf("|; ")
-               || findLocked(model.type, model.id) != nullptr);
+        while (! isValidUserModelId(model.id) || findLocked(model.type, model.id) != nullptr);
 
-        const auto key = modelKey(model.type, model.id);
-        const auto prevDirty = dirtyIds;
-        const auto prevDeleted = deletedIds;
         auto& typeSlots = slots[static_cast<size_t>(model.type)];
         const size_t prevCount = typeSlots.size();
-
         typeSlots.push_back({model, Origin::library});
-        dirtyIds.addIfNotAlreadyThere(key);
-        deletedIds.removeString(key);
 
-        if (! saveLocked())
+        if (! saveChangeLocked(modelKey(model.type, model.id), false))
         {
             typeSlots.resize(prevCount);
-            dirtyIds = prevDirty;
-            deletedIds = prevDeleted;
             return {};
         }
 
@@ -830,11 +825,10 @@ namespace SchematicModel
         auto normalised = model;
         normalised.name = normalised.name.trim();
 
-        if (! supportsLibraryModels(normalised.type) || normalised.name.isEmpty() || normalised.findInvalidValue() != nullptr)
+        if (! isValidLibraryCandidate(normalised))
             return false;
 
-        if (const auto kinds = getModelKinds(normalised.type); ! kinds.contains(normalised.kind))
-            normalised.kind = kinds[0];
+        normalised.kind = normaliseKind(normalised.type, normalised.kind);
 
         {
             const juce::ScopedLock guard(lock);
@@ -849,22 +843,14 @@ namespace SchematicModel
             if (slot->model.sameAs(normalised))
                 return true;
 
-            const auto key = modelKey(normalised.type, normalised.id);
             const auto prevModel = slot->model;
-            const auto prevDirty = dirtyIds;
-            const auto prevDeleted = deletedIds;
-
             slot->model = std::move(normalised);
-            dirtyIds.addIfNotAlreadyThere(key);
-            deletedIds.removeString(key);
 
-            if (! saveLocked())
+            if (! saveChangeLocked(modelKey(prevModel.type, prevModel.id), false))
             {
                 // Re-lookup in case saveLocked() reallocated slots before failing.
                 if (auto* restored = findLibraryLocked(prevModel.type, prevModel.id))
                     restored->model = prevModel;
-                dirtyIds = prevDirty;
-                deletedIds = prevDeleted;
                 return false;
             }
         }
@@ -883,32 +869,17 @@ namespace SchematicModel
             if (slot == nullptr || slot->origin != from)
                 return false;
 
-            if (to == Origin::library && (slot->model.name.trim().isEmpty() || slot->model.findInvalidValue() != nullptr))
+            if (to == Origin::library && ! isValidLibraryCandidate(slot->model))
                 return false;
 
             const size_t slotIndex = static_cast<size_t>(slot - typeSlots.data());
             const auto key = modelKey(type, id);
-            const auto prevDirty = dirtyIds;
-            const auto prevDeleted = deletedIds;
-
             slot->origin = to;
-            if (to == Origin::library)
-            {
-                dirtyIds.addIfNotAlreadyThere(key);
-                deletedIds.removeString(key);
-            }
-            else
-            {
-                deletedIds.addIfNotAlreadyThere(key);
-                dirtyIds.removeString(key);
-            }
 
-            if (! saveLocked(to == Origin::library ? key : juce::String{}))
+            if (! saveChangeLocked(key, to != Origin::library, to == Origin::library ? key : juce::String{}))
             {
                 // Index rather than pointer: saveLocked() may append to typeSlots before failing.
                 typeSlots[slotIndex].origin = from;
-                dirtyIds = prevDirty;
-                deletedIds = prevDeleted;
                 return false;
             }
         }
@@ -924,8 +895,7 @@ namespace SchematicModel
 
     int ModelLibrary::carry(const UserModel& model)
     {
-        if (! supportsLibraryModels(model.type) || model.id.isEmpty() || model.name.trim().isEmpty()
-            || model.id.startsWith("celine:") || model.id.containsAnyOf("|; "))
+        if (! supportsLibraryModels(model.type) || model.name.trim().isEmpty() || ! isValidUserModelId(model.id))
             return -1;
 
         const auto hash = model.contentHash();
@@ -976,7 +946,7 @@ namespace SchematicModel
             if (slot.origin == Origin::library)
                 return false;
 
-            if (slot.model.name.trim().isEmpty() || slot.model.findInvalidValue() != nullptr)
+            if (! isValidLibraryCandidate(slot.model))
                 return false;
 
             // Never silently overwrite an existing library entry sharing this id.
@@ -985,18 +955,11 @@ namespace SchematicModel
                     return false;
 
             const auto key = modelKey(type, slot.model.id);
-            const auto prevDirty = dirtyIds;
-            const auto prevDeleted = deletedIds;
-
             slot.origin = Origin::library;
-            dirtyIds.addIfNotAlreadyThere(key);
-            deletedIds.removeString(key);
 
-            if (! saveLocked(key))
+            if (! saveChangeLocked(key, false, key))
             {
-                slots[static_cast<size_t>(type)][static_cast<size_t>(slotIndex)].origin = Origin::sheet;
-                dirtyIds = prevDirty;
-                deletedIds = prevDeleted;
+                typeSlots[static_cast<size_t>(slotIndex)].origin = Origin::sheet;
                 return false;
             }
         }

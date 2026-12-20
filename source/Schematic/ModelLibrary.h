@@ -224,6 +224,8 @@ namespace SchematicModel
 
         Slot* findLocked(ElementType type, const juce::String& id);
         Slot* findLibraryLocked(ElementType type, const juce::String& id);
+        bool promoteMatchingSheetLocked(const UserModel& model);
+        bool saveChangeLocked(const juce::String& key, bool isDelete, const juce::String& rejectDiskKey = {});
 
         mutable juce::CriticalSection lock;
         std::array<std::vector<Slot>, numElementTypes> slots;

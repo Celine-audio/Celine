@@ -131,6 +131,31 @@ namespace Celine
             styleKindBox(box);
         }
 
+        /** Draws single-line text vertically centred on its real cap height at `midY`,
+            truncating with "..." when `maxWidth > 0`. */
+        void drawCapCentredText(juce::Graphics& g, const juce::Font& font, const juce::String& text,
+                                float x, float midY, juce::Colour colour, bool rightAlign = false,
+                                float maxWidth = 0.0f)
+        {
+            auto display = text;
+            if (maxWidth > 0.0f && juce::GlyphArrangement::getStringWidth(font, display) > maxWidth)
+            {
+                constexpr const char* ellipsis = "...";
+                while (display.isNotEmpty()
+                       && juce::GlyphArrangement::getStringWidth(font, display + ellipsis) > maxWidth)
+                    display = display.dropLastCharacters(1);
+                display = display.trimEnd() + ellipsis;
+            }
+
+            const float drawX = rightAlign
+                                    ? x - juce::GlyphArrangement::getStringWidth(font, display)
+                                    : x;
+            juce::GlyphArrangement glyphs;
+            glyphs.addLineOfText(font, display, drawX, midY + Ui::capHeight(font) * 0.5f);
+            g.setColour(colour);
+            glyphs.draw(g);
+        }
+
         /** A word in a small field: ADD. */
         void drawWordButton(juce::Graphics& g, juce::Rectangle<float> area, const juce::String& word, bool filled,
                             bool hovered, bool down)
@@ -187,21 +212,10 @@ namespace Celine
 
             const auto countArea = area.removeFromRight(40.0f);
             const float midY = area.getCentreY();
-
-            const auto nameFont = Ui::medium(10.5f);
-            juce::GlyphArrangement nameGlyphs;
-            nameGlyphs.addLineOfText(nameFont, typeTitle(type), area.getX() + 4.0f, midY + Ui::capHeight(nameFont) * 0.5f);
-            g.setColour(selected ? Theme::phInk() : Theme::phDim());
-            nameGlyphs.draw(g);
-
-            const auto countFont = Ui::mono(7.4f);
-            const auto countText = juce::String(count);
-            const float countW = juce::GlyphArrangement::getStringWidth(countFont, countText);
-            juce::GlyphArrangement countGlyphs;
-            countGlyphs.addLineOfText(countFont, countText, countArea.getRight() - 12.0f - countW,
-                                      midY + Ui::capHeight(countFont) * 0.5f);
-            g.setColour(Theme::phDim());
-            countGlyphs.draw(g);
+            drawCapCentredText(g, Ui::medium(10.5f), typeTitle(type), area.getX() + 4.0f, midY,
+                               selected ? Theme::phInk() : Theme::phDim());
+            drawCapCentredText(g, Ui::mono(7.4f), juce::String(count), countArea.getRight() - 12.0f, midY,
+                               Theme::phDim(), true);
         }
 
         ElementType type;
@@ -443,10 +457,7 @@ namespace Celine
                 const bool differs = modelSlot >= 0 && library.differsFromLibrary(model.type, modelSlot);
                 const bool matchesLibrary = ! differs && modelSlot >= 0
                                          && library.findLibrarySlot(model.type, model.id) >= 0;
-                const std::pair<ElementType, int> slotKey { model.type, modelSlot };
-                const bool alreadyHandled = std::find(panel.pendingAddedSlots.begin(),
-                                                      panel.pendingAddedSlots.end(), slotKey)
-                                            != panel.pendingAddedSlots.end();
+                const bool alreadyHandled = panel.isSlotPendingAdd(model.type, modelSlot);
                 other.setEnabled(! alreadyHandled);
                 other.setTooltip(differs        ? "Add to your library as a separate model"
                                : matchesLibrary ? "Use the matching model in your library"
@@ -457,9 +468,7 @@ namespace Celine
                 };
                 other.onClick = [this]
                 {
-                    const std::pair<ElementType, int> clickedKey { model.type, modelSlot };
-                    if (std::find(panel.pendingAddedSlots.begin(), panel.pendingAddedSlots.end(), clickedKey)
-                        != panel.pendingAddedSlots.end())
+                    if (panel.isSlotPendingAdd(model.type, modelSlot))
                         return;
 
                     bool handled = false;
@@ -473,7 +482,7 @@ namespace Celine
                     // Guard against double-clicking even across refreshes until the row leaves brought.
                     if (handled)
                     {
-                        panel.pendingAddedSlots.push_back(clickedKey);
+                        panel.pendingAddedSlots.emplace_back(model.type, modelSlot);
                         other.setEnabled(false);
                     }
                 };
@@ -1678,6 +1687,20 @@ namespace Celine
         return true;
     }
 
+    bool ModelLibraryPanel::isSlotPendingAdd(ElementType type, int slot) const
+    {
+        const std::pair<ElementType, int> key { type, slot };
+        return std::find(pendingAddedSlots.begin(), pendingAddedSlots.end(), key) != pendingAddedSlots.end();
+    }
+
+    void ModelLibraryPanel::reportSheetKeepFailure(const UserModel& model)
+    {
+        if (const auto* bad = model.findInvalidValue())
+            setStatus("Cannot add " + model.name + ". " + describeSpiceRange(*bad) + ".", StatusKind::error);
+        else
+            setStatus("Could not add " + model.name + ".", StatusKind::error);
+    }
+
     bool ModelLibraryPanel::keepModel(const juce::String& modelId)
     {
         const auto model = lookupModel(modelId);
@@ -1687,10 +1710,7 @@ namespace Celine
 
         if (! ModelLibrary::instance().keep(shownType, modelId))
         {
-            if (const auto* bad = model->findInvalidValue())
-                setStatus("Cannot add " + model->name + ". " + describeSpiceRange(*bad) + ".", StatusKind::error);
-            else
-                setStatus("Could not add " + model->name + ".", StatusKind::error);
+            reportSheetKeepFailure(*model);
             return false;
         }
 
@@ -1733,10 +1753,7 @@ namespace Celine
                 return true;
             }
 
-            if (const auto* bad = model->findInvalidValue())
-                setStatus("Cannot add " + model->name + ". " + describeSpiceRange(*bad) + ".", StatusKind::error);
-            else
-                setStatus("Could not add " + model->name + ".", StatusKind::error);
+            reportSheetKeepFailure(*model);
             return false;
         }
 
@@ -1846,24 +1863,9 @@ namespace Celine
 
         const float textX = dot.getRight() + 8.0f;
         const float maxTextWidth = juce::jmax(0.0f, rightX - textX);
-        const auto font = Ui::medium(9.5f);
-        g.setFont(font);
-        g.setColour(statusKind == StatusKind::info ? Theme::phDim() : barColour);
-
-        auto display = status;
-        if (juce::GlyphArrangement::getStringWidth(font, display) > maxTextWidth)
-        {
-            constexpr const char* ellipsis = "...";
-            while (display.isNotEmpty()
-                   && juce::GlyphArrangement::getStringWidth(font, display + ellipsis) > maxTextWidth)
-                display = display.dropLastCharacters(1);
-            display = display.trimEnd() + ellipsis;
-        }
-
-        const float baselineY = midY + Ui::capHeight(font) * 0.5f;
-        juce::GlyphArrangement glyphs;
-        glyphs.addLineOfText(font, display, textX, baselineY);
-        glyphs.draw(g);
+        drawCapCentredText(g, Ui::medium(9.5f), status, textX, midY,
+                           statusKind == StatusKind::info ? Theme::phDim() : barColour,
+                           false, maxTextWidth);
     }
 
     void ModelLibraryPanel::paintOverChildren(juce::Graphics& g)
