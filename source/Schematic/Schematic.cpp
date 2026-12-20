@@ -930,23 +930,25 @@ namespace SchematicModel
         // A copy of every library model the parts use, so the sheet builds on a machine whose
         // library lacks them. Last, after the wires: a build from before the library reads
         // the elements and wires it knows and passes over the rest.
-        if (const auto ids = getUserModelIds(); ! ids.isEmpty())
+        juce::ValueTree models("MODELS");
+        juce::StringArray writtenIds;
+
+        for (const auto& element : elements)
         {
-            juce::ValueTree models("MODELS");
+            if (! isUserModelIndex(element.type, element.modelIndex) || element.unresolvedModelId.isNotEmpty())
+                continue;
 
-            for (const auto& element : elements)
+            const auto model = ModelLibrary::instance().get(element.type, element.modelIndex - getFactoryModelCount(element.type));
+
+            if (model.has_value() && ! writtenIds.contains(model->id))
             {
-                if (! isUserModelIndex(element.type, element.modelIndex) || element.unresolvedModelId.isNotEmpty())
-                    continue;
-
-                const auto model = ModelLibrary::instance().get(element.type, element.modelIndex - getFactoryModelCount(element.type));
-
-                if (model.has_value() && ! models.getChildWithProperty("id", model->id).isValid())
-                    models.appendChild(model->toValueTree(), nullptr);
+                writtenIds.add(model->id);
+                models.appendChild(model->toValueTree(), nullptr);
             }
-
-            tree.appendChild(models, nullptr);
         }
+
+        if (models.getNumChildren() > 0)
+            tree.appendChild(models, nullptr);
 
         return tree;
     }
@@ -989,7 +991,7 @@ namespace SchematicModel
             auto& library = ModelLibrary::instance();
             const int slot = library.carry(model);
 
-            if (library.getOrigin(model.type, slot) == ModelLibrary::Origin::sheet)
+            if (slot >= 0 && library.getOrigin(model.type, slot) == ModelLibrary::Origin::sheet)
                 carriedOnly.add(model.id);
         }
 

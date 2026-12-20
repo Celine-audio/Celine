@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The inspector's shortcut list: the accent part, laid over the grey drawing in the same 14 by 16 viewBox. The wheel, over mouse-wheel-body.svg.
+     Monochrome: colour is ignored, the app recolours it (Icons.h). -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -8 14 16" width="14" height="16">
+  <rect x="6" y="-5" width="2" height="2.6" rx="1" fill="#000"/>
+</svg>

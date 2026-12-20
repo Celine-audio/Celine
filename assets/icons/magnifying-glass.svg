@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Search.
+     Toolbar convention: 24x24 viewBox, monochrome. Colour is ignored - the app
+     recolours the whole drawable to match the theme (Icons::draw). -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
+  <g fill="none" stroke="#000" stroke-width="2.4" stroke-linecap="round">
+    <circle cx="10.5" cy="10.5" r="6.5"/>
+    <path d="M15.5 15.5l5 5"/>
+  </g>
+</svg>

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "ui/Icons.h"
 #include "PresetLibrary.h"
 #include "Schematic/SchematicHistory.h"
 #include "ui/PluginLookAndFeel.h"
@@ -362,7 +363,7 @@ private:
     };
 
     /** Clean LEAN Undo / Redo button inside UndoBar: spaced uppercase typography when
-        the palette is unfolded, compact directional chevrons when folded. */
+        the palette is unfolded, the undo and redo icons when folded. */
     class UndoActionButton : public Celine::IconButton
     {
     public:
@@ -392,23 +393,8 @@ private:
                 return;
             }
 
-            // Folded palette (~22 px per half): draw a minimal hairline chevron arrow.
-            const auto c = b.getCentre();
-            juce::Path chevron;
-            if (isUndo)
-            {
-                chevron.startNewSubPath (c.x + 2.0f, c.y - 3.5f);
-                chevron.lineTo (c.x - 2.0f, c.y);
-                chevron.lineTo (c.x + 2.0f, c.y + 3.5f);
-            }
-            else
-            {
-                chevron.startNewSubPath (c.x - 2.0f, c.y - 3.5f);
-                chevron.lineTo (c.x + 2.0f, c.y);
-                chevron.lineTo (c.x - 2.0f, c.y + 3.5f);
-            }
-            g.setColour (ink);
-            g.strokePath (chevron, juce::PathStrokeType (1.4f, juce::PathStrokeType::mitered, juce::PathStrokeType::rounded));
+            // Folded palette (~22 px per half): the undo and redo icons.
+            Celine::Icons::draw (g, isUndo ? "undo.svg" : "redo.svg", b, 12.0f, ink);
         }
 
     private:
@@ -517,6 +503,10 @@ private:
     };
 
     ActionDismisser actionDismisser;
+
+    /** Keeps every icon's tinted copy while the window is open, so none is read again on
+        every paint (Icons.h). */
+    Celine::Icons::Keeper icons;
     Celine::ElementInspector inspector;
 
     /** The last build's messages. */

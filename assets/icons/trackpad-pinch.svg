@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The inspector's shortcut list: the accent part, laid over the grey drawing in the same 14 by 16 viewBox. Two fingers spreading, over trackpad.svg.
+     Monochrome: colour is ignored, the app recolours it (Icons.h). -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -8 14 16" width="14" height="16">
+  <path d="M4.6 1.9L6 0.5M9.4 -1.9L8 -0.5" fill="none" stroke="#000" stroke-width="1.1" stroke-linecap="round"/>
+  <g fill="#000">
+    <circle cx="4" cy="2.5" r="1.1"/>
+    <circle cx="10" cy="-2.5" r="1.1"/>
+  </g>
+</svg>

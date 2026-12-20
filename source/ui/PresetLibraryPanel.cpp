@@ -1,4 +1,5 @@
 #include "PresetLibraryPanel.h"
+#include "Icons.h"
 
 #include <CelineUI/Lean/Controls.h>
 
@@ -38,19 +39,7 @@ namespace Celine
         /** Chevron: down when open, right when closed. */
         void drawChevron (juce::Graphics& g, juce::Rectangle<float> box, bool open, juce::Colour colour)
         {
-            const auto reach = juce::jmin (box.getWidth(), box.getHeight()) * 0.3f;
-
-            juce::Path chevron;
-            chevron.startNewSubPath (-reach, -reach * 0.55f);
-            chevron.lineTo (0.0f, reach * 0.55f);
-            chevron.lineTo (reach, -reach * 0.55f);
-
-            chevron.applyTransform (juce::AffineTransform::rotation (open ? 0.0f : -juce::MathConstants<float>::halfPi)
-                                        .translated (box.getCentre()));
-
-            g.setColour (colour);
-            g.strokePath (chevron, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved,
-                                                         juce::PathStrokeType::rounded));
+            Icons::draw (g, "chevron-right.svg", box, 10.0f, colour, 1.0f, open ? 1 : 0);
         }
 
         /** Natural order: "Bass 9" before "Bass 10". */
@@ -663,11 +652,8 @@ namespace Celine
     {
         // Magnifying glass, drawn over the search field.
         const auto field = search.getBounds().toFloat();
-        const auto lens = juce::Rectangle<float> (9.0f, 9.0f).withCentre ({ field.getX() + 13.0f, field.getCentreY() - 1.0f });
-
-        g.setColour (Theme::comment());
-        g.drawEllipse (lens, 1.5f);
-        g.drawLine (lens.getRight() - 1.5f, lens.getBottom() - 1.5f, lens.getRight() + 2.5f, lens.getBottom() + 2.5f, 1.6f);
+        const auto lens = juce::Rectangle<float> (14.0f, 14.0f).withCentre ({ field.getX() + 14.0f, field.getCentreY() });
+        Icons::draw (g, "magnifying-glass.svg", lens, 13.0f, Theme::comment());
     }
 
     void PresetLibraryPanel::resized()

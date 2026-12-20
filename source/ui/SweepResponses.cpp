@@ -1,4 +1,5 @@
 #include "SweepResponses.h"
+#include "Icons.h"
 
 #include "PluginLookAndFeel.h"
 #include <CelineUI/Theme.h>
@@ -163,28 +164,15 @@ namespace Celine
             // The pencil icon on saved rows, to rename the response.
             if (! isLatest())
             {
-                const auto pen = editArea().toFloat().withSizeKeepingCentre (9.0f, 9.0f).withY (7.5f);
+                const auto pen = editArea().toFloat().withSizeKeepingCentre (11.0f, 11.0f).withY (6.5f);
                 const bool overEdit = over && editArea().contains (getMouseXYRelative());
-                g.setColour (overEdit ? Theme::phInk() : Theme::phDim());
-
-                const float x0 = pen.getX(), y0 = pen.getY(), x1 = pen.getRight(), y1 = pen.getBottom();
-                juce::Path pencil;
-                pencil.startNewSubPath (x0, y1);
-                pencil.lineTo (x0 + 2.8f, y1 - 0.5f);
-                pencil.lineTo (x1, y0 + 2.3f);
-                pencil.lineTo (x1 - 2.3f, y0);
-                pencil.lineTo (x0 + 0.5f, y1 - 2.8f);
-                pencil.closeSubPath();
-                g.strokePath (pencil, juce::PathStrokeType (1.1f, juce::PathStrokeType::mitered, juce::PathStrokeType::rounded));
-                g.drawLine (x1 - 3.6f, y0 + 1.3f, x1 - 1.3f, y0 + 3.6f, 1.0f);
+                Icons::draw (g, "pencil.svg", pen, 11.0f, overEdit ? Theme::phInk() : Theme::phDim());
             }
 
             // The cross, bright under the pointer.
-            const auto cross = removeArea().toFloat().withSizeKeepingCentre (8.0f, 8.0f).withY (8.0f);
+            const auto cross = removeArea().toFloat().withSizeKeepingCentre (11.0f, 11.0f).withY (6.5f);
             const bool overCross = over && removeArea().contains (getMouseXYRelative());
-            g.setColour (overCross ? Theme::danger() : Theme::phDim());
-            g.drawLine ({ cross.getTopLeft(), cross.getBottomRight() }, 1.3f);
-            g.drawLine ({ cross.getTopRight(), cross.getBottomLeft() }, 1.3f);
+            Icons::draw (g, "xmark-solid-full.svg", cross, 11.0f, overCross ? Theme::danger() : Theme::phDim());
         }
 
         void mouseMove (const juce::MouseEvent&) override { repaint(); }

@@ -35,6 +35,7 @@ namespace Celine
             MosfetN, MosfetP, PowerAmp,
             Probe,
             LfoSine, LfoTriangle, LfoSquare, CurrentSource,
+            Wire,
             count,
         };
 
@@ -52,6 +53,7 @@ namespace Celine
             "mosfet-n", "mosfet-p", "power-amp",
             "probe",
             "lfo-sine", "lfo-triangle", "lfo-square", "current-source",
+            "wire",
         };
 
         static_assert(std::size(assetNames) == (size_t) assetCount,
@@ -554,6 +556,15 @@ namespace Celine
     } // namespace
 
     //==========================================================================
+
+    const SymbolArtwork* getSymbolArtwork(const juce::String& assetName)
+    {
+        for (int asset = 0; asset < assetCount; ++asset)
+            if (assetName == assetNames[asset])
+                return &cached(asset);
+
+        return nullptr;
+    }
 
     const SymbolArtwork* getSymbolArtwork(const Element& element)
     {

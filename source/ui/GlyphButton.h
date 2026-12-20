@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Icons.h"
 #include <CelineUI/Theme.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -32,12 +33,8 @@ namespace Celine
             }
 
             // At the end of its range a stepper's glyph fades: there is nowhere to go.
-            const auto c = bounds.getCentre();
-            const float weight = 1.6f;
-            g.setColour (Theme::textOnPanel().withAlpha (! live ? 0.25f : highlighted || down ? 0.95f : 0.7f));
-            g.fillRect (juce::Rectangle<float> (size, weight).withCentre (c));
-            if (plus)
-                g.fillRect (juce::Rectangle<float> (weight, size).withCentre (c));
+            Icons::draw (g, plus ? "plus-solid-full.svg" : "minus-solid-full.svg", bounds, size,
+                         Theme::textOnPanel(), ! live ? 0.25f : highlighted || down ? 0.95f : 0.7f);
         }
 
     private:

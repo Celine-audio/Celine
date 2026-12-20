@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The inspector's shortcut list, drawn at 1:1 in a 14 by 16 box centred on the row. The grey part; its accent part is the file of the same drawing it is laid over, so the two must share this viewBox. A mouse with a wheel: body and the line under the buttons.
+     Monochrome: colour is ignored, the app recolours it (Icons.h). -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -8 14 16" width="14" height="16">
+  <rect x="2.5" y="-6.5" width="9" height="11.5" rx="4.5" fill="none" stroke="#000" stroke-width="1"/>
+  <rect x="2.5" y="-2" width="9" height="1" fill="#000"/>
+</svg>

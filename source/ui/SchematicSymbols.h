@@ -140,6 +140,11 @@ namespace Celine
         static void drawPreview(juce::Graphics& g, SchematicModel::ElementType type, juce::Rectangle<float> area,
                                 juce::Colour colour);
 
+        /** A symbol that is no part's (the palette's Wire, assets/icons/elements/wire.svg),
+            drawn at the scale and weight drawPreview gives the parts, centred in `area`. */
+        static void drawArtworkPreview(juce::Graphics& g, const juce::String& assetName, juce::Rectangle<float> area,
+                                       juce::Colour colour);
+
         /** The line width drawPreview uses in `area`, for things drawn beside the previews
             (the palette's wire). */
         static float previewLineWidth(juce::Rectangle<float> area);

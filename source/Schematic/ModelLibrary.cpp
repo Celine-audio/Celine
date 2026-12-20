@@ -177,6 +177,7 @@ namespace SchematicModel
 
     void ModelLibrary::useFile(const juce::File& newFile)
     {
+        bool changed = false;
         {
             const juce::ScopedLock guard(lock);
 
@@ -184,10 +185,12 @@ namespace SchematicModel
                 return;
 
             file = newFile;
-            readLocked();
+            fileStamp = {};
+            changed = readLocked();
         }
 
-        sendChangeMessage();
+        if (changed)
+            sendChangeMessage();
     }
 
     juce::File ModelLibrary::getFile() const
@@ -198,30 +201,47 @@ namespace SchematicModel
 
     void ModelLibrary::refreshFromDisk()
     {
+        bool changed = false;
         {
             const juce::ScopedLock guard(lock);
-            readLocked();
+
+            if (file == juce::File{} || ! file.existsAsFile())
+                return;
+
+            if (file.getLastModificationTime() == fileStamp)
+                return;
+
+            changed = readLocked();
         }
 
-        sendChangeMessage();
+        if (changed)
+            sendChangeMessage();
     }
 
-    void ModelLibrary::readLocked()
+    bool ModelLibrary::readLocked()
     {
         if (file == juce::File{} || ! file.existsAsFile())
-            return;
+            return false;
 
+        fileStamp = file.getLastModificationTime();
         const auto xml = juce::XmlDocument::parse(file);
 
         if (xml == nullptr)
-            return;
+            return false;
 
         const auto tree = juce::ValueTree::fromXml(*xml);
 
         if (! tree.hasType(libraryTag))
-            return;
+            return false;
 
-        author = tree.getProperty("author").toString();
+        bool changed = false;
+        const auto newAuthor = tree.getProperty("author").toString();
+
+        if (newAuthor != author)
+        {
+            author = newAuthor;
+            changed = true;
+        }
 
         std::array<juce::StringArray, numElementTypes> inFile;
 
@@ -236,12 +256,17 @@ namespace SchematicModel
 
             if (auto* existing = findLocked(model.type, model.id))
             {
-                existing->model = model;
-                existing->origin = Origin::library;
+                if (existing->origin != Origin::library || ! existing->model.sameAs(model))
+                {
+                    existing->model = model;
+                    existing->origin = Origin::library;
+                    changed = true;
+                }
             }
             else
             {
                 slots[static_cast<size_t>(model.type)].push_back({model, Origin::library});
+                changed = true;
             }
         }
 
@@ -250,13 +275,18 @@ namespace SchematicModel
         for (size_t t = 0; t < slots.size(); ++t)
             for (auto& slot : slots[t])
                 if (slot.origin == Origin::library && ! inFile[t].contains(slot.model.id))
+                {
                     slot.origin = Origin::sheet;
+                    changed = true;
+                }
+
+        return changed;
     }
 
-    void ModelLibrary::saveLocked() const
+    bool ModelLibrary::saveLocked() const
     {
         if (file == juce::File{})
-            return;
+            return false;
 
         juce::ValueTree tree(libraryTag);
         tree.setProperty("author", author, nullptr);
@@ -266,10 +296,13 @@ namespace SchematicModel
                 if (slot.origin == Origin::library)
                     tree.appendChild(slot.model.toValueTree(), nullptr);
 
-        file.getParentDirectory().createDirectory();
+        if (! file.getParentDirectory().createDirectory())
+            return false;
 
         if (const auto xml = tree.createXml())
-            xml->writeTo(file);
+            return xml->writeTo(file);
+
+        return false;
     }
 
     void ModelLibrary::resetForTesting(const juce::File& newFile)
@@ -282,6 +315,7 @@ namespace SchematicModel
 
             author.clear();
             file = newFile;
+            fileStamp = {};
             readLocked();
         }
 
@@ -341,28 +375,38 @@ namespace SchematicModel
         return -1;
     }
 
-    std::vector<UserModel> ModelLibrary::getLibraryModels(ElementType type) const
+    int ModelLibrary::getLibraryModelCount(ElementType type) const
+    {
+        const juce::ScopedLock guard(lock);
+        int count = 0;
+
+        for (const auto& slot : slots[static_cast<size_t>(type)])
+            if (slot.origin == Origin::library)
+                ++count;
+
+        return count;
+    }
+
+    std::vector<UserModel> ModelLibrary::getModelsWithOrigin(ElementType type, Origin origin) const
     {
         const juce::ScopedLock guard(lock);
         std::vector<UserModel> models;
 
         for (const auto& slot : slots[static_cast<size_t>(type)])
-            if (slot.origin == Origin::library)
+            if (slot.origin == origin)
                 models.push_back(slot.model);
 
         return models;
     }
 
+    std::vector<UserModel> ModelLibrary::getLibraryModels(ElementType type) const
+    {
+        return getModelsWithOrigin(type, Origin::library);
+    }
+
     std::vector<UserModel> ModelLibrary::getSheetModels(ElementType type) const
     {
-        const juce::ScopedLock guard(lock);
-        std::vector<UserModel> models;
-
-        for (const auto& slot : slots[static_cast<size_t>(type)])
-            if (slot.origin == Origin::sheet)
-                models.push_back(slot.model);
-
-        return models;
+        return getModelsWithOrigin(type, Origin::sheet);
     }
 
     //==========================================================================
@@ -389,7 +433,8 @@ namespace SchematicModel
             while (findLocked(model.type, model.id) != nullptr);
 
             slots[static_cast<size_t>(model.type)].push_back({model, Origin::library});
-            saveLocked();
+            if (saveLocked())
+                fileStamp = file.getLastModificationTime();
             id = model.id;
         }
 
@@ -399,25 +444,49 @@ namespace SchematicModel
 
     bool ModelLibrary::update(const UserModel& model)
     {
-        if (model.name.trim().isEmpty() || model.findInvalidValue() != nullptr)
+        auto normalised = model;
+        normalised.name = normalised.name.trim();
+
+        if (! supportsLibraryModels(normalised.type) || normalised.name.isEmpty() || normalised.findInvalidValue() != nullptr)
             return false;
+
+        if (const auto kinds = getModelKinds(normalised.type); ! kinds.contains(normalised.kind))
+            normalised.kind = kinds[0];
 
         {
             const juce::ScopedLock guard(lock);
-            auto* slot = findLocked(model.type, model.id);
+            auto* slot = findLocked(normalised.type, normalised.id);
 
             if (slot == nullptr || slot->origin != Origin::library)
                 return false;
 
-            if (slot->model.sameAs(model))
+            // The id, type and author stay as they were made.
+            normalised.author = slot->model.author;
+
+            if (slot->model.sameAs(normalised))
                 return true;
 
-            // The id, type and author stay as they were made.
-            slot->model.name = model.name.trim();
-            slot->model.description = model.description;
-            slot->model.kind = model.kind;
-            slot->model.parameters = model.parameters;
-            saveLocked();
+            slot->model = std::move(normalised);
+            if (saveLocked())
+                fileStamp = file.getLastModificationTime();
+        }
+
+        sendChangeMessage();
+        return true;
+    }
+
+    bool ModelLibrary::setOrigin(ElementType type, const juce::String& id, Origin from, Origin to)
+    {
+        {
+            const juce::ScopedLock guard(lock);
+            auto* slot = findLocked(type, id);
+
+            if (slot == nullptr || slot->origin != from)
+                return false;
+
+            slot->origin = to;
+            if (saveLocked())
+                fileStamp = file.getLastModificationTime();
         }
 
         sendChangeMessage();
@@ -426,23 +495,14 @@ namespace SchematicModel
 
     bool ModelLibrary::remove(ElementType type, const juce::String& id)
     {
-        {
-            const juce::ScopedLock guard(lock);
-            auto* slot = findLocked(type, id);
-
-            if (slot == nullptr || slot->origin != Origin::library)
-                return false;
-
-            slot->origin = Origin::sheet;
-            saveLocked();
-        }
-
-        sendChangeMessage();
-        return true;
+        return setOrigin(type, id, Origin::library, Origin::sheet);
     }
 
     int ModelLibrary::carry(const UserModel& model)
     {
+        if (! supportsLibraryModels(model.type))
+            return -1;
+
         int slot = -1;
         {
             const juce::ScopedLock guard(lock);
@@ -462,19 +522,7 @@ namespace SchematicModel
 
     bool ModelLibrary::keep(ElementType type, const juce::String& id)
     {
-        {
-            const juce::ScopedLock guard(lock);
-            auto* slot = findLocked(type, id);
-
-            if (slot == nullptr || slot->origin == Origin::library)
-                return false;
-
-            slot->origin = Origin::library;
-            saveLocked();
-        }
-
-        sendChangeMessage();
-        return true;
+        return setOrigin(type, id, Origin::sheet, Origin::library);
     }
 
     juce::String ModelLibrary::getAuthor() const
@@ -491,7 +539,8 @@ namespace SchematicModel
             return;
 
         author = newAuthor.trim();
-        saveLocked();
+        if (saveLocked())
+            fileStamp = file.getLastModificationTime();
     }
 
     //==========================================================================

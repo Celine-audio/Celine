@@ -129,6 +129,9 @@ namespace SchematicModel
         /** The slot holding `id`, or -1. */
         int find(ElementType type, const juce::String& id) const;
 
+        /** The number of library models of a type, without copying them. */
+        int getLibraryModelCount(ElementType type) const;
+
         /** The library models of a type, in the order they were made. */
         std::vector<UserModel> getLibraryModels(ElementType type) const;
 
@@ -172,16 +175,20 @@ namespace SchematicModel
         };
 
         /** Writes the library models and the author. Called with the lock held. */
-        void saveLocked() const;
+        bool saveLocked() const;
 
-        /** Reads the file into the slots. Called with the lock held. */
-        void readLocked();
+        /** Reads the file into the slots. Returns true if anything changed. Called with the lock held. */
+        bool readLocked();
+
+        std::vector<UserModel> getModelsWithOrigin(ElementType type, Origin origin) const;
+        bool setOrigin(ElementType type, const juce::String& id, Origin from, Origin to);
 
         Slot* findLocked(ElementType type, const juce::String& id);
 
         mutable juce::CriticalSection lock;
         std::array<std::vector<Slot>, numElementTypes> slots;
         juce::File file;
+        juce::Time fileStamp;
         juce::String author;
     };
 } // namespace SchematicModel

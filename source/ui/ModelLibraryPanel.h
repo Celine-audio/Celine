@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Icons.h"
+
 #include "Lean.h"
 #include "Schematic/ModelLibrary.h"
 
@@ -135,6 +137,10 @@ namespace Celine
         void changeListenerCallback(juce::ChangeBroadcaster*) override;
 
         void setStatus(const juce::String& text, bool isError);
+        void storeAuthor();
+        void scheduleRefresh();
+        Row* findRow(const juce::String& modelId) const;
+        std::optional<SchematicModel::UserModel> lookupModel(const juce::String& modelId) const;
         bool duplicateRow(const Row& row);
         void showHint();
         void layOutTable();
@@ -145,6 +151,7 @@ namespace Celine
         {
             juce::String title, tooltip, key;
             int width = 0;
+            const SchematicModel::SpiceParameter* parameter = nullptr;
         };
 
         std::vector<Column> columns() const;
@@ -163,6 +170,9 @@ namespace Celine
         juce::Rectangle<int> topBar, typeList, statusArea, tableArea;
 
         juce::Label authorCaption;
+        /** Keeps the icons' tinted copies while the panel is (Icons.h). */
+        Icons::Keeper icons;
+
         LibraryField authorField;
         Ui::PaintedButton closeButton { "Close the library" };
 

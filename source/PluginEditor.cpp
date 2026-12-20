@@ -2618,6 +2618,13 @@ void PluginEditor::releaseLibraryField (juce::Component* clicked)
         || (clicked != nullptr && focused->isParentOf (clicked)))
         return;
 
+    // Clicking directly from one library text field into another should let the target field
+    // take focus without bouncing through the canvas.
+    if (clicked != nullptr && libraryPanel.isParentOf (clicked)
+        && (dynamic_cast<juce::TextEditor*> (clicked) != nullptr
+            || clicked->findParentComponentOfClass<juce::TextEditor>() != nullptr))
+        return;
+
     if (canvas.isShowing())
         canvas.grabKeyboardFocus();
     else

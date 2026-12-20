@@ -55,9 +55,15 @@ TEST_CASE ("Every part resolves to artwork that exists", "[artwork][gui]")
             }
         }
 
+        // The palette's Wire is no part's: it is looked up by its name.
+        if (artwork == nullptr && name == "wire")
+            artwork = getSymbolArtwork (name);
+
         REQUIRE (artwork != nullptr);
         CHECK (! artwork->isEmpty());
     }
+
+    CHECK (getSymbolArtwork (juce::String ("no-such-symbol")) == nullptr);
 }
 
 TEST_CASE ("Every element type draws something", "[artwork][gui]")

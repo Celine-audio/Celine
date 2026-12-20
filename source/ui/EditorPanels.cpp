@@ -1,4 +1,5 @@
 #include "EditorPanels.h"
+#include "Icons.h"
 
 #include <numeric>
 
@@ -198,18 +199,8 @@ namespace Celine
 
             if (isWire)
             {
-                // An elbow, as the wire tool draws.
-                const auto area = symbolArea.reduced(7.0f);
-                juce::Path elbow;
-                elbow.startNewSubPath(area.getX(), area.getBottom());
-                elbow.lineTo(area.getCentreX(), area.getBottom());
-                elbow.lineTo(area.getCentreX(), area.getY());
-                elbow.lineTo(area.getRight(), area.getY());
-
-                g.setColour(ink);
-                g.strokePath(elbow, juce::PathStrokeType(SymbolPainter::previewLineWidth(symbolArea),
-                                                         juce::PathStrokeType::mitered,
-                                                         juce::PathStrokeType::rounded));
+                // An elbow, as the wire tool draws: a symbol like the parts' (elements/wire.svg).
+                SymbolPainter::drawArtworkPreview(g, "wire", symbolArea, ink);
             }
             else
             {
@@ -294,20 +285,7 @@ namespace Celine
             }
 
             // A chevron pointing the way the panel will move.
-            const auto centre = bounds.getCentre();
-            const float half = 4.0f;
-            const float reach = 2.5f;
-            const float pointX = collapsed ? centre.x + reach : centre.x - reach;
-            const float backX = collapsed ? centre.x - reach : centre.x + reach;
-
-            juce::Path chevron;
-            chevron.startNewSubPath(backX, centre.y - half);
-            chevron.lineTo(pointX, centre.y);
-            chevron.lineTo(backX, centre.y + half);
-
-            g.setColour(Theme::textOnPanel());
-            g.strokePath(chevron, juce::PathStrokeType(1.5f, juce::PathStrokeType::curved,
-                                                       juce::PathStrokeType::rounded));
+            Icons::draw(g, "chevron-right.svg", bounds, 10.0f, Theme::textOnPanel(), 1.0f, collapsed ? 0 : 2);
         }
 
        private:
@@ -499,6 +477,7 @@ namespace Celine
         cells.reserve(static_cast<size_t>(entries.size()));
 
         // The Library, last, takes a row of its own, both columns wide.
+        jassert(! entries.isEmpty() && entries.getLast()->isLibrary);
         const int parts = entries.size() - 1;
 
         for (int i = 0; i < parts; ++i)
@@ -1831,24 +1810,43 @@ namespace Celine
         float drawKeycap(juce::Graphics& g, const juce::String& key, juce::Point<float> at)
         {
             const auto font = Fonts::font(Fonts::Weight::MonoBold, 11.2f);
-            const float width = juce::jmax(16.0f, juce::GlyphArrangement::getStringWidth(font, key) + 7.0f);
+
+            // A modifier symbol and its letter are set apart: the mono face has no command
+            // sign, and the one it falls back on runs into the letter.
+            const juce::String command = juce::String::fromUTF8("\xe2\x8c\x98");
+            const bool modified = key.startsWith(command) && key.length() > 1;
+            const auto first = modified ? command : key;
+            const auto rest = modified ? key.substring(1) : juce::String();
+            constexpr float modifierGap = 2.5f;
+
+            const float firstWidth = juce::GlyphArrangement::getStringWidth(font, first);
+            const float restWidth = modified ? modifierGap + juce::GlyphArrangement::getStringWidth(font, rest) : 0.0f;
+            const float width = juce::jmax(16.0f, firstWidth + restWidth + 7.0f);
             const auto cap = juce::Rectangle<float>(at.x, at.y - 7.0f, width, 14.0f);
 
             g.setColour(Theme::phControl());
             g.fillRect(cap);
             g.setColour(Theme::phFaint());
             g.drawRect(cap, 1.0f);
-            Ui::text(g, key, cap, font, Theme::phInk(), juce::Justification::centred);
+
+            if (! modified)
+            {
+                Ui::text(g, key, cap, font, Theme::phInk(), juce::Justification::centred);
+                return width;
+            }
+
+            auto inside = cap.withSizeKeepingCentre(firstWidth + restWidth, cap.getHeight());
+            Ui::text(g, first, inside.removeFromLeft(firstWidth), font, Theme::phInk(), juce::Justification::centred);
+            inside.removeFromLeft(modifierGap);
+            Ui::text(g, rest, inside, font, Theme::phInk(), juce::Justification::centred);
             return width;
         }
 
-        /** An icon from the design's 12 by 12 drawings, stroked from the point on its left, centred on it. */
-        void drawIcon(juce::Graphics& g, const juce::String& svgPath, juce::Point<float> at, juce::Colour colour)
+        /** A tool's icon (assets/icons), in a 12 by 12 square whose left edge is at `at`,
+            centred on it. */
+        void drawIcon(juce::Graphics& g, const juce::String& file, juce::Point<float> at, juce::Colour colour)
         {
-            auto path = juce::Drawable::parseSVGPath(svgPath);
-            path.applyTransform(juce::AffineTransform::translation(at.x, at.y - 6.0f));
-            g.setColour(colour);
-            g.strokePath(path, juce::PathStrokeType(1.1f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            Icons::draw(g, file, { at.x, at.y - 6.0f, 12.0f, 12.0f }, 11.0f, colour);
         }
 
         /** A mouse, its buttons and wheel drawn in grey and the one that does the thing in the
@@ -1857,59 +1855,25 @@ namespace Celine
 
         void drawGesture(juce::Graphics& g, Gesture gesture, juce::Point<float> at)
         {
+            // Each is two drawings in one 14 by 16 box (assets/icons): the mouse or trackpad
+            // in grey, and over it what does the thing in the accent.
+            const juce::Rectangle<float> box { at.x, at.y - 8.0f, 14.0f, 16.0f };
             const auto grey = Theme::phDim();
             const auto accent = Theme::accent();
-            const float x = at.x, y = at.y;
 
-            if (gesture == Gesture::twoFingers || gesture == Gesture::pinch)
+            const auto layer = [&](const char* file, juce::Colour colour) { Icons::drawBox(g, file, box, colour); };
+
+            switch (gesture)
             {
-                g.setColour(grey);
-                g.drawRoundedRectangle(x + 1.0f, y - 5.0f, 12.0f, 10.0f, 1.5f, 1.0f);
-                g.setColour(accent);
-
-                if (gesture == Gesture::twoFingers)
-                {
-                    g.fillEllipse(x + 4.2f, y - 1.3f, 2.6f, 2.6f);
-                    g.fillEllipse(x + 7.2f, y - 1.3f, 2.6f, 2.6f);
-                }
-                else
-                {
-                    g.drawLine(x + 4.0f, y + 2.5f, x + 6.0f, y + 0.5f, 1.2f);
-                    g.drawLine(x + 10.0f, y - 2.5f, x + 8.0f, y - 0.5f, 1.2f);
-                    g.fillEllipse(x + 2.5f, y + 1.8f, 2.2f, 2.2f);
-                    g.fillEllipse(x + 9.3f, y - 4.0f, 2.2f, 2.2f);
-                }
-                return;
+                case Gesture::twoFingers:  layer("trackpad.svg", grey);         layer("trackpad-two-fingers.svg", accent); break;
+                case Gesture::pinch:       layer("trackpad.svg", grey);         layer("trackpad-pinch.svg", accent);       break;
+                case Gesture::rightDrag:   layer("mouse-buttons.svg", grey);    layer("mouse-right-button.svg", accent);   break;
+                case Gesture::rightClick:  layer("mouse-buttons.svg", grey);    layer("mouse-right-button.svg", accent);
+                                           layer("mouse-click.svg", accent);                                               break;
+                case Gesture::wheel:       layer("mouse-wheel-body.svg", grey); layer("mouse-wheel.svg", accent);          break;
+                case Gesture::middleClick: layer("mouse-wheel-body.svg", grey); layer("mouse-wheel.svg", accent);
+                                           layer("mouse-click.svg", accent);                                               break;
             }
-
-            // The mouse: a body, a line across under the buttons, one down between them.
-            const auto body = juce::Rectangle<float>(x + 1.0f, y - 7.0f, 10.0f, 14.0f);
-            g.setColour(grey);
-            g.drawRoundedRectangle(body, 5.0f, 1.0f);
-            g.fillRect(body.getX(), y - 1.5f, body.getWidth(), 1.0f);
-
-            const bool wheel = gesture == Gesture::wheel || gesture == Gesture::middleClick;
-
-            if (! wheel)
-                g.fillRect(x + 5.5f, body.getY(), 1.0f, 5.5f);
-
-            g.setColour(accent);
-
-            if (wheel)
-                g.fillRoundedRectangle(x + 5.0f, y - 5.5f, 2.0f, 3.2f, 1.0f);
-            else
-            {
-                juce::Path button;
-                button.startNewSubPath(x + 6.5f, y - 6.4f);
-                button.addCentredArc(x + 6.5f, y - 2.0f, 3.9f, 4.4f, 0.0f, 0.0f, juce::MathConstants<float>::halfPi, false);
-                button.lineTo(x + 6.5f, y - 2.0f);
-                button.closeSubPath();
-                g.fillPath(button);
-            }
-
-            // A click: a dot under the mouse.
-            if (gesture == Gesture::rightClick || gesture == Gesture::middleClick)
-                g.fillEllipse(x + 7.8f, y + 3.8f, 4.4f, 4.4f);
         }
     } // namespace
 
@@ -1947,9 +1911,9 @@ namespace Celine
         {
             struct Tool { const char* key; const char* icon; const char* name; };
             const Tool tools[] = {
-                { "S", "M2 1 L2 10 L4.6 7.6 L6.4 11 L7.8 10.3 L6 7 L9.5 7 Z", "Select" },
-                { "X", "M2 3 H10 M4.5 3 V1.6 H7.5 V3 M3 3 L3.6 10.5 H8.4 L9 3 M5 5 V9 M7 5 V9", "Delete tool" },
-                { "F", "M1 4 V1 H4 M8 1 H11 V4 M11 8 V11 H8 M4 11 H1 V8 M4 5 H8 V7 H4 Z", "Fit to screen" },
+                { "S", "arrow-pointer-solid-full.svg", "Select" },
+                { "X", "trash-can-solid-full.svg", "Delete tool" },
+                { "F", "tool-fit.svg", "Fit to screen" },
             };
 
             for (const auto& tool : tools)
@@ -2327,10 +2291,7 @@ namespace Celine
             g.fillRoundedRectangle(bounds, 4.0f);
         }
 
-        const auto cross = bounds.withSizeKeepingCentre(8.0f, 8.0f);
-        g.setColour(Theme::text().withAlpha(highlighted || down ? 0.95f : 0.5f));
-        g.drawLine({cross.getTopLeft(), cross.getBottomRight()}, 1.4f);
-        g.drawLine({cross.getTopRight(), cross.getBottomLeft()}, 1.4f);
+        Icons::draw(g, "xmark-solid-full.svg", bounds, 11.0f, Theme::text(), highlighted || down ? 0.95f : 0.5f);
     }
 
     void MessageConsole::timerCallback()

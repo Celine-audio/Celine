@@ -772,6 +772,31 @@ namespace Celine
         return grid * 0.12f;
     }
 
+    void SymbolPainter::drawArtworkPreview(juce::Graphics& g, const juce::String& assetName, juce::Rectangle<float> area,
+                                           juce::Colour colour)
+    {
+        const auto* artwork = getSymbolArtwork(assetName);
+
+        if (artwork == nullptr)
+            return;
+
+        // drawPreview's scale: previewSquares across the swatch, less the pin dots' room.
+        constexpr float pinDotAllowance = 5.0f;
+        const float swatch = juce::jmin(area.getWidth(), area.getHeight());
+        const float reach = juce::jmax(previewSquares, artwork->bounds.getWidth(), artwork->bounds.getHeight());
+        const float grid = juce::jmax(0.5f, (swatch - pinDotAllowance) / reach);
+
+        const auto placement = juce::AffineTransform::translation(-artwork->bounds.getCentre())
+                                   .scaled(grid)
+                                   .translated(area.getCentre());
+
+        for (const auto& run : artwork->ink)
+        {
+            g.setColour(colour.withMultipliedAlpha(run.alpha));
+            g.fillPath(run.path, placement);
+        }
+    }
+
     void SymbolPainter::drawPreview(juce::Graphics& g, ElementType type, juce::Rectangle<float> area,
                                     juce::Colour colour)
     {

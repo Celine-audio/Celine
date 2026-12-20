@@ -1,4 +1,5 @@
 #include "TraceWindow.h"
+#include "Icons.h"
 #include "Lean.h"
 
 
@@ -579,7 +580,7 @@ namespace Celine
                 g.fillRect (h);
             }
 
-            Ui::drawChevron (g, h.getCentre(), overHide ? Theme::phInk() : Theme::phDim());
+            Icons::draw (g, "chevron-right.svg", h.toFloat(), 10.0f, overHide ? Theme::phInk() : Theme::phDim(), 1.0f, 1);
         }
 
         paintTraces (g, area);
@@ -1132,20 +1133,7 @@ namespace Celine
         }
 
         // Two bars, or once paused, the triangle that runs it again.
-        const auto c = bounds.getCentre();
-        g.setColour (ink);
-
-        if (on)
-        {
-            juce::Path play;
-            play.addTriangle (c.x - 3.0f, c.y - 4.5f, c.x - 3.0f, c.y + 4.5f, c.x + 4.5f, c.y);
-            g.fillPath (play);
-        }
-        else
-        {
-            g.fillRect (juce::Rectangle<float> (2.2f, 9.0f).withCentre ({ c.x - 2.6f, c.y }));
-            g.fillRect (juce::Rectangle<float> (2.2f, 9.0f).withCentre ({ c.x + 2.6f, c.y }));
-        }
+        Icons::draw (g, on ? "play.svg" : "pause.svg", bounds.toFloat(), 12.0f, ink);
     }
 
     //==========================================================================

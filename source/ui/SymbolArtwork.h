@@ -59,6 +59,10 @@ namespace Celine
         transistor polarity). Nullptr for parts drawn in code: Text, Rectangle and Node. */
     const SymbolArtwork* getSymbolArtwork(const SchematicModel::Element& element);
 
+    /** The artwork of an asset by its name, for a symbol that is no part's: the palette's
+        Wire. Nullptr for a name there is none of. */
+    const SymbolArtwork* getSymbolArtwork(const juce::String& assetName);
+
     /** The asset name the part draws with, without extension. */
     juce::String getSymbolAssetName(const SchematicModel::Element& element);
 
