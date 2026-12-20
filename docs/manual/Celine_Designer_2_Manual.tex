@@ -1,0 +1,679 @@
+\documentclass[10pt,a4paper]{article}
+
+\usepackage[a4paper,margin=17mm,top=21mm,bottom=19mm,headheight=20pt]{geometry}
+\usepackage{fontspec}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{longtable}
+\usepackage{fancyhdr}
+\usepackage{tikz}
+\usepackage{tcolorbox}
+\usepackage{microtype}
+\usepackage[hidelinks,colorlinks=true,linkcolor=CelinePurple,urlcolor=CelinePurple]{hyperref}
+
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,calc,backgrounds}
+
+% -----------------------------------------------------------------------------
+% Brand palette matching Celine Designer 2
+% -----------------------------------------------------------------------------
+\definecolor{CelineDark}{HTML}{14131A}
+\definecolor{CelineTile}{HTML}{1F1E28}
+\definecolor{CelineRule}{HTML}{D8D5E2}
+\definecolor{CelineBorder}{HTML}{C6C1D4}
+\definecolor{CelinePurple}{HTML}{7647C0}
+\definecolor{CelinePurpleSoft}{HTML}{F4F0FA}
+\definecolor{CelinePurpleMid}{HTML}{9D76DB}
+\definecolor{CelineInk}{HTML}{1A1922}
+\definecolor{CelineMuted}{HTML}{5E5A6B}
+\definecolor{CelineAmber}{HTML}{B86E00}
+\definecolor{CelineAmberSoft}{HTML}{FDF5E6}
+\definecolor{CelineRed}{HTML}{A62626}
+\definecolor{CelineRedSoft}{HTML}{FBEDED}
+\definecolor{CelineCodeBg}{HTML}{F2F1F6}
+
+% -----------------------------------------------------------------------------
+% Typography
+% -----------------------------------------------------------------------------
+\setmainfont{Helvetica Neue}[
+  UprightFont = *,
+  BoldFont = * Bold,
+  ItalicFont = * Italic
+]
+\setsansfont{Avenir Next}[
+  UprightFont = * Regular,
+  BoldFont = * Demi Bold,
+  ItalicFont = * Italic
+]
+\setmonofont{Menlo}[Scale=0.86]
+
+\color{CelineInk}
+\setcounter{tocdepth}{2}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5.5pt}
+
+% -----------------------------------------------------------------------------
+% Headers & footers
+% -----------------------------------------------------------------------------
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0.5pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{CelineRule}\leaders\hrule height \headrulewidth\hfill}}
+\fancyhead[L]{\sffamily\footnotesize\bfseries\textcolor{CelineMuted}{CÉLINE \textbar\ DESIGNER 2}}
+\fancyhead[R]{\sffamily\footnotesize\textcolor{CelineMuted}{User Manual}}
+\fancyfoot[L]{\sffamily\footnotesize\textcolor{CelineMuted}{Real-time SPICE Circuit Simulator}}
+\fancyfoot[R]{\sffamily\footnotesize\bfseries\textcolor{CelineInk}{\thepage}}
+
+\fancypagestyle{plain}{
+  \fancyhf{}
+  \renewcommand{\headrulewidth}{0pt}
+  \fancyfoot[R]{\sffamily\footnotesize\bfseries\textcolor{CelineInk}{\thepage}}
+}
+
+% -----------------------------------------------------------------------------
+% Section & heading styling
+% -----------------------------------------------------------------------------
+\makeatletter
+\renewcommand{\section}{\@startsection{section}{1}{\z@}%
+  {-18pt \@plus -4pt \@minus -2pt}%
+  {8pt \@plus 2pt}%
+  {\sffamily\Large\bfseries\color{CelineInk}}}
+\renewcommand{\subsection}{\@startsection{subsection}{2}{\z@}%
+  {-10pt \@plus -2pt \@minus -1pt}%
+  {3.5pt \@plus 1pt}%
+  {\sffamily\normalsize\bfseries\color{CelinePurple}}}
+\renewcommand{\subsubsection}{\@startsection{subsubsection}{3}{\z@}%
+  {-7pt \@plus -2pt \@minus -1pt}%
+  {2pt \@plus 1pt}%
+  {\sffamily\small\bfseries\color{CelineInk}}}
+\renewcommand*\l@section[2]{%
+  \ifnum \c@tocdepth >\z@
+    \addpenalty\@secpenalty
+    \addvspace{0.55em \@plus\p@}%
+    \setlength\@tempdima{1.5em}%
+    \begingroup
+      \parindent \z@ \rightskip \@pnumwidth
+      \parfillskip -\@pnumwidth
+      \leavevmode \sffamily\bfseries\small
+      \advance\leftskip\@tempdima
+      \hskip -\leftskip
+      #1\nobreak\hfil \nobreak\hb@xt@\@pnumwidth{\hss #2}\par
+    \endgroup
+  \fi}
+\renewcommand*\l@subsection[2]{%
+  \ifnum \c@tocdepth >\@ne
+    \vskip 0.08em
+    \@dottedtocline{2}{1.6em}{2.3em}{\sffamily\footnotesize\color{CelineMuted}#1}{\sffamily\footnotesize\color{CelineMuted}#2}%
+  \fi}
+\makeatother
+
+\newcommand{\chaptitle}[2]{%
+  \clearpage
+  \setcounter{section}{#1}%
+  \setcounter{subsection}{0}%
+  \setcounter{subsubsection}{0}%
+  \phantomsection
+  \noindent\begin{tikzpicture}
+    \fill[CelinePurple] (0,0) rectangle (3.5mm,1.25cm);
+    \node[anchor=north west,inner sep=0] at (6.5mm,1.22cm) {\sffamily\footnotesize\bfseries\color{CelinePurple}{CHAPTER #1}};
+    \node[anchor=south west,inner sep=0] at (6.5mm,0.03cm) {\sffamily\huge\bfseries\color{CelineInk}{#2}};
+  \end{tikzpicture}\par\vspace{3pt}
+  {\color{CelineRule}\hrule height 0.6pt}\vspace{6pt}
+  \addcontentsline{toc}{section}{#1\hspace{0.6em}#2}
+  \markright{#2}
+}
+
+% -----------------------------------------------------------------------------
+% Custom UI helpers
+% -----------------------------------------------------------------------------
+\newcommand{\kbd}[1]{%
+  \tikz[baseline=(n.base)]\node[draw=CelineBorder,fill=CelineCodeBg,rounded corners=2pt,
+    line width=0.5pt,inner xsep=3.2pt,inner ysep=1.3pt,font=\ttfamily\scriptsize\bfseries] (n) {#1};%
+}
+
+\newcommand{\ui}[1]{\textsf{\textbf{\textcolor{CelineInk}{#1}}}}
+\newcommand{\code}[1]{\texttt{\small\textcolor{CelineInk}{#1}}}
+
+\newcommand{\shot}[3][0.88\textwidth]{%
+  \begin{center}
+    \setlength{\fboxsep}{0pt}%
+    \setlength{\fboxrule}{0.6pt}%
+    \fcolorbox{CelineRule}{CelineDark}{\includegraphics[width=#1]{images/#2}}\par
+    \nopagebreak\vspace{2.5pt}
+    {\sffamily\footnotesize\textcolor{CelineMuted}{#3}}
+  \end{center}
+}
+
+\newtcolorbox{callout}[2][CelinePurple]{
+  colback=CelinePurpleSoft,
+  colframe=#1,
+  leftrule=3pt,toprule=0pt,rightrule=0pt,bottomrule=0pt,
+  arc=0pt,left=9pt,right=9pt,top=6pt,bottom=6pt,
+  coltitle=#1,colbacktitle=CelinePurpleSoft,
+  fonttitle=\sffamily\small\bfseries,
+  title={#2}
+}
+
+\newtcolorbox{warnbox}[1]{
+  colback=CelineAmberSoft,
+  colframe=CelineAmber,
+  leftrule=3pt,toprule=0pt,rightrule=0pt,bottomrule=0pt,
+  arc=0pt,left=9pt,right=9pt,top=6pt,bottom=6pt,
+  coltitle=CelineAmber,colbacktitle=CelineAmberSoft,
+  fonttitle=\sffamily\small\bfseries,
+  title={#1}
+}
+
+\newtcolorbox{dangerbox}[1]{
+  colback=CelineRedSoft,
+  colframe=CelineRed,
+  leftrule=3pt,toprule=0pt,rightrule=0pt,bottomrule=0pt,
+  arc=0pt,left=9pt,right=9pt,top=6pt,bottom=6pt,
+  coltitle=CelineRed,colbacktitle=CelineRedSoft,
+  fonttitle=\sffamily\small\bfseries,
+  title={#1}
+}
+
+\newtcolorbox{spiceblock}{
+  colback=CelineCodeBg,
+  colframe=CelineRule,
+  boxrule=0.6pt,arc=2pt,left=8pt,right=8pt,top=5pt,bottom=5pt,
+  fontupper=\ttfamily\footnotesize
+}
+
+\graphicspath{{./}}
+
+% =============================================================================
+\begin{document}
+\thispagestyle{empty}
+
+% -----------------------------------------------------------------------------
+% COVER PAGE
+% -----------------------------------------------------------------------------
+\begin{tikzpicture}[remember picture,overlay]
+  \fill[CelineDark] (current page.north west) rectangle ([yshift=-11.8cm]current page.north east);
+  \fill[CelinePurple] ([yshift=-11.8cm]current page.north west) rectangle ([yshift=-12.15cm]current page.north east);
+  % Subtle dot grid echoing the schematic canvas
+  \foreach \x in {1.2,2.0,...,19.8} {
+    \foreach \y in {1.2,2.0,...,10.8} {
+      \fill[white,opacity=0.05] ([xshift=\x cm,yshift=-\y cm]current page.north west) circle (0.45pt);
+    }
+  }
+  % Decorative schematic trace motif
+  \draw[CelinePurpleMid,line width=1.1pt,opacity=0.45]
+    ([xshift=14.0cm,yshift=-3.0cm]current page.north west) -- ++(2.2cm,0) -- ++(0,-1.4cm)
+    -- ++(0.6cm,-0.25cm) -- ++(-1.2cm,-0.5cm) -- ++(1.2cm,-0.5cm) -- ++(-1.2cm,-0.5cm)
+    -- ++(0.6cm,-0.25cm) -- ++(0,-1.6cm) -- ++(2.2cm,0);
+  \draw[CelinePurpleMid,line width=1.0pt,opacity=0.35]
+    ([xshift=16.2cm,yshift=-3.0cm]current page.north west) circle (2.2pt);
+  \draw[white,line width=1.0pt,opacity=0.30]
+    ([xshift=16.2cm,yshift=-8.6cm]current page.north west) -- ++(0,-0.4cm);
+  \draw[white,line width=1.0pt,opacity=0.30]
+    ([xshift=15.8cm,yshift=-9.0cm]current page.north west) -- ++(0.8cm,0);
+  \draw[white,line width=1.0pt,opacity=0.30]
+    ([xshift=15.95cm,yshift=-9.2cm]current page.north west) -- ++(0.5cm,0);
+  \draw[white,line width=1.0pt,opacity=0.30]
+    ([xshift=16.1cm,yshift=-9.4cm]current page.north west) -- ++(0.2cm,0);
+
+  \node[anchor=north west] at ([xshift=2.0cm,yshift=-2.6cm]current page.north west) {
+    \sffamily\fontsize{13}{15}\selectfont\bfseries\textcolor{CelinePurpleMid}{CÉLINE AUDIO}
+  };
+  \node[anchor=north west] at ([xshift=2.0cm,yshift=-4.0cm]current page.north west) {
+    \sffamily\fontsize{42}{44}\selectfont\bfseries\textcolor{white}{Céline}
+  };
+  \node[anchor=north west] at ([xshift=2.0cm,yshift=-5.7cm]current page.north west) {
+    \sffamily\fontsize{26}{28}\selectfont\bfseries\textcolor{white!80}{DESIGNER 2}
+  };
+  \node[anchor=north west] at ([xshift=2.0cm,yshift=-7.6cm]current page.north west) {
+    \sffamily\fontsize{13}{18}\selectfont\textcolor{white!78}{Real-time SPICE Circuit Simulator}
+  };
+  \node[anchor=north west] at ([xshift=2.0cm,yshift=-8.6cm]current page.north west) {
+    \sffamily\fontsize{10.5}{15}\selectfont\textcolor{white!55}{User Manual \& Workflow Reference}
+  };
+  \node[anchor=north west] at ([xshift=2.0cm,yshift=-10.3cm]current page.north west) {
+    \ttfamily\footnotesize\textcolor{CelinePurpleMid}{VST3 \textperiodcentered\ AU \textperiodcentered\ CLAP \textperiodcentered\ LV2 \textperiodcentered\ STANDALONE \qquad macOS \textperiodcentered\ Windows \textperiodcentered\ Linux}
+  };
+\end{tikzpicture}
+
+\vspace*{10.2cm}
+\begin{center}
+  \setlength{\fboxsep}{0pt}%
+  \setlength{\fboxrule}{0.8pt}%
+  \fcolorbox{CelineRule}{CelineDark}{\includegraphics[width=0.78\textwidth]{images/design-overview.png}}
+\end{center}
+
+\vfill
+\begin{center}
+  \begin{tabular}{>{\raggedright\arraybackslash}p{0.28\textwidth} >{\raggedright\arraybackslash}p{0.28\textwidth} >{\raggedright\arraybackslash}p{0.28\textwidth}}
+    \sffamily\bfseries\textcolor{CelinePurple}{1 \textperiodcentered\ Draw}\par
+    \footnotesize\textcolor{CelineMuted}{Place datasheet-fitted parts and wire complete stages on the grid.} &
+    \sffamily\bfseries\textcolor{CelinePurple}{2 \textperiodcentered\ Measure}\par
+    \footnotesize\textcolor{CelineMuted}{Sweep frequency, harmonics, waveforms, and DC operating points in real time.} &
+    \sffamily\bfseries\textcolor{CelinePurple}{3 \textperiodcentered\ Play}\par
+    \footnotesize\textcolor{CelineMuted}{Turn knobs, swap cabinet IRs, and track audio live at up to 16$\times$ oversampling.}
+  \end{tabular}
+\end{center}
+\vspace{0.25cm}
+{\color{CelineRule}\hrule height 0.5pt}\vspace{4pt}
+{\sffamily\footnotesize\textcolor{CelineMuted}{Version 2.0 \hfill \copyright\ Céline Audio \hfill AGPLv3}}
+
+% -----------------------------------------------------------------------------
+% TABLE OF CONTENTS
+% -----------------------------------------------------------------------------
+\clearpage
+\thispagestyle{plain}
+\vspace*{2pt}
+{\sffamily\huge\bfseries\textcolor{CelineInk}{Contents}}\par
+\vspace{4pt}
+{\color{CelinePurple}\hrule height 1.5pt}\vspace{8pt}
+{\setlength{\parskip}{0pt}%
+\makeatletter
+\@starttoc{toc}
+\makeatother}
+
+\vfill
+\begin{dangerbox}{Audio Safety Warning}
+\textbf{Turn your monitors and headphones down before building custom circuits.} Because Céline solves physical circuit equations directly every sample, a missing resistor, shorted supply, or unstable feedback loop can generate very loud spikes or DC offsets. Always test new designs on the \ui{BENCH} tab or with a limiter after the plugin.
+\end{dangerbox}
+
+% -----------------------------------------------------------------------------
+% CHAPTER 1: GETTING STARTED
+% -----------------------------------------------------------------------------
+\chaptitle{1}{Getting Started}
+
+Céline Designer is a real-time SPICE-style circuit simulator built for audio designers, guitarists, and DIY pedal/amp builders. Instead of using static approximations, it compiles your schematic into modified nodal equations and solves every sample live on the CPU.
+
+\subsection{Supported Formats \& Platforms}
+
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+\textbf{Platform} & \textbf{Formats} \\
+\midrule
+macOS 11+ & VST3, AU, CLAP, LV2, Standalone \\
+Windows & VST3, CLAP, LV2, Standalone (ASIO, WASAPI, DirectSound) \\
+Linux & VST3, CLAP, LV2, Standalone \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{The Three-Stage Workflow}
+
+Every task in Céline moves smoothly through three dedicated workspaces selectable from the top bar:
+
+\begin{center}
+\begin{tikzpicture}[
+  box/.style={draw=CelineRule,rounded corners=3pt,fill=CelinePurpleSoft,minimum width=3.1cm,minimum height=1.35cm,align=center,font=\sffamily\small},
+  arrow/.style={-{Stealth[length=6pt]},thick,CelinePurple}
+]
+  \node[box] (design) at (0,0) {\textbf{\textcolor{CelinePurple}{DESIGN}}\\[-1pt]\scriptsize Draw \& edit schematic};
+  \node[box,fill=CelineCodeBg] (rebuild) at (4.1,0) {\textbf{REBUILD}\\[-1pt]\scriptsize Compile MNA equations};
+  \node[box] (bench) at (8.2,0) {\textbf{\textcolor{CelinePurple}{BENCH}}\\[-1pt]\scriptsize Measure \& inspect DC};
+  \node[box] (play) at (12.3,0) {\textbf{\textcolor{CelinePurple}{PLAY}}\\[-1pt]\scriptsize Perform \& load IRs};
+  \draw[arrow] (design) -- (rebuild);
+  \draw[arrow] (rebuild) -- (bench);
+  \draw[arrow] (bench) -- (play);
+  \draw[arrow,dashed,CelineMuted] (play.south) to[out=-155,in=-25] node[below,font=\sffamily\scriptsize\color{CelineMuted}]{Iterate on circuit} (design.south);
+\end{tikzpicture}
+\end{center}
+
+\subsection{Your First Five Minutes}
+
+\begin{enumerate}\itemsep=3pt
+  \item Open the \ui{PRESET} dropdown in the top bar and pick a factory example such as a diode clipper or the 12AX7 common-cathode stage.
+  \item Switch to \ui{PLAY} and turn the knobs along the bottom plate while sending audio through the plugin (or use the Input terminal's built-in file player).
+  \item Click \ui{DESIGN}, select any resistor or capacitor, edit its value in the right-hand Inspector, and press \ui{REBUILD}. Audio fades smoothly through silence ($\sim$60\,ms total dip) as the new circuit takes over.
+  \item Open \ui{BENCH} to inspect the circuit's frequency response, harmonic distortion orders, waveform clipping, and DC bias voltages.
+\end{enumerate}
+
+\subsection{Real-Time Signal Flow}
+
+\begin{center}
+\begin{tikzpicture}[
+  blk/.style={draw=CelineBorder,rounded corners=2.5pt,fill=white,minimum width=2.4cm,minimum height=1.05cm,align=center,font=\sffamily\scriptsize},
+  arr/.style={-{Stealth[length=5pt]},thick,CelineInk}
+]
+  \node[blk,fill=CelinePurpleSoft] (in) at (0,0) {\textbf{Input / File}\\\tiny Host or WAV player};
+  \node[blk] (os) at (2.8,0) {\textbf{Oversampler}\\\tiny 1$\times$ to 16$\times$};
+  \node[blk,fill=CelinePurpleSoft] (mna) at (5.6,0) {\textbf{Circuit Solver}\\\tiny Newton--Raphson};
+  \node[blk] (down) at (8.4,0) {\textbf{Downsampler}\\\tiny Anti-alias filter};
+  \node[blk] (ir) at (11.2,0) {\textbf{Cabinet IR}\\\tiny Partitioned convolver};
+  \node[blk,fill=CelineCodeBg] (out) at (13.9,0) {\textbf{Output}\\\tiny Calibrated dBu};
+  \draw[arr] (in) -- (os);
+  \draw[arr] (os) -- (mna);
+  \draw[arr] (mna) -- (down);
+  \draw[arr] (down) -- (ir);
+  \draw[arr] (ir) -- (out);
+  \draw[arr,dashed,CelineMuted] (in.south) -- ++(0,-0.65cm) -| node[pos=0.25,below,font=\sffamily\tiny\color{CelineMuted}]{Latency-matched dry bypass path (zero-allocation, click-free)} (out.south);
+\end{tikzpicture}
+\end{center}
+
+% -----------------------------------------------------------------------------
+% CHAPTER 2: INTERFACE OVERVIEW
+% -----------------------------------------------------------------------------
+\chaptitle{2}{Interface Overview}
+
+Céline's top bar remains accessible from every page so you can switch modes, save or load presets, bypass audio, and adjust global settings without losing context.
+
+\shot[0.78\textwidth]{design-overview.png}{Figure 2.1: The \ui{DESIGN} workspace showing the parts palette (left), Undo/Redo strip, schematic canvas with live control strip (bottom), and Inspector panel (right).}
+
+\subsection{Top Bar Controls}
+
+{\renewcommand{\arraystretch}{1.12}\small
+\begin{tabularx}{\textwidth}{l X}
+\toprule
+\textbf{Control} & \textbf{Purpose} \\
+\midrule
+\ui{DESIGN / BENCH / PLAY} & Switch between schematic editing, circuit measurement, and front-panel performance mode. \\
+\ui{Save / Load} & Write or open \code{.celsch} files containing both the schematic drawing and live knob positions. \\
+\ui{PRESET} & Searchable library listing factory examples and every \code{.celsch} file in your chosen preset folder. \\
+\ui{REBUILD} & Compiles the edited schematic into the running audio engine. Lights up whenever unbuilt edits exist, and turns red if a build fails. \\
+\ui{Power (Bypass)} & Clean latency-matched bypass. The audio thread never blocks even when switching circuits. \\
+\ui{Settings (Gear)} & Opens oversampling (1$\times$--16$\times$), interface scale (50\%--200\%), level units, theme editor, update check, and about window. \\
+\bottomrule
+\end{tabularx}}
+
+\subsection{The Console Message Bar}
+
+When a build runs, a sheet loads, or a warning occurs, the bottom console reports status using three visual levels:
+
+\begin{itemize}\itemsep=2pt
+  \item \textbf{Error (Red)}: The build could not run (for example, a missing ground, floating node, or invalid model value). The previous working circuit stays active so your session never loses audio.
+  \item \textbf{Warning (Amber)}: Non-fatal issues such as extreme SPICE values, controls exceeding the 16-knob automation pool, or a missing cabinet IR file.
+  \item \textbf{Info (Muted)}: Helpful notes such as a loaded sheet carrying embedded custom SPICE models.
+\end{itemize}
+
+% -----------------------------------------------------------------------------
+% CHAPTER 3: DESIGNING CIRCUITS
+% -----------------------------------------------------------------------------
+\chaptitle{3}{Designing Circuits}
+
+{\setlength{\parskip}{3pt}%
+\subsection{Placing Parts \& Wiring}
+
+Pick a component from the left-hand floating palette (or press its shortcut key) and click on the grid to place it. The palette can be folded sideways using its edge chevron to give the canvas extra room.
+
+\begin{itemize}\itemsep=1pt
+  \item \textbf{Passives}: Resistor, Capacitor (non-polar or electrolytic), Inductor, Transformer, Centre-tapped Transformer.
+  \item \textbf{Controls}: Potentiometer (linear, log, reverse-log), SPST, SPDT, and SP3T switches.
+  \item \textbf{Semiconductors}: Diode (Silicon, Germanium, Schottky, LED, Zener), BJT (NPN, PNP, Darlington), JFET (N/P-channel), MOSFET (N/P-channel).
+  \item \textbf{Valves \& ICs}: Triode, Pentode, Vacuum Rectifier, Op-amp, LM386 Power Amp.
+  \item \textbf{Sources \& I/O}: Input, Output (with optional cabinet IR), Ground, Named Node, DC Voltage Source, LFO Voltage Source, Ideal Current Source, Probe / Scope.
+  \item \textbf{Annotations}: Group boxes and text labels for organising complex multi-stage amps.
+\end{itemize}
+
+\begin{callout}{Wiring Tips}
+Press \kbd{W} to enter Wire mode. Click any pin or existing wire to start a trace, click to place corners, and click another pin or wire to complete it. Crossing wires never connect unless they terminate on the same node (marked with a junction dot).
+\end{callout}
+
+\subsection{Linked Controls \& Automation}
+
+Every potentiometer and switch you place appears automatically in the bottom control strip after a rebuild.
+
+\begin{itemize}\itemsep=1pt
+  \item \textbf{Live adjustments}: Changing a pot position or switch throw in the Inspector or control strip updates audio immediately without pressing \ui{REBUILD}.
+  \item \textbf{Ganged / linked controls}: Give two or more pots or switches the exact same \ui{Label} to bind them to a single shared control.
+  \item \textbf{Host automation}: Up to \textbf{16} controls map to DAW-automatable parameters (\code{knob1}--\code{knob16}). Additional controls past 16 still work accurately at the position drawn on the sheet.
+\end{itemize}
+
+\subsection{Keyboard Shortcuts \& Gestures}
+
+\begin{center}
+{\renewcommand{\arraystretch}{1.08}\small
+\begin{tabular}{ll @{\hspace{20pt}} ll}
+\toprule
+\textbf{Key} & \textbf{Action} & \textbf{Key / Gesture} & \textbf{Action} \\
+\midrule
+\kbd{S} & Select tool & \kbd{Cmd/Ctrl}+\kbd{R} & Rotate selected part \\
+\kbd{X} & Delete tool & \kbd{Cmd/Ctrl}+\kbd{F} & Flip selected part \\
+\kbd{F} & Fit circuit to screen & \kbd{Cmd/Ctrl}+\kbd{Z} & Undo \\
+\kbd{W} & Wire tool & \kbd{Cmd/Ctrl}+\kbd{Shift}+\kbd{Z} & Redo \\
+\kbd{G} / \kbd{I} / \kbd{O} & Ground / Input / Output & Right- or middle-drag & Pan canvas \\
+\kbd{R} / \kbd{C} / \kbd{L} & Resistor / Cap / Inductor & Wheel or pinch & Zoom canvas \\
+\kbd{D} / \kbd{T} / \kbd{B} & Diode / Transistor / Box & Middle-click part & Clone part \\
+\bottomrule
+\end{tabular}}
+\end{center}
+
+\subsubsection{Universal Control Gestures}
+
+All knobs, faders, and numeric boxes follow one consistent set of gestures:
+\textbf{drag} vertically to adjust, hold \kbd{Shift} for fine precision, \textbf{double-click} to reset to default, and \textbf{right-click} to type an exact value.
+
+\subsection{SPICE Value Suffixes}
+
+Numeric fields throughout the Inspector and Model Library accept standard SPICE notation (case-insensitive, where \code{m} is milli and \code{meg} is mega):
+
+\begin{center}
+{\renewcommand{\arraystretch}{1.04}\small
+\begin{tabular}{lcccccccccc}
+\toprule
+\textbf{Suffix} & \code{T} & \code{G} & \code{meg} & \code{k} & (none) & \code{m} & \code{u} / \code{$\mu$} & \code{n} & \code{p} & \code{f} \\
+\midrule
+\textbf{Factor} & $10^{12}$ & $10^{9}$ & $10^{6}$ & $10^{3}$ & $1$ & $10^{-3}$ & $10^{-6}$ & $10^{-9}$ & $10^{-12}$ & $10^{-15}$ \\
+\bottomrule
+\end{tabular}}
+\end{center}}
+
+% -----------------------------------------------------------------------------
+% CHAPTER 4: CUSTOM SPICE MODEL LIBRARY
+% -----------------------------------------------------------------------------
+\chaptitle{4}{Custom SPICE Model Library}
+
+Open \ui{LIBRARY} at the bottom of the parts palette in \ui{DESIGN} to inspect factory parts or build your own library of custom \textbf{Diodes}, \textbf{BJTs}, \textbf{JFETs}, and \textbf{MOSFETs}. Valves and IC macromodels are fitted separately to measured curves and remain read-only.
+
+\shot[0.76\textwidth]{library-diodes.png}{Figure 4.1: The Model Library panel displaying the \ui{Diodes} tab in compact \ui{BASIC} mode. The bottom row is pinned for adding new models or pasting \code{.model} cards.}
+
+\subsection{The Three Table Sections}
+
+\begin{itemize}\itemsep=2pt
+  \item \textbf{FACTORY}: Built-in datasheet-fitted devices (read-only). Click the duplicate icon on any row to copy its exact values to the bit into your library as a starting point.
+  \item \textbf{YOUR LIBRARY}: Personal models stored on this machine inside \code{Celine models.xml}. Every cell except Author is editable inline. Repeated duplicates are numbered automatically (\code{Copy}, \code{Copy 2}, \code{Copy 3}).
+  \item \textbf{NOT IN YOUR LIBRARY}: Models embedded in the \emph{currently open sheet} that are missing from your library or differ from your library's copy. Click \ui{ADD} to save the sheet's copy into your library (keeping its id when absent, or adding it as a separate model under a unique name when your library already holds another version under that id, without overwriting your existing entry).
+\end{itemize}
+
+\subsection{Compact \ui{BASIC} vs.\ Full \ui{ALL} Columns}
+
+To keep the table readable without excessive horizontal scrolling, the library opens in \ui{BASIC} mode showing only core parameters. Click \ui{ALL} in the panel's top bar to reveal every parameter column, and \ui{BASIC} to collapse back. Any draft typed or pasted into the bottom row is preserved across toggles.
+
+\begin{center}
+{\renewcommand{\arraystretch}{1.1}\small
+\begin{tabular}{l l l}
+\toprule
+\textbf{Type} & \textbf{BASIC Columns} & \textbf{Additional Columns (in ALL)} \\
+\midrule
+Diodes & \code{IS}, \code{N}, \code{RS}, \code{CJO}, \code{BV} & \code{TT}, \code{IBV}, \code{NBV}, \code{ISR}, \code{NR} \\
+BJTs & \code{IS}, \code{BF}, \code{VAF}, \code{CJE}, \code{CJC} & \code{BR}, \code{NF}, \code{NR}, \code{IKF}, \code{ISE}, \code{NE}, \code{ISC}, \code{NC} \\
+JFETs & \code{VTO}, \code{BETA}, \code{LAMBDA}, \code{CGS}, \code{CGD} & \code{IS}, \code{N} \\
+MOSFETs & \code{VTO}, \code{KP}, \code{LAMBDA}, \code{RS}, \code{CGS}, \code{CGD} & \code{NSUB}, \code{IS}, \code{N} \\
+\bottomrule
+\end{tabular}}
+\end{center}
+
+\clearpage
+
+\shot[0.74\textwidth]{library-bjts.png}{Figure 4.2: The \ui{BJTs} tab with core parameters visible in \ui{BASIC} mode (\code{IS}, \code{BF}, \code{VAF}, \code{CJE}, \code{CJC}). Click \ui{ALL} to inspect leakage, emission, and knee parameters.}
+
+\subsection{Pasting SPICE \code{.model} Cards}
+
+Copy a standard SPICE \code{.model} card from any datasheet or simulator library and click \ui{PASTE} in the library top bar (or paste it into the New Name field and press \kbd{Return}):
+
+\begin{spiceblock}
+* Standard single- or multi-line SPICE cards are accepted\\
+.model 2N3904 NPN(IS=6.734f BF=416.4 BR=0.7371 NF=1.012 VAF=74.03\\
++ IKF=66.78m ISE=6.734f NE=1.259 CJE=4.493p CJC=3.638p)
+\end{spiceblock}
+
+\begin{callout}{Full Precision \& Hidden Parameters}
+When you paste a \code{.model} card in \ui{BASIC} mode, Céline switches to the matching device type and \textbf{preserves every recognised parameter at full double precision --- including hidden non-BASIC parameters not shown on screen}. Supported syntax includes \code{+} continuations, \code{*}, \code{;}, and \code{\$} comments, comma-separated lists, spaces around \code{=}, and LTspice \code{VDMOS} \code{pchan}/\code{nchan} flags. Any unrecognised or invalid parameters are listed in the status bar. Review the row (and pick a diode kind such as \emph{Zener} or \emph{Schottky} if desired), then click \ui{ADD}.
+\end{callout}
+
+\subsection{Snapshot Safety \& Multi-Instance Sync}
+
+\begin{center}
+\begin{tikzpicture}[
+  nodebox/.style={draw=CelineBorder,rounded corners=3pt,fill=white,minimum width=3.8cm,minimum height=1.25cm,align=center,font=\sffamily\scriptsize},
+  arr/.style={-{Stealth[length=5pt]},thick,CelinePurple}
+]
+  \node[nodebox,fill=CelinePurpleSoft] (file) at (0,0) {\textbf{Machine Library}\\\tiny \texttt{Celine models.xml}\\\tiny Merged on save (3-way)};
+  \node[nodebox] (sheet) at (5.6,0) {\textbf{Saved \texttt{.celsch} Sheet}\\\tiny Embeds full snapshot\\\tiny Plays as originally saved};
+  \node[nodebox,fill=CelineCodeBg] (panel) at (11.2,0) {\textbf{Library Panel}\\\tiny \ui{ADD} $\rightarrow$ add to library\\\tiny Never overwrites existing};
+  \draw[arr] (file) -- node[above,font=\sffamily\tiny\color{CelineMuted}]{Hash matches} (sheet);
+  \draw[arr,dashed,CelineAmber] (sheet) -- node[above,font=\sffamily\tiny\color{CelineAmber}]{Differs $\rightarrow$ sheet wins} (panel);
+\end{tikzpicture}
+\end{center}
+
+\begin{itemize}\itemsep=2pt
+  \item \textbf{Sheets always keep their sound}: editing a model in your library never silently alters an old saved \code{.celsch}. Reopening an older sheet plays from its embedded snapshot and shows a console note offering \ui{ADD} to save the sheet's version as a separate model in your library.
+  \item \textbf{Cross-machine portability}: sending a \code{.celsch} file to another user embeds every custom model it uses, so it plays immediately without sending separate library files.
+  \item \textbf{Concurrent editing}: running multiple DAW instances or plugin formats safely merges edits and deletions when saving \code{Celine models.xml}.
+  \item \textbf{Validation}: hard limits (such as negative capacitance or zero gain) are blocked. Legal but extreme values (such as \code{BF > 5000} or \code{CJO > 1 uF}) trigger amber warnings in the panel and build console.
+  \item \textbf{Destructive edits}: removing a model or changing its \ui{Kind} (polarity/symbol) prompts for confirmation whenever the open sheet uses it. Pressing \kbd{Return} safely defaults to \ui{Cancel}.
+\end{itemize}
+
+% -----------------------------------------------------------------------------
+% CHAPTER 5: MEASURING IN BENCH
+% -----------------------------------------------------------------------------
+\chaptitle{5}{Measuring Circuits in BENCH}
+
+{\setlength{\parskip}{3pt}%
+The \ui{BENCH} workspace places your schematic on the left of a resizable divider and four precision measurement instruments on the right. Every measurement runs against the \textbf{last built circuit} (click \ui{REBUILD} on the top bar after editing the schematic).
+
+\begin{itemize}\itemsep=1.5pt\small
+  \item \textbf{Shared level units}: switch all axes and readouts between \code{dBu}, \code{dBFS}, and peak \code{V}.
+  \item \textbf{Zoom bars}: drag endpoint dots under each plot (frequency/time) or beside each plot (level/phase/volts) to zoom, drag between them to pan, and double-click to reset.
+  \item \textbf{Sidebar Cursor Readout}: hover any plot to snap a vertical hairline and inspect exact values in the left rail across \ui{SWEEP}, \ui{HAMMERSTEIN}, and \ui{WAVEFORM}.
+  \item \textbf{LIVE mode}: toggle \ui{LIVE} on \ui{WAVEFORM} and \ui{OPERATING POINT} to recalculate automatically whenever you turn a knob, adjust settings, or rebuild.
+\end{itemize}
+
+\subsection{SWEEP --- Frequency \& Phase Response}
+
+Runs a synchronised log-sine sweep from your chosen start to end frequency (0.5--10\,s) and plots magnitude (dB) and unwrapped phase (degrees). Click \ui{SAVE} to pin up to 8 colour-coded reference captures, click a swatch to show/hide a trace, click the pencil icon to rename it, or click $\times$ to remove it.
+
+\shot[0.56\textwidth]{bench-sweep.png}{Figure 5.1: \ui{SWEEP} displaying magnitude and unwrapped phase with multiple saved comparison captures and the pencil rename icon.}
+
+\subsection{HAMMERSTEIN --- Harmonic Distortion Separation}
+
+Separates harmonic distortion orders \code{H1} through \code{H8} across the entire audio spectrum using a single synchronised sweep. Toggle individual orders in the left rail to isolate even vs.\ odd harmonics and inspect \textbf{THD\,\%} directly in the cursor readout.
+
+\shot[0.56\textwidth]{bench-hammerstein.png}{Figure 5.2: \ui{HAMMERSTEIN} isolating fundamental (\code{H1}) and higher distortion orders (\code{H2}--\code{H8}) on a 12AX7 triode stage.}}
+
+\clearpage
+
+\subsection{WAVEFORM --- Time-Domain Clipping Viewer}
+
+Plays a band-limited \textbf{Sine}, \textbf{Triangle}, \textbf{Saw}, or \textbf{Square} wave through the circuit and plots input and output voltages together with \code{IN P-P}, \code{OUT P-P}, \code{GAIN}, and live cursor \code{TIME}/\code{INPUT}/\code{OUTPUT} readings.
+
+\shot[0.78\textwidth]{bench-waveform.png}{Figure 5.3: \ui{WAVEFORM} plotting input vs.\ output of a band-limited square wave with the cursor hairline and sidebar readout.}
+
+\subsection{OPERATING POINT --- DC Bias Inspector}
+
+Solves the DC bias point of every active part and node in the circuit. Filter by \ui{ALL} or \ui{WARNINGS}, and click any row --- or click directly on a part or wire on the schematic --- to inspect pin voltages, terminal currents, and power dissipation.
+
+\shot[0.78\textwidth]{bench-op.png}{Figure 5.4: \ui{OPERATING POINT} highlighting the selected 12AX7 triode on the sheet alongside its bias voltages, currents, and plate dissipation.}
+
+% -----------------------------------------------------------------------------
+% CHAPTER 6: PLAY & CABINET IRs
+% -----------------------------------------------------------------------------
+\chaptitle{6}{Playing Live \& Cabinet IRs}
+
+Switch to \ui{PLAY} for a distraction-free front panel showing only the knobs and switches your circuit defines, paired with studio utility controls:
+
+\begin{itemize}\itemsep=2pt
+  \item \textbf{Calibrated Input \& Output}: adjust gain in \code{dBu} or \code{dB} directly from the faders or numeric fields.
+  \item \textbf{Channels}: choose between Stereo and Mono routing.
+  \item \textbf{Standby}: clean bypass toggle styled like an amplifier standby switch.
+  \item \textbf{Cabinet IR Loader}: attach a \code{.wav} speaker impulse response directly to the Output terminal, step through neighbouring IR files in the same folder with \kbd{<} / \kbd{>}, toggle bypass, and view the smoothed magnitude plot.
+\end{itemize}
+
+\begin{callout}{Built-in File Input Player}
+Select the \textbf{Input} terminal on \ui{DESIGN} to load a WAV/AIFF/FLAC file and play it straight through your circuit (Play / Stop / Loop) --- ideal for auditioning tone tweaks with a dry DI guitar recording. File paths are intentionally not stored inside \code{.celsch} files so shared presets remain portable.
+\end{callout}
+
+% -----------------------------------------------------------------------------
+% CHAPTER 7: PROBES & SCOPES
+% -----------------------------------------------------------------------------
+\chaptitle{7}{Probes \& Live Oscilloscope}
+
+Place a \textbf{Probe} element on any wire (or across two nodes for a differential probe) and choose \textbf{Probe} or \textbf{Scope} in the Inspector. Up to 12 traces can be monitored simultaneously in the live oscilloscope pane.
+
+\shot[0.96\textwidth]{design-probes.png}{Figure 7.1: Live probe scope pane docked over the schematic canvas with \ui{AC} coupling, \ui{TRIGGER}, pause, and timebase controls.}
+
+\begin{itemize}\itemsep=2pt
+  \item Toggle \ui{AC} coupling to remove DC bias from high-voltage tube plate nodes before viewing.
+  \item Enable \ui{TRIGGER} to lock repeating waveforms stably on screen.
+  \item Click the pause button to freeze traces and hover across the graph for exact voltage/time measurements.
+\end{itemize}
+
+% -----------------------------------------------------------------------------
+% CHAPTER 8: PRESETS & KICAD EXPORT
+% -----------------------------------------------------------------------------
+\chaptitle{8}{Presets, Files \& KiCad 9 Export}
+
+\subsection{The \code{.celsch} Format}
+
+Every \code{.celsch} file is a self-contained XML document holding:
+\begin{itemize}\itemsep=2pt
+  \item The complete schematic drawing (parts, values, labels, wires, boxes, notes)
+  \item All live knob and switch positions
+  \item The oversampling setting
+  \item Embedded snapshots of every custom SPICE model used by the sheet
+\end{itemize}
+
+When saving without an extension, \code{.celsch} is appended cleanly without stripping dots inside versioned names (so \code{Plexi 1.2} becomes \code{Plexi 1.2.celsch}), and you are prompted before overwriting an existing file. On macOS, \code{.celsch} files render native Quick Look previews in Finder.
+
+\subsection{Exporting to KiCad 9}
+
+Choose \ui{Export to KiCad} from the file menu to generate a ready-to-open KiCad 9 project containing \code{.kicad\_pro}, \code{.kicad\_sch}, mapped footprints, and \code{fp-lib-table}.
+
+Custom SPICE library models are exported as the nearest factory part of their kind (preserving polarity and Darlington pairing where possible), with a console warning listing every substitution so you can assign exact orderable part numbers in KiCad.
+
+% -----------------------------------------------------------------------------
+% CHAPTER 9: SETTINGS, THEMES & TROUBLESHOOTING
+% -----------------------------------------------------------------------------
+\chaptitle{9}{Settings, Themes \& Troubleshooting}
+
+Open the gear menu in the top bar to tune oversampling, UI scaling (50\%--200\%), level units, update checks, and the full theme colour editor (\code{.celthm}).
+
+\begin{center}
+  \setlength{\fboxsep}{0pt}%
+  \setlength{\fboxrule}{0.6pt}%
+  \fcolorbox{CelineRule}{CelineDark}{\includegraphics[width=0.44\textwidth]{images/theme-window.png}}\par
+  \nopagebreak\vspace{3pt}
+  {\sffamily\footnotesize\textcolor{CelineMuted}{Figure 9.1: The built-in Theme editor lets you customise every surface, grid line, control, and text colour, and import/export \code{.celthm} palettes.}}
+\end{center}
+
+\subsection{Troubleshooting}
+
+{\renewcommand{\arraystretch}{1.1}\small
+\begin{tabularx}{\textwidth}{l X}
+\toprule
+\textbf{Symptom} & \textbf{What to Check} \\
+\midrule
+No sound / silence & Confirm the sheet has an Input, Output, and Ground, \ui{STANDBY} is set to \ui{PLAY}, and the console shows no red build errors. \\
+High CPU usage & Lower \textbf{Oversampling} (e.g.\ 2$\times$ or 4$\times$) while editing, then raise to 8$\times$--16$\times$ for final rendering or tracking. \\
+Held samples warning & An extreme signal or SPICE parameter pushed the solver past its iteration limit. Check amber soft-range warnings in the console or inspect bias in \ui{OPERATING POINT}. \\
+Missing cabinet IR & Audio passes through cleanly without the IR. Place the file back at its original path or choose a new IR on the \ui{PLAY} page. \\
+\bottomrule
+\end{tabularx}}
+
+\subsection{User File Locations}
+
+\begin{center}
+{\renewcommand{\arraystretch}{1.1}\small
+\begin{tabularx}{\textwidth}{l X}
+\toprule
+\textbf{Operating System} & \textbf{Settings \& Model Library Folder} \\
+\midrule
+macOS & \code{\textasciitilde/Library/Application Support/Céline Audio/} \\
+Windows & \code{\%APPDATA\%\textbackslash Céline Audio\textbackslash} \\
+Linux & \code{\textasciitilde/.config/Céline Audio/} \\
+\bottomrule
+\end{tabularx}}
+\end{center}
+
+Files stored in this folder: \code{Celine.settings} (preferences and preset folder path), \code{Celine models.xml} (your custom SPICE model library), \code{uiScale.json} (interface scaling), and \code{Celine.celthm} (saved colour theme).
+
+\end{document}

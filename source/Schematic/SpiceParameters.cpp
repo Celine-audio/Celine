@@ -37,34 +37,34 @@ namespace SchematicModel
         const std::vector<Field<DiodeModel>>& diodeFields()
         {
             static const std::vector<Field<DiodeModel>> fields {
-                {{"IS", "A", "Saturation current, which sets the forward voltage", Range::positive, 1.0e-14},
+                {{"IS", "A", "Saturation current (sets forward voltage)", Range::positive, 1.0e-14},
                  [](const DiodeModel& m) { return m.saturationCurrent; },
                  [](DiodeModel& m, double v) { m.saturationCurrent = v; }},
-                {{"N", "", "Emission coefficient, how soft the knee is", Range::positive, 1.0},
+                {{"N", "", "Emission coefficient (controls knee softness)", Range::positive, 1.0},
                  [](const DiodeModel& m) { return m.emissionCoefficient; },
                  [](DiodeModel& m, double v) { m.emissionCoefficient = v; }},
-                {{"RS", ohms, "Series resistance (0 is none)", Range::nonNegative, 0.0},
+                {{"RS", ohms, "Series resistance (0 = disabled)", Range::nonNegative, 0.0},
                  [](const DiodeModel& m) { return m.seriesResistance; },
                  [](DiodeModel& m, double v) { m.seriesResistance = v; }},
-                {{"CJO", "F", "Junction capacitance at zero bias (0 is none)", Range::nonNegative, 0.0},
+                {{"CJO", "F", "Zero-bias junction capacitance (0 = disabled)", Range::nonNegative, 0.0},
                  [](const DiodeModel& m) { return m.junctionCapacitance; },
                  [](DiodeModel& m, double v) { m.junctionCapacitance = v; }},
-                {{"TT", "s", "Transit time, the slow recovery (0 is none)", Range::nonNegative, 0.0},
+                {{"TT", "s", "Transit time / reverse recovery (0 = disabled)", Range::nonNegative, 0.0},
                  [](const DiodeModel& m) { return m.transitTime; },
                  [](DiodeModel& m, double v) { m.transitTime = v; }},
-                {{"BV", "V", "Reverse breakdown voltage, a Zener's (0 is none)", Range::nonNegative, 0.0},
+                {{"BV", "V", "Reverse breakdown voltage, e.g. Zener (0 = disabled)", Range::nonNegative, 0.0},
                  [](const DiodeModel& m) { return m.breakdownVoltage; },
                  [](DiodeModel& m, double v) { m.breakdownVoltage = v; }},
-                {{"IBV", "A", "Current at the breakdown voltage", Range::positive, 1.0e-3},
+                {{"IBV", "A", "Test current at breakdown voltage", Range::positive, 1.0e-3},
                  [](const DiodeModel& m) { return m.breakdownCurrent; },
                  [](DiodeModel& m, double v) { m.breakdownCurrent = v; }},
-                {{"NBV", "", "Breakdown emission coefficient, how soft its knee is", Range::positive, 1.0},
+                {{"NBV", "", "Breakdown emission coefficient (knee softness)", Range::positive, 1.0},
                  [](const DiodeModel& m) { return m.breakdownEmission; },
                  [](DiodeModel& m, double v) { m.breakdownEmission = v; }},
-                {{"ISR", "A", "Second junction's saturation current, a guard ring's (0 is none)", Range::nonNegative, 0.0},
+                {{"ISR", "A", "Recombination / guard-ring saturation current (0 = disabled)", Range::nonNegative, 0.0},
                  [](const DiodeModel& m) { return m.guardRingSaturationCurrent; },
                  [](DiodeModel& m, double v) { m.guardRingSaturationCurrent = v; }},
-                {{"NR", "", "Second junction's emission coefficient", Range::positive, 2.0},
+                {{"NR", "", "Recombination / guard-ring emission coefficient", Range::positive, 2.0},
                  [](const DiodeModel& m) { return m.guardRingEmission; },
                  [](DiodeModel& m, double v) { m.guardRingEmission = v; }},
             };
@@ -77,10 +77,10 @@ namespace SchematicModel
         const std::vector<Field<BjtModel>>& bjtFields()
         {
             static const std::vector<Field<BjtModel>> fields {
-                {{"IS", "A", "Saturation current, which sets the base-emitter voltage", Range::positive, 1.0e-16},
+                {{"IS", "A", "Saturation current (sets base-emitter voltage)", Range::positive, 1.0e-16},
                  [](const BjtModel& m) { return m.saturationCurrent; },
                  [](BjtModel& m, double v) { m.saturationCurrent = v; }},
-                {{"BF", "", "Forward current gain", Range::positive, 100.0},
+                {{"BF", "", "Forward current gain (beta / hFE)", Range::positive, 100.0},
                  [](const BjtModel& m) { return m.forwardBeta; },
                  [](BjtModel& m, double v) { m.forwardBeta = v; }},
                 {{"BR", "", "Reverse current gain", Range::positive, 1.0},
@@ -92,28 +92,28 @@ namespace SchematicModel
                 {{"NR", "", "Reverse emission coefficient", Range::positive, 1.0},
                  [](const BjtModel& m) { return m.reverseEmission; },
                  [](BjtModel& m, double v) { m.reverseEmission = v; }},
-                {{"VAF", "V", "Forward Early voltage (0 is none)", Range::nonNegative, 0.0},
+                {{"VAF", "V", "Forward Early voltage (0 = disabled)", Range::nonNegative, 0.0},
                  [](const BjtModel& m) { return m.forwardEarlyVoltage; },
                  [](BjtModel& m, double v) { m.forwardEarlyVoltage = v; }},
-                {{"IKF", "A", "Forward knee current, where the gain falls (0 is none)", Range::nonNegative, 0.0},
+                {{"IKF", "A", "Forward knee current for gain roll-off (0 = disabled)", Range::nonNegative, 0.0},
                  [](const BjtModel& m) { return m.forwardKneeCurrent; },
                  [](BjtModel& m, double v) { m.forwardKneeCurrent = v; }},
-                {{"ISE", "A", "Base-emitter leakage current (0 is none)", Range::nonNegative, 0.0},
+                {{"ISE", "A", "Base-emitter leakage current (0 = disabled)", Range::nonNegative, 0.0},
                  [](const BjtModel& m) { return m.baseEmitterLeakage; },
                  [](BjtModel& m, double v) { m.baseEmitterLeakage = v; }},
                 {{"NE", "", "Base-emitter leakage emission coefficient", Range::positive, 1.5},
                  [](const BjtModel& m) { return m.baseEmitterLeakageEmission; },
                  [](BjtModel& m, double v) { m.baseEmitterLeakageEmission = v; }},
-                {{"ISC", "A", "Base-collector leakage current (0 is none)", Range::nonNegative, 0.0},
+                {{"ISC", "A", "Base-collector leakage current (0 = disabled)", Range::nonNegative, 0.0},
                  [](const BjtModel& m) { return m.baseCollectorLeakage; },
                  [](BjtModel& m, double v) { m.baseCollectorLeakage = v; }},
                 {{"NC", "", "Base-collector leakage emission coefficient", Range::positive, 2.0},
                  [](const BjtModel& m) { return m.baseCollectorLeakageEmission; },
                  [](BjtModel& m, double v) { m.baseCollectorLeakageEmission = v; }},
-                {{"CJE", "F", "Base-emitter capacitance (0 is none)", Range::nonNegative, 0.0},
+                {{"CJE", "F", "Base-emitter junction capacitance (0 = disabled)", Range::nonNegative, 0.0},
                  [](const BjtModel& m) { return m.capBaseEmitter; },
                  [](BjtModel& m, double v) { m.capBaseEmitter = v; }},
-                {{"CJC", "F", "Base-collector capacitance (0 is none)", Range::nonNegative, 0.0},
+                {{"CJC", "F", "Base-collector junction capacitance (0 = disabled)", Range::nonNegative, 0.0},
                  [](const BjtModel& m) { return m.capBaseCollector; },
                  [](BjtModel& m, double v) { m.capBaseCollector = v; }},
             };
@@ -131,19 +131,19 @@ namespace SchematicModel
                 {{"BETA", perVoltSquared, "Transconductance parameter", Range::positive, 1.0e-4},
                  [](const JfetModel& m) { return m.beta; },
                  [](JfetModel& m, double v) { m.beta = v; }},
-                {{"LAMBDA", "/V", "Channel-length modulation (0 is none)", Range::nonNegative, 0.0},
+                {{"LAMBDA", "/V", "Channel-length modulation (0 = disabled)", Range::nonNegative, 0.0},
                  [](const JfetModel& m) { return m.lambda; },
                  [](JfetModel& m, double v) { m.lambda = v; }},
-                {{"IS", "A", "Gate junction's saturation current", Range::positive, 1.0e-14},
+                {{"IS", "A", "Gate junction saturation current", Range::positive, 1.0e-14},
                  [](const JfetModel& m) { return m.gateSaturationCurrent; },
                  [](JfetModel& m, double v) { m.gateSaturationCurrent = v; }},
-                {{"N", "", "Gate junction's emission coefficient", Range::positive, 1.0},
+                {{"N", "", "Gate junction emission coefficient", Range::positive, 1.0},
                  [](const JfetModel& m) { return m.gateEmission; },
                  [](JfetModel& m, double v) { m.gateEmission = v; }},
-                {{"CGS", "F", "Gate-source capacitance (0 is none)", Range::nonNegative, 0.0},
+                {{"CGS", "F", "Gate-source capacitance (0 = disabled)", Range::nonNegative, 0.0},
                  [](const JfetModel& m) { return m.capGateSource; },
                  [](JfetModel& m, double v) { m.capGateSource = v; }},
-                {{"CGD", "F", "Gate-drain capacitance (0 is none)", Range::nonNegative, 0.0},
+                {{"CGD", "F", "Gate-drain capacitance (0 = disabled)", Range::nonNegative, 0.0},
                  [](const JfetModel& m) { return m.capGateDrain; },
                  [](JfetModel& m, double v) { m.capGateDrain = v; }},
             };
@@ -157,31 +157,31 @@ namespace SchematicModel
         const std::vector<Field<MosfetModel>>& mosfetFields()
         {
             static const std::vector<Field<MosfetModel>> fields {
-                {{"VTO", "V", "Threshold voltage, negative for a P-channel part", Range::any, 0.0},
+                {{"VTO", "V", "Threshold voltage (negative for P-channel)", Range::any, 0.0},
                  [](const MosfetModel& m) { return m.polaritySign() * m.threshold; },
                  [](MosfetModel& m, double v) { m.threshold = m.polaritySign() * v; }},
                 {{"KP", perVoltSquared, "Transconductance parameter", Range::positive, 1.0},
                  [](const MosfetModel& m) { return m.transconductance; },
                  [](MosfetModel& m, double v) { m.transconductance = v; }},
-                {{"LAMBDA", "/V", "Channel-length modulation (0 is none)", Range::nonNegative, 0.0},
+                {{"LAMBDA", "/V", "Channel-length modulation (0 = disabled)", Range::nonNegative, 0.0},
                  [](const MosfetModel& m) { return m.lambda; },
                  [](MosfetModel& m, double v) { m.lambda = v; }},
-                {{"RS", ohms, "Source resistance (0 is none)", Range::nonNegative, 0.0},
+                {{"RS", ohms, "Source resistance (0 = disabled)", Range::nonNegative, 0.0},
                  [](const MosfetModel& m) { return m.sourceResistance; },
                  [](MosfetModel& m, double v) { m.sourceResistance = v; }},
-                {{"NSUB", "", "Subthreshold slope, how gently the channel turns on", Range::positive, 1.5},
+                {{"NSUB", "", "Subthreshold slope (controls turn-on softness)", Range::positive, 1.5},
                  [](const MosfetModel& m) { return m.subthresholdSlope; },
                  [](MosfetModel& m, double v) { m.subthresholdSlope = v; }},
-                {{"IS", "A", "Body diode's saturation current", Range::positive, 1.0e-14},
+                {{"IS", "A", "Body diode saturation current", Range::positive, 1.0e-14},
                  [](const MosfetModel& m) { return m.bodyDiodeSaturationCurrent; },
                  [](MosfetModel& m, double v) { m.bodyDiodeSaturationCurrent = v; }},
-                {{"N", "", "Body diode's emission coefficient", Range::positive, 1.0},
+                {{"N", "", "Body diode emission coefficient", Range::positive, 1.0},
                  [](const MosfetModel& m) { return m.bodyDiodeEmission; },
                  [](MosfetModel& m, double v) { m.bodyDiodeEmission = v; }},
-                {{"CGS", "F", "Gate-source capacitance (0 is none)", Range::nonNegative, 0.0},
+                {{"CGS", "F", "Gate-source capacitance (0 = disabled)", Range::nonNegative, 0.0},
                  [](const MosfetModel& m) { return m.capGateSource; },
                  [](MosfetModel& m, double v) { m.capGateSource = v; }},
-                {{"CGD", "F", "Gate-drain capacitance (0 is none)", Range::nonNegative, 0.0},
+                {{"CGD", "F", "Gate-drain capacitance (0 = disabled)", Range::nonNegative, 0.0},
                  [](const MosfetModel& m) { return m.capGateDrain; },
                  [](MosfetModel& m, double v) { m.capGateDrain = v; }},
             };
@@ -298,7 +298,7 @@ namespace SchematicModel
             case SpiceRange::any:         break;
         }
 
-        return juce::String(parameter.name) + " must be a number";
+        return juce::String(parameter.name) + " must be a valid number";
     }
 
     SpiceValues getDefaultSpiceValues(ElementType type)
@@ -328,6 +328,280 @@ namespace SchematicModel
                 return &parameter;
 
         return nullptr;
+    }
+
+    bool isBasicSpiceParameter(ElementType type, const juce::String& name)
+    {
+        if (type == ElementType::Diode)
+            return name == "IS" || name == "N" || name == "RS" || name == "CJO" || name == "BV";
+        if (type == ElementType::Transistor)
+            return name == "IS" || name == "BF" || name == "VAF" || name == "CJE" || name == "CJC";
+        if (type == ElementType::Jfet)
+            return name == "VTO" || name == "BETA" || name == "LAMBDA" || name == "CGS" || name == "CGD";
+        if (type == ElementType::Mosfet)
+            return name == "VTO" || name == "KP" || name == "LAMBDA" || name == "RS" || name == "CGS" || name == "CGD";
+        return false;
+    }
+
+    juce::String checkSpiceSoftRange(const SpiceParameter& parameter, double value)
+    {
+        const juce::String name (parameter.name);
+        auto warn = [&name] (const juce::String& detail) { return name + " " + detail; };
+
+        if (name == "IS" || name == "ISR" || name == "ISE" || name == "ISC")
+        {
+            if (value > 0.0 && (value < 1.0e-24 || value > 1.0e-2))
+                return warn("is outside the usual range (1e-24 to 1e-2 A)");
+        }
+        else if (name == "IBV" || name == "IKF")
+        {
+            if (value > 100.0)
+                return warn("is unusually high (over 100 A)");
+        }
+        else if (name == "VTO")
+        {
+            if (std::abs(value) > 50.0)
+                return warn("is unusually high (over 50 V)");
+        }
+        else if (name == "BF")
+        {
+            if (value < 1.0 || value > 5000.0)
+                return warn("is outside the usual range (1 to 5000)");
+        }
+        else if (name == "BR")
+        {
+            if (value < 0.01 || value > 500.0)
+                return warn("is outside the usual range (0.01 to 500)");
+        }
+        else if (name == "N" || name == "NF" || name == "NR" || name == "NE" || name == "NC" || name == "NBV" || name == "NSUB")
+        {
+            if (value < 0.2 || value > 15.0)
+                return warn("is outside the usual range (0.2 to 15)");
+        }
+        else if (name == "CJO" || name == "CJE" || name == "CJC" || name == "CGS" || name == "CGD")
+        {
+            if (value > 1.0e-6)
+                return warn("is unusually high (over 1 \xc2\xb5" "F)");
+        }
+        else if (name == "RS")
+        {
+            if (value > 1.0e4)
+                return warn("is unusually high (over 10 k\xce\xa9)");
+        }
+        else if (name == "BV" || name == "VAF")
+        {
+            if (value > 2000.0)
+                return warn("is unusually high (over 2000 V)");
+        }
+        else if (name == "BETA")
+        {
+            if (value > 100.0)
+                return warn("is unusually high (over 100 A/V\xc2\xb2)");
+        }
+        else if (name == "KP")
+        {
+            if (value > 1000.0)
+                return warn("is unusually high (over 1000 A/V\xc2\xb2)");
+        }
+        else if (name == "LAMBDA")
+        {
+            if (value > 1.0)
+                return warn("is unusually high (over 1 /V)");
+        }
+        else if (name == "TT")
+        {
+            if (value > 1.0e-3)
+                return warn("is unusually high (over 1 ms)");
+        }
+
+        return {};
+    }
+
+    bool parseSpiceModelCard(const juce::String& cardText, UserModel& out,
+                             juce::StringArray& ignoredOut, juce::String& errorOut)
+    {
+        ignoredOut.clear();
+        errorOut.clear();
+
+        // Skip blank lines, `*` comments, and any header text before the first `.model` line;
+        // join `+` continuation lines and strip inline `;` or `$` comments.
+        juce::String joined;
+        const auto lines = juce::StringArray::fromLines(cardText);
+
+        for (const auto& rawLine : lines)
+        {
+            auto line = rawLine.trim();
+            if (line.isEmpty() || line.startsWithChar('*'))
+                continue;
+
+            for (const auto commentChar : { ';', '$' })
+                if (const int pos = line.indexOfChar(commentChar); pos >= 0)
+                    line = line.substring(0, pos).trim();
+
+            if (line.isEmpty())
+                continue;
+
+            if (joined.isEmpty())
+            {
+                if (line.startsWithIgnoreCase(".model")
+                    && (line.length() == 6 || juce::CharacterFunctions::isWhitespace(line[6])))
+                    joined = line;
+            }
+            else if (line.startsWithChar('+'))
+            {
+                joined << " " << line.substring(1).trim();
+            }
+            else
+            {
+                break; // Only parse the first .model card.
+            }
+        }
+
+        if (joined.isEmpty())
+        {
+            errorOut = "No SPICE .model card found in the clipboard.";
+            return false;
+        }
+
+        // Tokenise while treating whitespace, `(`, `)`, and `,` as separators,
+        // and emitting `=` as its own token so KEY=VAL, KEY = VAL, KEY =VAL, KEY= VAL all parse.
+        juce::StringArray tokens;
+        {
+            juce::String current;
+            auto flush = [&]
+            {
+                if (current.isNotEmpty())
+                {
+                    tokens.add(current);
+                    current.clear();
+                }
+            };
+
+            for (const auto c : joined)
+            {
+                if (juce::CharacterFunctions::isWhitespace(c) || c == '(' || c == ')' || c == ',')
+                {
+                    flush();
+                }
+                else if (c == '=')
+                {
+                    flush();
+                    tokens.add("=");
+                }
+                else
+                {
+                    current += juce::String::charToString(c);
+                }
+            }
+            flush();
+        }
+
+        if (tokens.size() < 3 || ! tokens[0].equalsIgnoreCase(".model"))
+        {
+            errorOut = "Invalid .model line. Expected .model NAME TYPE (PARAM=VALUE).";
+            return false;
+        }
+
+        const auto name = tokens[1].trim();
+        const auto deviceType = tokens[2].toUpperCase();
+
+        UserModel model;
+        model.name = name;
+
+        if (deviceType == "D")
+        {
+            model.type = ElementType::Diode;
+            model.kind = "Silicon";
+        }
+        else if (deviceType == "NPN")
+        {
+            model.type = ElementType::Transistor;
+            model.kind = "NPN";
+        }
+        else if (deviceType == "PNP")
+        {
+            model.type = ElementType::Transistor;
+            model.kind = "PNP";
+        }
+        else if (deviceType == "NJF")
+        {
+            model.type = ElementType::Jfet;
+            model.kind = "N-channel";
+        }
+        else if (deviceType == "PJF")
+        {
+            model.type = ElementType::Jfet;
+            model.kind = "P-channel";
+        }
+        else if (deviceType == "NMOS" || deviceType == "VDMOS")
+        {
+            model.type = ElementType::Mosfet;
+            model.kind = "N-channel";
+        }
+        else if (deviceType == "PMOS")
+        {
+            model.type = ElementType::Mosfet;
+            model.kind = "P-channel";
+        }
+        else
+        {
+            errorOut = "Unsupported device type \"" + tokens[2] + "\" in .model card.";
+            return false;
+        }
+
+        model.parameters = getDefaultSpiceValues(model.type);
+
+        // Because `=` is emitted as its own token, every KEY=VAL form arrives as [KEY, "=", VAL].
+        for (int i = 3; i < tokens.size(); ++i)
+        {
+            const auto token = tokens[i].toUpperCase();
+
+            // Bare LTspice VDMOS channel flags (no `=`).
+            if (token == "PCHAN")
+            {
+                if (model.type == ElementType::Mosfet)
+                    model.kind = "P-channel";
+                continue;
+            }
+            if (token == "NCHAN")
+            {
+                if (model.type == ElementType::Mosfet)
+                    model.kind = "N-channel";
+                continue;
+            }
+
+            if (i + 2 >= tokens.size() || tokens[i + 1] != "=")
+                continue;
+
+            const auto key = token;
+            const auto valText = tokens[i + 2].trim();
+            i += 2;
+
+            const auto* parameter = findSpiceParameter(model.type, key);
+            if (parameter == nullptr)
+            {
+                ignoredOut.addIfNotAlreadyThere(key);
+                continue;
+            }
+
+            double parsed = 0.0;
+            if (! parseSpiceValue(valText, parsed))
+            {
+                ignoredOut.addIfNotAlreadyThere(key + " (invalid value)");
+                continue;
+            }
+
+            if (! isValidSpiceValue(*parameter, parsed))
+            {
+                ignoredOut.addIfNotAlreadyThere(key + " (out of range)");
+                continue;
+            }
+
+            model.parameters[parameter->name] = parsed;
+        }
+
+        out = std::move(model);
+        return true;
     }
 
     //==========================================================================

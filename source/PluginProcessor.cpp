@@ -511,6 +511,41 @@ PluginProcessor::BuiltDrawing PluginProcessor::copyBuiltSchematic() const
     return { builtSchematic.createCopy(), buildCount.load (std::memory_order_acquire) };
 }
 
+juce::StringArray PluginProcessor::getOpenSheetUserModelIds() const
+{
+    const std::scoped_lock docLock (documentLock);
+    return schematic.getUserModelIds();
+}
+
+std::vector<std::pair<SchematicModel::ElementType, int>> PluginProcessor::getOpenSheetUserModelSlots() const
+{
+    const std::scoped_lock docLock (documentLock);
+    return schematic.getUserModelSlots();
+}
+
+bool PluginProcessor::relinkUserModelSlot (SchematicModel::ElementType type, int oldSlot, int newSlot)
+{
+    if (oldSlot < 0 || newSlot < 0 || oldSlot == newSlot)
+        return false;
+
+    const std::scoped_lock docLock (documentLock);
+    const int factoryCount = SchematicModel::getFactoryModelCount (type);
+    const int oldIndex = factoryCount + oldSlot;
+    const int newIndex = factoryCount + newSlot;
+    bool relinked = false;
+
+    for (auto& element : schematic.getElements())
+    {
+        if (element.type == type && element.unresolvedModelId.isEmpty() && element.modelIndex == oldIndex)
+        {
+            element.modelIndex = newIndex;
+            relinked = true;
+        }
+    }
+
+    return relinked;
+}
+
 size_t PluginProcessor::getLiveControlCount() const
 {
     const std::scoped_lock docLock (documentLock);

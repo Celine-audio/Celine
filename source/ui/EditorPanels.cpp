@@ -1225,12 +1225,41 @@ namespace Celine
             const auto byModelName = [](const auto& a, const auto& b) { return a.first.compareNatural(b.first) < 0; };
             std::sort(mine.begin(), mine.end(), byModelName);
 
+            // Disambiguate duplicate library model names by appending author (and short id
+            // suffix if both name and author collide).
+            std::map<juce::String, int> nameCounts;
+            std::map<juce::String, int> nameAuthorCounts;
+            const auto authorOf = [&](int idx)
+            {
+                auto a = getModelAuthor(part.type, idx);
+                if (a.isEmpty())
+                    a = authorOfModelId(getModelId(part.type, idx));
+                return a.isNotEmpty() ? a : juce::String("anonymous");
+            };
+
+            for (const auto& [name, index] : mine)
+            {
+                ++nameCounts[name.toLowerCase()];
+                ++nameAuthorCounts[(name + "|" + authorOf(index)).toLowerCase()];
+            }
+
             if (! mine.empty())
             {
                 modelBox.addSectionHeading("Library");
 
                 for (const auto& [name, index] : mine)
-                    modelBox.addItem(name, index + 1);
+                {
+                    auto label = name;
+                    if (nameCounts[name.toLowerCase()] > 1)
+                    {
+                        const auto author = authorOf(index);
+                        label << " (" << author;
+                        if (nameAuthorCounts[(name + "|" + author).toLowerCase()] > 1)
+                            label << " #" << getModelId(part.type, index).getLastCharacters(4);
+                        label << ")";
+                    }
+                    modelBox.addItem(label, index + 1);
+                }
             }
 
             if (! sheet.empty())

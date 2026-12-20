@@ -172,12 +172,15 @@ namespace SchematicModel
         }
 
         /** Restores a drawing. The library models it carries (its MODELS child) are handed
-            to ModelLibrary first, so its parts find them; one this machine's library has
-            already plays with the library's values. */
+            to ModelLibrary first, so its parts find them; when this machine's library holds
+            the same id with different simulation values, the sheet plays from its own snapshot. */
         void restoreFromValueTree(const juce::ValueTree& tree);
 
         /** The ids of the library models the parts use, in drawing order, each once. */
         juce::StringArray getUserModelIds() const;
+
+        /** The exact `(type, slot)` pairs of user models referenced by parts on this sheet. */
+        std::vector<std::pair<ElementType, int>> getUserModelSlots() const;
 
        private:
         std::vector<Element> elements;

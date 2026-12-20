@@ -80,6 +80,21 @@ namespace SchematicModel
         file can carry anything. Names the values do not hold are not checked. */
     const SpiceParameter* findInvalidSpiceValue(ElementType type, const SpiceValues& values);
 
+    /** True for the core parameters shown in the library panel's collapsed (BASIC) view. */
+    bool isBasicSpiceParameter(ElementType type, const juce::String& name);
+
+    /** Returns a warning if a mathematically valid value is far outside typical device ranges
+        and may hurt solver convergence; empty string when normal. */
+    juce::String checkSpiceSoftRange(const SpiceParameter& parameter, double value);
+
+    /** Parses a SPICE `.model NAME TYPE (KEY=VAL ...)` card (including `+` continuation lines
+        and `*` comments). Populates `out` with type, name, kind, and recognised parameters,
+        lists unrecognised parameters in `ignoredOut`, and returns false with `errorOut` on
+        syntax or unsupported device errors. */
+    struct UserModel;
+    bool parseSpiceModelCard(const juce::String& cardText, UserModel& out,
+                             juce::StringArray& ignoredOut, juce::String& errorOut);
+
     //==========================================================================
     /** The kinds a type's models can be, the first a new model's. Each is also the model's
         group (getModelGroup()), so polarity and symbol are read from it as from a factory

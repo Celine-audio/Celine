@@ -31,8 +31,10 @@
       somebody says so (`keep()`), from the panel. A sheet restored by a host must never
       write to the library on its own, and nothing about whether it plays depends on it.
 
-    When the library and a sheet both have an id, the library's values win: a model edited
-    here changes every sheet on this machine that uses it.
+    When the library and a sheet both have an id with different values, the sheet plays from
+    its own snapshot: opening an old sheet never silently alters its sound. From the panel,
+    the user can add the sheet's copy to their library as a separate model without overwriting
+    the existing library entry.
 
     Thread-safe: hosts restore state on other threads and BENCH builds on its own. Every
     read copies out under the lock. */
@@ -72,6 +74,11 @@ namespace SchematicModel
 
         /** Whether the card holds anything the build refuses. */
         const SpiceParameter* findInvalidValue() const { return findInvalidSpiceValue(type, parameters); }
+
+        /** Deterministic 16-char hex hash of the model's simulation identity (`type`, `kind`,
+            and parameters). Used to detect when a sheet's embedded copy differs from the
+            library's version of the same id. */
+        juce::String contentHash() const;
 
         /** Everything but the id the same. */
         bool sameAs(const UserModel& other) const;
@@ -126,8 +133,20 @@ namespace SchematicModel
         std::optional<UserModel> get(ElementType type, int slot) const;
         Origin getOrigin(ElementType type, int slot) const;
 
-        /** The slot holding `id`, or -1. */
+        /** The slot holding `id` (preferring a library slot when both a library model and a
+            sheet snapshot share the id), or -1. */
         int find(ElementType type, const juce::String& id) const;
+
+        /** The library slot holding `id`, or -1 if none. */
+        int findLibrarySlot(ElementType type, const juce::String& id) const;
+
+        /** True when `slot` is a sheet snapshot whose id also exists in the library with
+            different simulation values (`contentHash()`). */
+        bool differsFromLibrary(ElementType type, int slot) const;
+
+        /** Returns a copy name for `baseName` that does not collide with existing library
+            models of `type` (e.g. "X copy", "X copy 2", "X copy 3"). */
+        juce::String uniqueCopyName(ElementType type, const juce::String& baseName) const;
 
         /** The number of library models of a type, without copying them. */
         int getLibraryModelCount(ElementType type) const;
@@ -153,12 +172,25 @@ namespace SchematicModel
             runs, so a part using it keeps working. */
         bool remove(ElementType type, const juce::String& id);
 
-        /** A model a sheet carries: its slot, the library's when it has the id, a new sheet
-            slot when nobody here does. Never writes the file. */
+        /** A model a sheet carries: returns the library slot if the library has the same id
+            with identical content hash, an existing sheet snapshot with identical content hash,
+            or a new sheet snapshot slot so the sheet always plays from its own copy.
+            Never writes the file. */
         int carry(const UserModel& model);
 
-        /** Puts a sheet model into the library, as it is. */
+        /** Puts a sheet model into the library, as it is (by id, promoting the first matching
+            sheet slot). Prefer keepSlot() when multiple snapshots may share an id. */
         bool keep(ElementType type, const juce::String& id);
+
+        /** Puts the specific sheet slot into the library, as it is. Refuses (returns false)
+            if a different library slot already holds that id so an existing library entry is
+            never silently overwritten. */
+        bool keepSlot(ElementType type, int slot);
+
+        /** Copies the specified sheet slot into the library as a brand new model (with a
+            fresh id, and a unique copy name when the sheet model's name is already taken in
+            the library). Returns the new id, or empty on failure. */
+        juce::String addCopyFromSheetSlot(ElementType type, int slot);
 
         //======================================================================
         /** The name new models are made under. Kept in the library file. */
@@ -174,21 +206,29 @@ namespace SchematicModel
             Origin origin = Origin::library;
         };
 
-        /** Writes the library models and the author. Called with the lock held. */
-        bool saveLocked() const;
+        /** Writes the library models and the author, performing a 3-way merge against disk
+            if another instance modified the file since our last read/save.
+            Called with the lock held. */
+        bool saveLocked();
 
         /** Reads the file into the slots. Returns true if anything changed. Called with the lock held. */
         bool readLocked();
 
         std::vector<UserModel> getModelsWithOrigin(ElementType type, Origin origin) const;
         bool setOrigin(ElementType type, const juce::String& id, Origin from, Origin to);
+        juce::String uniqueCopyNameLocked(ElementType type, const juce::String& baseName) const;
+        juce::String addLocked(UserModel model);
 
         Slot* findLocked(ElementType type, const juce::String& id);
+        Slot* findLibraryLocked(ElementType type, const juce::String& id);
 
         mutable juce::CriticalSection lock;
         std::array<std::vector<Slot>, numElementTypes> slots;
         juce::File file;
-        juce::Time fileStamp;
         juce::String author;
+        bool authorDirty = false;
+        juce::StringArray baselineIds;
+        juce::StringArray dirtyIds;
+        juce::StringArray deletedIds;
     };
 } // namespace SchematicModel

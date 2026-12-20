@@ -696,7 +696,7 @@ TEST_CASE ("Sheets carry their library models, and build from them where the lib
     CHECK (kept.takeLoadNotes().isEmpty());
 }
 
-TEST_CASE ("A model the library has plays with the library's values, whatever the sheet carries", "[models][document]")
+TEST_CASE ("A sheet plays from its own snapshot when the library version differs", "[models][document]")
 {
     ScratchLibrary scratch;
     auto& library = ModelLibrary::instance();
@@ -709,18 +709,550 @@ TEST_CASE ("A model the library has plays with the library's values, whatever th
     const auto asSaved = render (sheet, 2.0f);
 
     auto model = library.getLibraryModels (ElementType::Diode).front();
+    const double savedIs = model.parameters.at ("IS");
     model.parameters["IS"] *= 100.0;
     REQUIRE (library.update (model));
 
     Schematic opened;
     opened.restoreFromValueTree (saved);
-    CHECK (opened.takeLoadNotes().isEmpty());
-    CHECK (largestDifference (render (opened, 2.0f), asSaved) > 0.01);
+    const auto notes = opened.takeLoadNotes();
+    CHECK (notes.size() == 1);
+    CHECK (notes[0].contains ("differ from your library"));
+    CHECK (notes[0].contains ("add it as a new model"));
+    CHECK (! notes[0].contains ("update it"));
+    CHECK (largestDifference (render (opened, 2.0f), asSaved) < 1.0e-6);
 
-    // And the next save carries the library's values.
+    // And the next save preserves the sheet's snapshot values.
     CHECK (static_cast<double> (opened.toValueTree().getChildWithName ("MODELS").getChild (0)
                                     .getChildWithName ("SPICE").getProperty ("IS"))
-           == Catch::Approx (model.parameters.at ("IS")));
+           == Catch::Approx (savedIs));
+}
+
+TEST_CASE ("A sheet carrying an identical model under a different id matches the library silently", "[models][document]")
+{
+    ScratchLibrary scratch;
+    auto& library = ModelLibrary::instance();
+
+    auto card = cardOf (ElementType::Diode, "BZX55C3V9 2");
+    const auto libId = library.add (card);
+    REQUIRE (libId.isNotEmpty());
+
+    // Sheet saved with the exact same name, kind, and parameters, but another random id.
+    auto fromSheet = card;
+    fromSheet.id = "other:bzx55c3v9-2:deadbeef";
+
+    Schematic sheet;
+    Examples::load (sheet, 0);
+    auto tree = sheet.toValueTree();
+
+    juce::ValueTree models ("MODELS");
+    models.appendChild (fromSheet.toValueTree(), nullptr);
+    tree.appendChild (models, nullptr);
+
+    for (auto child : tree)
+        if (child.hasType ("ELEMENT") && static_cast<int> (child.getProperty ("type", -1)) == static_cast<int> (ElementType::Diode))
+            child.setProperty ("modelId", fromSheet.id, nullptr);
+
+    Schematic opened;
+    opened.restoreFromValueTree (tree);
+    CHECK (opened.takeLoadNotes().isEmpty());
+    CHECK (opened.getUserModelIds().contains (libId));
+}
+
+TEST_CASE ("A cross-author identical model stays on its own sheet snapshot (no id ping-pong)", "[models][document]")
+{
+    ScratchLibrary scratch;
+    auto& library = ModelLibrary::instance();
+
+    auto aliceCard = cardOf (ElementType::Diode, "1N4148 custom");
+    aliceCard.author = "alice";
+    const auto aliceId = library.add (aliceCard);
+    REQUIRE (aliceId.isNotEmpty());
+
+    auto bobCard = aliceCard;
+    bobCard.author = "bob";
+    bobCard.id = "bob:1n4148-custom:11223344";
+
+    const int slot = library.carry (bobCard);
+    REQUIRE (slot >= 0);
+    CHECK (library.getOrigin (ElementType::Diode, slot) == ModelLibrary::Origin::sheet);
+    CHECK (library.get (ElementType::Diode, slot)->id == bobCard.id);
+}
+
+TEST_CASE ("contentHash is canonical across XML round-trips, -0.0, and omitted defaults", "[models]")
+{
+    auto a = cardOf (ElementType::Diode, "HashTest");
+    a.id = "alice:hashtest:12345678";
+    a.parameters["RS"] = 0.0;
+    a.parameters["IS"] = 2.521573928172635e-9;
+
+    auto b = a;
+    b.parameters.erase ("RS"); // omitted default
+    CHECK (a.contentHash() == b.contentHash());
+
+    auto c = a;
+    c.parameters["RS"] = -0.0;
+    CHECK (a.contentHash() == c.contentHash());
+
+    // Round-trip through real XML text.
+    const auto xmlText = a.toValueTree().createXml()->toString();
+    const auto parsedXml = juce::XmlDocument::parse (xmlText);
+    REQUIRE (parsedXml != nullptr);
+    UserModel roundTripped;
+    REQUIRE (UserModel::fromValueTree (juce::ValueTree::fromXml (*parsedXml), roundTripped));
+    CHECK (a.contentHash() == roundTripped.contentHash());
+}
+
+TEST_CASE ("3-way merge-on-save preserves concurrent edits and respects deletions", "[models]")
+{
+    ScratchLibrary scratch;
+    auto& library = ModelLibrary::instance();
+
+    auto m1 = cardOf (ElementType::Diode, "Model 1");
+    auto m2 = cardOf (ElementType::Diode, "Model 2");
+    const auto id1 = library.add (m1);
+    const auto id2 = library.add (m2);
+    REQUIRE (id1.isNotEmpty());
+    REQUIRE (id2.isNotEmpty());
+
+    // Simulate another instance editing Model 1 (IS *= 10) and deleting Model 2 on disk.
+    auto diskTree = juce::ValueTree::fromXml (*juce::XmlDocument::parse (scratch.file));
+    for (int i = diskTree.getNumChildren() - 1; i >= 0; --i)
+    {
+        auto child = diskTree.getChild (i);
+        const auto id = child.getProperty ("id").toString();
+        if (id == id1)
+        {
+            auto spice = child.getChildWithName ("SPICE");
+            spice.setProperty ("IS", static_cast<double> (spice.getProperty ("IS")) * 10.0, nullptr);
+        }
+        else if (id == id2)
+        {
+            diskTree.removeChild (i, nullptr);
+        }
+    }
+    REQUIRE (diskTree.createXml()->writeTo (scratch.file));
+
+    // Instance A adds Model 3 without calling refreshFromDisk() first.
+    const auto id3 = library.add (cardOf (ElementType::Diode, "Model 3"));
+    REQUIRE (id3.isNotEmpty());
+
+    // Verify disk and memory: Model 1 has B's edit, Model 2 stays deleted, Model 3 is added.
+    const int s1 = library.findLibrarySlot (ElementType::Diode, id1);
+    REQUIRE (s1 >= 0);
+    CHECK (library.get (ElementType::Diode, s1)->parameters.at ("IS")
+           == Catch::Approx (m1.parameters.at ("IS") * 10.0));
+    CHECK (library.findLibrarySlot (ElementType::Diode, id2) == -1);
+    CHECK (library.findLibrarySlot (ElementType::Diode, id3) >= 0);
+}
+
+TEST_CASE ("keepSlot refuses to overwrite an existing library model while addCopyFromSheetSlot adds a separate copy", "[models]")
+{
+    ScratchLibrary scratch;
+    auto& library = ModelLibrary::instance();
+
+    auto libCard = cardOf (ElementType::Diode, "Shared");
+    libCard.parameters["IS"] = 5.0e-9;
+    const auto id = library.add (libCard);
+
+    auto sheetCard = libCard;
+    sheetCard.id = id;
+    sheetCard.parameters["IS"] = 2.0e-9;
+    const int sheetSlot = library.carry (sheetCard);
+    REQUIRE (sheetSlot >= 0);
+    CHECK (library.differsFromLibrary (ElementType::Diode, sheetSlot));
+
+    // Must not silently overwrite the active library entry.
+    CHECK (! library.keepSlot (ElementType::Diode, sheetSlot));
+    CHECK (library.get (ElementType::Diode, library.findLibrarySlot (ElementType::Diode, id))->parameters.at ("IS")
+           == Catch::Approx (5.0e-9));
+
+    // Adding from the sheet slot creates a separate model under a unique name and leaves both intact.
+    const auto copyId = library.addCopyFromSheetSlot (ElementType::Diode, sheetSlot);
+    REQUIRE (copyId.isNotEmpty());
+    CHECK (copyId != id);
+    const int copySlot = library.findLibrarySlot (ElementType::Diode, copyId);
+    REQUIRE (copySlot >= 0);
+    CHECK (library.get (ElementType::Diode, copySlot)->name == "Shared copy");
+    CHECK (library.get (ElementType::Diode, copySlot)->parameters.at ("IS") == Catch::Approx (2.0e-9));
+    CHECK (library.get (ElementType::Diode, library.findLibrarySlot (ElementType::Diode, id))->parameters.at ("IS")
+           == Catch::Approx (5.0e-9));
+
+    // Once the original library model is removed, keepSlot can promote the exact snapshot.
+    REQUIRE (library.remove (ElementType::Diode, id));
+    REQUIRE (library.keepSlot (ElementType::Diode, sheetSlot));
+
+    const int promoted = library.findLibrarySlot (ElementType::Diode, id);
+    REQUIRE (promoted == sheetSlot);
+    CHECK (library.get (ElementType::Diode, promoted)->parameters.at ("IS") == Catch::Approx (2.0e-9));
+}
+
+TEST_CASE ("ModelLibraryPanel addFromSheetSlot adds differing snapshot as a new model and notifies host", "[models][ui]")
+{
+    ScratchLibrary scratch;
+    auto& library = ModelLibrary::instance();
+
+    auto libCard = cardOf (ElementType::Diode, "Clipper");
+    libCard.parameters["BV"] = 10.07;
+    const auto id = library.add (libCard);
+
+    auto sheetCard = libCard;
+    sheetCard.id = id;
+    sheetCard.parameters["BV"] = 10.08;
+    const int sheetSlot = library.carry (sheetCard);
+    REQUIRE (sheetSlot >= 0);
+
+    Celine::ModelLibraryPanel panel;
+    int callbackSlot = -1;
+    juce::String callbackNewId;
+    panel.onSheetModelAdded = [&] (ElementType type, int slot, const juce::String& newId)
+    {
+        CHECK (type == ElementType::Diode);
+        callbackSlot = slot;
+        callbackNewId = newId;
+    };
+
+    REQUIRE (panel.addFromSheetSlot (sheetSlot));
+    CHECK (callbackSlot == sheetSlot);
+    REQUIRE (callbackNewId.isNotEmpty());
+    CHECK (callbackNewId != id);
+    CHECK (library.getLibraryModels (ElementType::Diode).size() == 2);
+    CHECK (library.get (ElementType::Diode, library.findLibrarySlot (ElementType::Diode, id))->parameters.at ("BV")
+           == Catch::Approx (10.07));
+    CHECK (library.get (ElementType::Diode, library.findLibrarySlot (ElementType::Diode, callbackNewId))->parameters.at ("BV")
+           == Catch::Approx (10.08));
+}
+
+TEST_CASE ("parseSpiceModelCard handles PCHAN VDMOS, commas, spacing, comments, and preserves silicon BV", "[models]")
+{
+    UserModel parsed;
+    juce::StringArray ignored;
+    juce::String error;
+
+    // LTspice P-channel VDMOS with bare `pchan`, header text, and `$` comment.
+    const juce::String vdmos =
+        "Datasheet excerpt\n"
+        ".model IRF9540 VDMOS(pchan Rg=3 Vto=-3.4 KP =2.1 lambda=0.01) $ power FET\n";
+    REQUIRE (parseSpiceModelCard (vdmos, parsed, ignored, error));
+    CHECK (parsed.type == ElementType::Mosfet);
+    CHECK (parsed.kind == "P-channel");
+    CHECK (parsed.parameters.at ("VTO") == Catch::Approx (-3.4));
+    CHECK (parsed.parameters.at ("KP") == Catch::Approx (2.1));
+    CHECK (parsed.parameters.at ("LAMBDA") == Catch::Approx (0.01));
+    CHECK (ignored.contains ("RG"));
+
+    // Comma-separated rectifier diode with BV must stay Silicon (not Zener).
+    const juce::String diode = ".model 1N4148 D(IS=2.52157e-9, RS=0.568, N=1.752, BV=100, IBV=100u, TT=5.76n)";
+    REQUIRE (parseSpiceModelCard (diode, parsed, ignored, error));
+    CHECK (parsed.type == ElementType::Diode);
+    CHECK (parsed.kind == "Silicon");
+    CHECK (parsed.parameters.at ("IS") == Catch::Approx (2.52157e-9));
+    CHECK (parsed.parameters.at ("TT") == Catch::Approx (5.76e-9));
+    CHECK (parsed.parameters.at ("IBV") == Catch::Approx (1.0e-4));
+}
+
+TEST_CASE ("Pasting a SPICE card in BASIC view preserves all hidden parameters and full precision across toggles", "[models][ui]")
+{
+    ScratchLibrary scratch;
+    Celine::ModelLibraryPanel panel;
+    REQUIRE (! panel.isShowingAllParameters());
+
+    const juce::String bjt =
+        ".model 2N3904X NPN(IS=6.7341234e-15 BF=416.4 BR=0.7371 NF=1.012 VAF=74.03 "
+        "IKF=0.06678 ISE=6.734e-15 NE=1.259 CJE=4.493p CJC=3.638p)";
+    REQUIRE (panel.pasteSpiceCard (bjt));
+    CHECK (panel.getShownType() == ElementType::Transistor);
+
+    // Toggle BASIC -> ALL -> BASIC: draft must remain intact.
+    panel.setShowAllParameters (true);
+    CHECK (panel.getNewName().getText() == "2N3904X");
+    panel.setShowAllParameters (false);
+    CHECK (panel.getNewName().getText() == "2N3904X");
+
+    REQUIRE (panel.addNewModel());
+    const auto saved = ModelLibrary::instance().getLibraryModels (ElementType::Transistor);
+    REQUIRE (saved.size() == 1);
+    // Exact pasted precision on visible IS and hidden BR / NF / IKF / NE.
+    CHECK (saved[0].parameters.at ("IS") == Catch::Approx (6.7341234e-15).epsilon (1e-12));
+    CHECK (saved[0].parameters.at ("BR") == Catch::Approx (0.7371));
+    CHECK (saved[0].parameters.at ("NF") == Catch::Approx (1.012));
+    CHECK (saved[0].parameters.at ("IKF") == Catch::Approx (0.06678));
+    CHECK (saved[0].parameters.at ("NE") == Catch::Approx (1.259));
+}
+
+TEST_CASE ("uniqueCopyName numbers repeated duplicates cleanly", "[models]")
+{
+    ScratchLibrary scratch;
+    auto& library = ModelLibrary::instance();
+
+    auto base = cardOf (ElementType::Diode, "Foo");
+    REQUIRE (library.add (base).isNotEmpty());
+    CHECK (library.uniqueCopyName (ElementType::Diode, "Foo") == "Foo copy");
+
+    base.name = "Foo copy";
+    REQUIRE (library.add (base).isNotEmpty());
+    CHECK (library.uniqueCopyName (ElementType::Diode, "Foo copy") == "Foo copy 2");
+
+    base.name = "Foo copy 2";
+    REQUIRE (library.add (base).isNotEmpty());
+    CHECK (library.uniqueCopyName (ElementType::Diode, "Foo copy 2 copy") == "Foo copy 3");
+    CHECK (library.uniqueCopyName (ElementType::Diode, "Foo copy2") == "Foo copy2 copy");
+}
+
+TEST_CASE ("3-way merge-on-save preserves model order on disk when editing an earlier entry", "[models]")
+{
+    ScratchLibrary scratch;
+    auto& library = ModelLibrary::instance();
+
+    const auto id1 = library.add (cardOf (ElementType::Diode, "First"));
+    const auto id2 = library.add (cardOf (ElementType::Diode, "Second"));
+    const auto id3 = library.add (cardOf (ElementType::Diode, "Third"));
+
+    auto edited = *library.get (ElementType::Diode, library.findLibrarySlot (ElementType::Diode, id1));
+    edited.parameters["N"] = 2.1;
+    REQUIRE (library.update (edited));
+
+    // Reloading from disk must keep creation order: First, Second, Third.
+    library.resetForTesting (scratch.file);
+    const auto reloaded = library.getLibraryModels (ElementType::Diode);
+    REQUIRE (reloaded.size() == 3);
+    CHECK (reloaded[0].id == id1);
+    CHECK (reloaded[0].parameters.at ("N") == Catch::Approx (2.1));
+    CHECK (reloaded[1].id == id2);
+    CHECK (reloaded[2].id == id3);
+}
+
+TEST_CASE ("keepSlot and keep refuse invalid out-of-range sheet models and relink matching library entries", "[models][ui]")
+{
+    ScratchLibrary scratch;
+    auto& library = ModelLibrary::instance();
+
+    // 1. Out-of-range carried model cannot be promoted into the permanent library.
+    auto bad = cardOf (ElementType::Diode, "Corrupt");
+    bad.id = "alice:corrupt:12345678";
+    bad.parameters["N"] = -2.0;
+    const int badSlot = library.carry (bad);
+    REQUIRE (badSlot >= 0);
+    CHECK (! library.keepSlot (ElementType::Diode, badSlot));
+    CHECK (! library.keep (ElementType::Diode, bad.id));
+    CHECK (library.getLibraryModels (ElementType::Diode).empty());
+
+    // 2. Snapshot that later converges to match the library slot relinks cleanly via keepSlot.
+    auto libCard = cardOf (ElementType::Diode, "Clipper");
+    libCard.parameters["BV"] = 10.07;
+    const auto id = library.add (libCard);
+
+    auto sheetCard = libCard;
+    sheetCard.id = id;
+    sheetCard.parameters["BV"] = 10.08;
+    const int sheetSlot = library.carry (sheetCard);
+    REQUIRE (sheetSlot >= 0);
+    REQUIRE (library.differsFromLibrary (ElementType::Diode, sheetSlot));
+
+    // Edit the library model so it now matches the sheet snapshot's values.
+    auto updated = *library.get (ElementType::Diode, library.findLibrarySlot (ElementType::Diode, id));
+    updated.parameters["BV"] = 10.08;
+    REQUIRE (library.update (updated));
+    CHECK (! library.differsFromLibrary (ElementType::Diode, sheetSlot));
+
+    Celine::ModelLibraryPanel panel;
+    int relinkedSlot = -1;
+    juce::String relinkedId;
+    panel.onSheetModelAdded = [&] (ElementType type, int slot, const juce::String& newId)
+    {
+        CHECK (type == ElementType::Diode);
+        relinkedSlot = slot;
+        relinkedId = newId;
+    };
+
+    REQUIRE (panel.keepSlot (sheetSlot));
+    CHECK (relinkedSlot == sheetSlot);
+    CHECK (relinkedId == id);
+    CHECK (library.getLibraryModels (ElementType::Diode).size() == 1);
+}
+
+TEST_CASE ("Editing a library parameter does not destroy and rebuild rows on refresh", "[models][ui]")
+{
+    ScratchLibrary scratch;
+    auto& library = ModelLibrary::instance();
+
+    const auto id = library.add (cardOf (ElementType::Transistor, "Steady"));
+    Celine::ModelLibraryPanel panel;
+    panel.showType (ElementType::Transistor);
+
+    auto* bfBefore = panel.getLibraryField (id, "BF");
+    auto* vafBefore = panel.getLibraryField (id, "VAF");
+    REQUIRE (bfBefore != nullptr);
+    REQUIRE (vafBefore != nullptr);
+
+    bfBefore->setText ("333");
+    panel.commitLibraryField (id, "BF");
+    panel.refresh();
+
+    // Exact same TextEditor instances survive refresh so focus in a neighbour cell is kept.
+    CHECK (panel.getLibraryField (id, "BF") == bfBefore);
+    CHECK (panel.getLibraryField (id, "VAF") == vafBefore);
+    CHECK (library.getLibraryModels (ElementType::Transistor).front().parameters.at ("BF") == Catch::Approx (333.0));
+}
+
+TEST_CASE ("NewRow preserves manual edits to non-BASIC parameters across BASIC/ALL toggles", "[models][ui]")
+{
+    ScratchLibrary scratch;
+    Celine::ModelLibraryPanel panel;
+    panel.showType (ElementType::Transistor);
+    panel.setShowAllParameters (true);
+
+    // 1. Manually typed non-BASIC parameter survives ALL -> BASIC -> ADD.
+    panel.getNewName().setText ("ManualBJT");
+    auto* br = panel.getNewValueField ("BR");
+    REQUIRE (br != nullptr);
+    br->setText ("3.5");
+
+    panel.setShowAllParameters (false);
+    REQUIRE (panel.addNewModel());
+    auto saved = ModelLibrary::instance().getLibraryModels (ElementType::Transistor);
+    REQUIRE (saved.size() == 1);
+    CHECK (saved[0].parameters.at ("BR") == Catch::Approx (3.5));
+
+    // 2. Manual override of a pasted non-BASIC parameter is not reverted by ALL -> BASIC -> ALL.
+    panel.setShowAllParameters (true);
+    REQUIRE (panel.pasteSpiceCard (".model EditedPaste NPN(BF=250 BR=0.75)"));
+    auto* brPaste = panel.getNewValueField ("BR");
+    REQUIRE (brPaste != nullptr);
+    brPaste->setText ("2.25");
+
+    panel.setShowAllParameters (false);
+    panel.setShowAllParameters (true);
+    auto* brAfter = panel.getNewValueField ("BR");
+    REQUIRE (brAfter != nullptr);
+    CHECK (brAfter->getText() == "2.25");
+
+    REQUIRE (panel.addNewModel());
+    saved = ModelLibrary::instance().getLibraryModels (ElementType::Transistor);
+    REQUIRE (saved.size() == 2);
+    CHECK (saved[1].parameters.at ("BR") == Catch::Approx (2.25));
+}
+
+TEST_CASE ("A sheet mixing two different snapshots with the same modelId round-trips both parts cleanly via modelHash", "[models][document]")
+{
+    ScratchLibrary scratch;
+    auto& library = ModelLibrary::instance();
+
+    auto libCard = cardOf (ElementType::Diode, "Mixed");
+    libCard.parameters["BV"] = 10.07;
+    const auto id = library.add (libCard);
+    REQUIRE (id.isNotEmpty());
+    const int libSlot = library.findLibrarySlot (ElementType::Diode, id);
+    REQUIRE (libSlot >= 0);
+
+    auto sheetCard = libCard;
+    sheetCard.id = id;
+    sheetCard.parameters["BV"] = 10.08;
+    const int sheetSlot = library.carry (sheetCard);
+    REQUIRE (sheetSlot >= 0);
+    REQUIRE (sheetSlot != libSlot);
+
+    // Build a sheet with at least two diodes: first on the sheet snapshot (10.08),
+    // second on the library slot (10.07) — both sharing `id`.
+    Schematic sheet;
+    Examples::load (sheet, 0);
+    const int factoryCount = getFactoryModelCount (ElementType::Diode);
+    std::vector<int> diodeIds;
+
+    for (auto& element : sheet.getElements())
+    {
+        if (element.type != ElementType::Diode)
+            continue;
+        element.modelIndex = factoryCount + (diodeIds.empty() ? sheetSlot : libSlot);
+        diodeIds.push_back (element.id);
+    }
+    REQUIRE (diodeIds.size() >= 2);
+
+    // Ambiguous elements get `modelHash`; both snapshot entries are written in MODELS.
+    const auto savedTree = sheet.toValueTree();
+    int hashedCount = 0;
+    for (const auto child : savedTree)
+        if (child.hasType ("ELEMENT") && static_cast<int> (child.getProperty ("type", -1)) == static_cast<int> (ElementType::Diode))
+            if (child.hasProperty ("modelHash"))
+                ++hashedCount;
+    CHECK (hashedCount == static_cast<int> (diodeIds.size()));
+
+    // Round-trip through real XML text and restore into a fresh Schematic.
+    const auto xmlText = savedTree.createXml()->toString();
+    const auto parsedXml = juce::XmlDocument::parse (xmlText);
+    REQUIRE (parsedXml != nullptr);
+
+    Schematic restored;
+    restored.restoreFromValueTree (juce::ValueTree::fromXml (*parsedXml));
+
+    std::vector<double> restoredBvs;
+    for (const auto& element : restored.getElements())
+    {
+        if (element.id != diodeIds[0] && element.id != diodeIds[1])
+            continue;
+        const int slot = element.modelIndex - factoryCount;
+        const auto m = library.get (ElementType::Diode, slot);
+        REQUIRE (m.has_value());
+        restoredBvs.push_back (m->parameters.at ("BV"));
+    }
+    REQUIRE (restoredBvs.size() == 2);
+    CHECK (restoredBvs[0] == Catch::Approx (10.08));
+    CHECK (restoredBvs[1] == Catch::Approx (10.07));
+
+    // Normal single-version sheets do not emit `modelHash`.
+    for (auto& element : sheet.getElements())
+        if (element.type == ElementType::Diode)
+            element.modelIndex = factoryCount + libSlot;
+    const auto cleanTree = sheet.toValueTree();
+    for (const auto child : cleanTree)
+        if (child.hasType ("ELEMENT"))
+            CHECK (! child.hasProperty ("modelHash"));
+}
+
+TEST_CASE ("PluginProcessor relinkUserModelSlot relinks open-sheet parts safely and parseSpiceModelCard skips .models prose", "[models][document]")
+{
+    ScratchLibrary scratch;
+    auto& library = ModelLibrary::instance();
+
+    // `.models` prose line must be skipped until the actual `.model` card line.
+    UserModel parsed;
+    juce::StringArray ignored;
+    juce::String error;
+    REQUIRE (parseSpiceModelCard (".models listed below:\n.model QTEST NPN(BF=180)\n", parsed, ignored, error));
+    CHECK (parsed.name == "QTEST");
+    CHECK (parsed.parameters.at ("BF") == Catch::Approx (180.0));
+
+    // Omitted default equals explicit default under sameAs().
+    auto a = cardOf (ElementType::Diode, "Defaults");
+    a.parameters["RS"] = 0.0;
+    auto b = a;
+    b.parameters.erase ("RS");
+    CHECK (a.sameAs (b));
+
+    // PluginProcessor::relinkUserModelSlot updates all matching parts under documentLock.
+    PluginProcessor plugin;
+    Examples::load (plugin.getSchematic(), 0);
+    auto libCard = cardOf (ElementType::Diode, "Orig");
+    libCard.parameters["BV"] = 10.07;
+    const auto id = library.add (libCard);
+
+    auto sheetCard = libCard;
+    sheetCard.id = id;
+    sheetCard.parameters["BV"] = 10.08;
+    const int sheetSlot = library.carry (sheetCard);
+    REQUIRE (sheetSlot >= 0);
+
+    const int factoryCount = getFactoryModelCount (ElementType::Diode);
+    setDiodes (plugin.getSchematic(), factoryCount + sheetSlot);
+
+    const auto copyId = library.addCopyFromSheetSlot (ElementType::Diode, sheetSlot);
+    REQUIRE (copyId.isNotEmpty());
+    const int newSlot = library.findLibrarySlot (ElementType::Diode, copyId);
+    REQUIRE (newSlot >= 0);
+
+    REQUIRE (plugin.relinkUserModelSlot (ElementType::Diode, sheetSlot, newSlot));
+    CHECK (plugin.getOpenSheetUserModelIds() == juce::StringArray { copyId });
+    CHECK (! plugin.relinkUserModelSlot (ElementType::Diode, sheetSlot, newSlot));
 }
 
 TEST_CASE ("A model taken out of the library keeps playing on the sheet that uses it", "[models][document]")

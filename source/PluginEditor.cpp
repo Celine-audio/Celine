@@ -397,6 +397,25 @@ void PluginEditor::buildPanels()
     palette.onLibraryChosen = [this] { setLibraryOpen (! isLibraryOpen()); };
     libraryPanel.onClose = [this] { setLibraryOpen (false); };
     libraryPanel.onModelChanged = [this] (const juce::String& id) { libraryModelChanged (id); };
+    libraryPanel.getOpenSheetModelIds = [this] { return processorRef.getOpenSheetUserModelIds(); };
+    libraryPanel.getOpenSheetModelSlots = [this] { return processorRef.getOpenSheetUserModelSlots(); };
+    libraryPanel.onPreferredWidthChanged = [this] { placeLibrary(); };
+    libraryPanel.onSheetModelAdded = [this] (SchematicModel::ElementType type, int sheetSlot, const juce::String& newModelId)
+    {
+        const int newSlot = SchematicModel::ModelLibrary::instance().findLibrarySlot (type, newModelId);
+        if (newSlot < 0)
+            return;
+
+        if (processorRef.relinkUserModelSlot (type, sheetSlot, newSlot))
+        {
+            const int newIndex = SchematicModel::getFactoryModelCount (type) + newSlot;
+            recordUndoState();
+            markPending();
+            canvas.repaint();
+            inspector.setElement (canvas.getSelectedElement());
+            setStatus ("Added " + SchematicModel::getModelName (type, newIndex) + " to your library.", false);
+        }
+    };
     root.addChildComponent (libraryPanel);
 
     // Escape on the sheet closes the library first.
@@ -414,6 +433,8 @@ void PluginEditor::buildPanels()
         recordUndoState();
         markPending();
         inspector.setElement (canvas.getSelectedElement());
+        if (isLibraryOpen())
+            libraryPanel.refresh();
     };
 
     // The end of a drag: the next one starts a fresh undo step.
@@ -443,7 +464,14 @@ void PluginEditor::buildPanels()
     inspector.onInspectedElementChanged = [this] (int elementId)
     { processorRef.setInspectedElement (elementId); };
 
-    inspector.onEdited = [this] { recordUndoState(); markPending(); canvas.repaint(); };
+    inspector.onEdited = [this]
+    {
+        recordUndoState();
+        markPending();
+        canvas.repaint();
+        if (isLibraryOpen())
+            libraryPanel.refresh();
+    };
 
     // Pot position and switch throw are live: update the strip instead of lighting
     // Rebuild.
@@ -558,6 +586,9 @@ void PluginEditor::schematicChangedExternally()
     // What the bench measured is another sheet's; the cabinet may be another file.
     testPage.sheetChanged();
     playPage.refreshCabinet();
+    libraryPanel.dismissPrompt();
+    if (isLibraryOpen())
+        libraryPanel.refresh();
 
     // Mirror whatever preset metadata the processor now holds (set by loadPresetFile()
     // or setStateInformation(), or cleared by a bare restoreDocument()).
@@ -677,6 +708,8 @@ void PluginEditor::undo()
     const auto cabProblem = processorRef.refreshCabinet();
     canvas.refresh();
     inspector.setElement (canvas.getSelectedElement());
+    if (isLibraryOpen())
+        libraryPanel.refresh();
     markPending();
     updateActionButtons();
     setStatus (cabProblem.isNotEmpty() ? cabProblem : juce::String ("Undo"), false);
@@ -698,6 +731,8 @@ void PluginEditor::redo()
     const auto cabProblem = processorRef.refreshCabinet();
     canvas.refresh();
     inspector.setElement (canvas.getSelectedElement());
+    if (isLibraryOpen())
+        libraryPanel.refresh();
     markPending();
     updateActionButtons();
     setStatus (cabProblem.isNotEmpty() ? cabProblem : juce::String ("Redo"), false);
@@ -1331,6 +1366,9 @@ void PluginEditor::startNewSheet()
     rebuildCircuit();
     playPage.refreshCabinet();
     testPage.sheetChanged();
+    libraryPanel.dismissPrompt();
+    if (isLibraryOpen())
+        libraryPanel.refresh();
 }
 
 void PluginEditor::loadFactoryPreset (int index)
@@ -1351,6 +1389,9 @@ void PluginEditor::loadFactoryPreset (int index)
     rebuildCircuit();
     playPage.refreshCabinet();
     testPage.sheetChanged();
+    libraryPanel.dismissPrompt();
+    if (isLibraryOpen())
+        libraryPanel.refresh();
 
     // After rebuildCircuit and the canvas refresh; neither goes through restoreDocument,
     // so no callback will overwrite this.
@@ -2494,6 +2535,7 @@ void PluginEditor::showWorkflow (Celine::Workflow w)
     // The model library is DESIGN's: another page puts it away at once.
     if (w != Workflow::design)
     {
+        libraryPanel.dismissPrompt();
         libraryOpen.setTarget (0.0f, false);
         palette.setLibraryOpen (false);
         placeLibrary();
@@ -2618,12 +2660,27 @@ void PluginEditor::releaseLibraryField (juce::Component* clicked)
         || (clicked != nullptr && focused->isParentOf (clicked)))
         return;
 
-    // Clicking directly from one library text field into another should let the target field
+    // Clicking directly from one library text field into another lets the target field
     // take focus without bouncing through the canvas.
-    if (clicked != nullptr && libraryPanel.isParentOf (clicked)
-        && (dynamic_cast<juce::TextEditor*> (clicked) != nullptr
-            || clicked->findParentComponentOfClass<juce::TextEditor>() != nullptr))
-        return;
+    if (clicked != nullptr && libraryPanel.isParentOf (clicked))
+    {
+        if (dynamic_cast<juce::TextEditor*> (clicked) != nullptr
+            || clicked->findParentComponentOfClass<juce::TextEditor>() != nullptr)
+            return;
+
+        // A ComboBox has wantsKeyboardFocus=false, so we still release the text field to
+        // commit it; when its popup menu is already open, drop focus quietly so we do not
+        // dismiss the popup by focusing the canvas.
+        auto* combo = dynamic_cast<juce::ComboBox*> (clicked);
+        if (combo == nullptr)
+            combo = clicked->findParentComponentOfClass<juce::ComboBox>();
+
+        if (combo != nullptr && combo->isPopupActive())
+        {
+            focused->giveAwayKeyboardFocus();
+            return;
+        }
+    }
 
     if (canvas.isShowing())
         canvas.grabKeyboardFocus();
@@ -2669,7 +2726,7 @@ void PluginEditor::libraryModelChanged (const juce::String& modelId)
     inspector.setElement (canvas.getSelectedElement());
 
     // Values reach the engine at the next build, like any other change to the sheet.
-    if (processorRef.getSchematic().getUserModelIds().contains (modelId))
+    if (processorRef.getOpenSheetUserModelIds().contains (modelId))
         markPending();
 }
 

@@ -16,7 +16,7 @@ namespace Celine
         constexpr int rowHeight = 28;
         constexpr int newRowHeight = rowHeight + 4;
         constexpr int headingHeight = 26;
-        constexpr int statusHeight = 30;
+        constexpr int statusHeight = 32;
         constexpr int cellInset = 2;
         constexpr int actionColumnWidth = 88;
         constexpr int nameColumnWidth = 128;
@@ -33,7 +33,8 @@ namespace Celine
         {
             if (! parseSpiceValue(typed, valueOut))
             {
-                errorOut = "\"" + typed + "\" is not a value " + juce::String(parameter.name) + " can read.";
+                errorOut = "Invalid value \"" + typed + "\" for " + juce::String(parameter.name)
+                           + ". Use a number like 10k or 4.7p.";
                 return false;
             }
 
@@ -61,6 +62,14 @@ namespace Celine
             if (type == ElementType::Jfet)       return "JFETs";
             if (type == ElementType::Mosfet)     return "MOSFETs";
             return getElementInfo(type).name;
+        }
+
+        juce::String kindTooltipFor(ElementType type)
+        {
+            if (type == ElementType::Diode)      return "Diode type and schematic symbol";
+            if (type == ElementType::Transistor) return "Polarity and Darlington configuration";
+            if (type == ElementType::Jfet || type == ElementType::Mosfet) return "Channel type (N-channel or P-channel)";
+            return "Device kind and symbol";
         }
 
         juce::Font nameFont() { return Ui::medium(10.0f); }
@@ -122,7 +131,7 @@ namespace Celine
             styleKindBox(box);
         }
 
-        /** A word in a small field: ADD, KEEP. */
+        /** A word in a small field: ADD. */
         void drawWordButton(juce::Graphics& g, juce::Rectangle<float> area, const juce::String& word, bool filled,
                             bool hovered, bool down)
         {
@@ -147,7 +156,7 @@ namespace Celine
        public:
         explicit TypeButton(ElementType t) : juce::Button(typeTitle(t)), type(t)
         {
-            setTooltip(typeTitle(t));
+            setTooltip("Show " + typeTitle(t) + " models");
             setWantsKeyboardFocus(false);
             setMouseClickGrabsKeyboardFocus(false);
         }
@@ -177,10 +186,22 @@ namespace Celine
             SymbolPainter::drawPreview(g, type, symbol, selected ? Theme::phInk() : Theme::phDim());
 
             const auto countArea = area.removeFromRight(40.0f);
-            Ui::text(g, typeTitle(type), area.withTrimmedLeft(4.0f), Ui::medium(10.5f),
-                     selected ? Theme::phInk() : Theme::phDim());
-            Ui::text(g, juce::String(count), countArea.withTrimmedRight(12.0f), Ui::mono(7.4f), Theme::phDim(),
-                     juce::Justification::centredRight);
+            const float midY = area.getCentreY();
+
+            const auto nameFont = Ui::medium(10.5f);
+            juce::GlyphArrangement nameGlyphs;
+            nameGlyphs.addLineOfText(nameFont, typeTitle(type), area.getX() + 4.0f, midY + Ui::capHeight(nameFont) * 0.5f);
+            g.setColour(selected ? Theme::phInk() : Theme::phDim());
+            nameGlyphs.draw(g);
+
+            const auto countFont = Ui::mono(7.4f);
+            const auto countText = juce::String(count);
+            const float countW = juce::GlyphArrangement::getStringWidth(countFont, countText);
+            juce::GlyphArrangement countGlyphs;
+            countGlyphs.addLineOfText(countFont, countText, countArea.getRight() - 12.0f - countW,
+                                      midY + Ui::capHeight(countFont) * 0.5f);
+            g.setColour(Theme::phDim());
+            countGlyphs.draw(g);
         }
 
         ElementType type;
@@ -302,8 +323,8 @@ namespace Celine
     class ModelLibraryPanel::Row : public juce::Component
     {
        public:
-        Row(ModelLibraryPanel& p, RowKind k, std::vector<Column> cols, UserModel m, int factory)
-            : panel(p), kind(k), columns(std::move(cols)), model(std::move(m)), factoryIndex(factory)
+        Row(ModelLibraryPanel& p, RowKind k, std::vector<Column> cols, UserModel m, int factory, int slotIndex)
+            : panel(p), kind(k), columns(std::move(cols)), model(std::move(m)), factoryIndex(factory), modelSlot(slotIndex)
         {
             setWantsKeyboardFocus(false);
 
@@ -325,30 +346,24 @@ namespace Celine
                 }
 
                 fillKinds(kindBox, model.type);
-                kindBox.setTooltip("What it is: its polarity and its symbol");
+                kindBox.setTooltip(kindTooltipFor(model.type));
                 kindBox.onChange = [this] { commitKind(); };
                 addAndMakeVisible(kindBox);
 
-                other.setTooltip("Take out of the library");
+                other.setTooltip("Remove from library");
                 other.painter = [](juce::Graphics& g, juce::Rectangle<float> area, bool hovered, bool down)
                 {
                     drawCross(g, area, Theme::danger(), down ? 0.7f : hovered ? 1.0f : 0.8f);
                 };
-                other.onClick = [this] { panel.removeModel(model.id); };
+                other.onClick = [this] { panel.confirmRemoveModel(model.id); };
                 addAndMakeVisible(other);
             }
             else if (kind == RowKind::sheet)
             {
-                other.setTooltip("Keep in the library");
-                other.painter = [](juce::Graphics& g, juce::Rectangle<float> area, bool hovered, bool down)
-                {
-                    drawWordButton(g, area, "KEEP", false, hovered, down);
-                };
-                other.onClick = [this] { panel.keepModel(model.id); };
                 addAndMakeVisible(other);
             }
 
-            duplicate.setTooltip("Duplicate into the library");
+            duplicate.setTooltip("Duplicate to your library");
             duplicate.painter = [](juce::Graphics& g, juce::Rectangle<float> area, bool hovered, bool down)
             {
                 drawDuplicate(g, area, Theme::phInk(), down ? 0.6f : hovered ? 1.0f : 0.7f);
@@ -380,7 +395,39 @@ namespace Celine
                     field->setText(textFor(field->getName()), juce::dontSendNotification);
 
             if (kind == RowKind::library)
+            {
                 kindBox.setSelectedItemIndex(juce::jmax(0, getModelKinds(model.type).indexOf(model.kind)), juce::dontSendNotification);
+            }
+            else if (kind == RowKind::sheet)
+            {
+                const auto& library = ModelLibrary::instance();
+                const bool differs = modelSlot >= 0 && library.differsFromLibrary(model.type, modelSlot);
+                const bool matchesLibrary = ! differs && modelSlot >= 0
+                                         && library.findLibrarySlot(model.type, model.id) >= 0;
+                other.setEnabled(true);
+                other.setTooltip(differs        ? "Add to your library as a separate model"
+                               : matchesLibrary ? "Use the matching model in your library"
+                                                : "Add to your library");
+                other.painter = [](juce::Graphics& g, juce::Rectangle<float> area, bool hovered, bool down)
+                {
+                    drawWordButton(g, area, "ADD", false, hovered, down);
+                };
+                other.onClick = [this]
+                {
+                    bool handled = false;
+                    if (modelSlot >= 0 && ModelLibrary::instance().differsFromLibrary(model.type, modelSlot))
+                        handled = panel.addFromSheetSlot(modelSlot);
+                    else if (modelSlot >= 0)
+                        handled = panel.keepSlot(modelSlot);
+                    else
+                        handled = panel.keepModel(model.id);
+
+                    // Guard against double-clicking before the async refresh updates or removes this row.
+                    if (handled)
+                        other.setEnabled(false);
+                };
+                other.repaint();
+            }
 
             repaint();
         }
@@ -410,14 +457,18 @@ namespace Celine
             // Clicking into a formatted cell and leaving without changing it must not overwrite
             // the full-precision stored double with its 4-significant-figure display text.
             if (typed == textFor(key))
+            {
+                if (field->getText() != typed)
+                    field->setText(typed, juce::dontSendNotification);
                 return;
+            }
 
             if (key == nameKey)
             {
                 if (typed.isEmpty())
                 {
                     revert(key);
-                    panel.setStatus("A model needs a name.", true);
+                    panel.setStatus("Enter a model name.", true);
                     return;
                 }
 
@@ -448,7 +499,14 @@ namespace Celine
             }
 
             if (! store(edited))
-                panel.setStatus("Could not save changes to " + model.name + ".", true);
+            {
+                panel.setStatus("Could not save " + model.name + ".", StatusKind::error);
+            }
+            else if (const auto* parameter = findSpiceParameter(model.type, key))
+            {
+                if (const auto warning = checkSpiceSoftRange(*parameter, edited.parameters[parameter->name]); warning.isNotEmpty())
+                    panel.setStatus(model.name + " saved. " + warning + ".", StatusKind::warning);
+            }
 
             field->setText(textFor(key), juce::dontSendNotification);
         }
@@ -514,8 +572,20 @@ namespace Celine
        private:
         void commitKind()
         {
+            const auto nextKind = kindBox.getText();
+            if (nextKind == model.kind)
+                return;
+
+            if (panel.isModelUsedByOpenSheet(model.id))
+            {
+                kindBox.setSelectedItemIndex(juce::jmax(0, getModelKinds(model.type).indexOf(model.kind)),
+                                             juce::dontSendNotification);
+                panel.confirmKindChange(model.id, nextKind);
+                return;
+            }
+
             auto edited = model;
-            edited.kind = kindBox.getText();
+            edited.kind = nextKind;
             store(edited);
         }
 
@@ -528,7 +598,7 @@ namespace Celine
                 return false;
 
             model = edited;
-            panel.setStatus(model.name + " changed.", false);
+            panel.setStatus(model.name + " saved.", false);
 
             if (panel.onModelChanged)
                 panel.onModelChanged(model.id);
@@ -588,6 +658,7 @@ namespace Celine
         std::vector<Column> columns;
         UserModel model;
         int factoryIndex = -1;
+        int modelSlot = -1;
         mutable std::optional<SpiceValues> factoryFigures;
 
         juce::OwnedArray<juce::TextEditor> fields;
@@ -611,13 +682,13 @@ namespace Celine
                 addAndMakeVisible(field);
             }
 
-            name.setTooltip("New model's name");
-            description.setTooltip("New model's description");
+            name.setTooltip("Model name (or paste a SPICE .model card and press Enter)");
+            description.setTooltip("Optional note shown in the inspector");
 
-            kindBox.setTooltip("What it is: its polarity and its symbol");
+            kindBox.setTooltip(kindTooltipFor(type));
             addAndMakeVisible(kindBox);
 
-            add.setTooltip("Add to the library");
+            add.setTooltip("Add model to your library (Enter)");
             add.painter = [](juce::Graphics& g, juce::Rectangle<float> area, bool hovered, bool down)
             {
                 drawWordButton(g, area, "ADD", true, hovered, down);
@@ -630,6 +701,30 @@ namespace Celine
         void setType(ElementType newType, std::vector<Column> cols)
         {
             type = newType;
+            pendingValues.clear();
+            draftText.clear();
+            rebuildValueFields(std::move(cols));
+            fillKinds(kindBox, type);
+            kindBox.setTooltip(kindTooltipFor(type));
+            name.clear();
+            description.clear();
+            applyColours();
+            resized();
+        }
+
+        /** Updates visible columns (BASIC <-> ALL) while preserving everything typed or pasted. */
+        void setColumnsPreservingDraft(std::vector<Column> cols)
+        {
+            for (auto* field : values)
+                draftText[field->getName()] = field->getText();
+
+            rebuildValueFields(std::move(cols));
+            applyColours();
+            resized();
+        }
+
+        void rebuildValueFields(std::vector<Column> cols)
+        {
             columns = std::move(cols);
             values.clear();
 
@@ -643,24 +738,35 @@ namespace Celine
                 styleField(*field, true);
                 field->setTooltip(column.tooltip);
                 field->onReturnKey = [this] { panel.addNewModel(); };
+
+                if (const auto it = draftText.find(column.key); it != draftText.end())
+                {
+                    field->setText(it->second, juce::dontSendNotification);
+                }
+                else if (const auto pit = pendingValues.find(column.key); pit != pendingValues.end())
+                {
+                    field->setText(formatSpiceValue(pit->second, column.parameter->getUnit()), juce::dontSendNotification);
+                }
+
                 addAndMakeVisible(field);
             }
-
-            fillKinds(kindBox, type);
-            name.clear();
-            description.clear();
-            applyColours();
-            resized();
         }
 
         void clear()
         {
             name.clear();
             description.clear();
+            pendingValues.clear();
+            draftText.clear();
 
             for (auto* field : values)
                 field->clear();
         }
+
+        /** Full-precision values pasted from a SPICE .model card (including hidden non-BASIC
+            parameters). Fields edited afterwards override their matching entry. */
+        SpiceValues pendingValues;
+        std::map<juce::String, juce::String> draftText;
 
         juce::TextEditor* valueField(const juce::String& key)
         {
@@ -755,14 +861,14 @@ namespace Celine
         addAndMakeVisible(authorCaption);
 
         styleField(authorField, false);
-        authorField.setTooltip("Your name, in the ids of the models you make");
+        authorField.setTooltip("Your name, saved as the author on new models");
         authorField.setTextToShowWhenEmpty("Your name", Theme::phDim());
         authorField.setText(ModelLibrary::instance().getAuthor(), juce::dontSendNotification);
         authorField.onReturnKey = [this] { storeAuthor(); };
         authorField.onFocusLost = [this] { storeAuthor(); };
         addAndMakeVisible(authorField);
 
-        closeButton.setTooltip("Close the library (Escape)");
+        closeButton.setTooltip("Close library (Esc)");
         closeButton.painter = [](juce::Graphics& g, juce::Rectangle<float> area, bool hovered, bool down)
         {
             if (hovered || down)
@@ -775,6 +881,22 @@ namespace Celine
         };
         closeButton.onClick = [this] { if (onClose) onClose(); };
         addAndMakeVisible(closeButton);
+
+        pasteButton.setTooltip("Paste a SPICE .model card from the clipboard");
+        pasteButton.painter = [](juce::Graphics& g, juce::Rectangle<float> area, bool hovered, bool down)
+        {
+            drawWordButton(g, area, "PASTE", false, hovered, down);
+        };
+        pasteButton.onClick = [this] { pasteSpiceCard(juce::SystemClipboard::getTextFromClipboard()); };
+        addAndMakeVisible(pasteButton);
+
+        moreColumnsButton.setTooltip("Show all SPICE parameters");
+        moreColumnsButton.painter = [this](juce::Graphics& g, juce::Rectangle<float> area, bool hovered, bool down)
+        {
+            drawWordButton(g, area, showAllParameters ? "BASIC" : "ALL", showAllParameters, hovered, down);
+        };
+        moreColumnsButton.onClick = [this] { setShowAllParameters(! showAllParameters); };
+        addAndMakeVisible(moreColumnsButton);
 
         for (const auto type : getTypes())
         {
@@ -818,9 +940,17 @@ namespace Celine
 
     ModelLibraryPanel::~ModelLibraryPanel()
     {
+        dismissPrompt();
+
         // A field that has the keyboard as the panel goes would commit into half a panel.
         authorField.onFocusLost = nullptr;
         ModelLibrary::instance().removeChangeListener(this);
+    }
+
+    void ModelLibraryPanel::dismissPrompt()
+    {
+        if (auto* prompt = confirmPrompt.getComponent())
+            delete prompt;
     }
 
     //==========================================================================
@@ -829,19 +959,22 @@ namespace Celine
         return columnsFor(shownType);
     }
 
-    std::vector<ModelLibraryPanel::Column> ModelLibraryPanel::columnsFor(ElementType type)
+    std::vector<ModelLibraryPanel::Column> ModelLibraryPanel::columnsFor(ElementType type) const
     {
         // The actions first, where they are in view however far the parameters run.
         std::vector<Column> list {
             { {}, {}, actionKey, actionColumnWidth, nullptr },
-            { "NAME", "Part number", nameKey, nameColumnWidth, nullptr },
-            { "KIND", "What it is: its polarity and its symbol", kindKey, kindColumnWidth, nullptr },
-            { "DESCRIPTION", "A few words for the inspector", descriptionKey, descriptionColumnWidth, nullptr },
-            { "AUTHOR", "Who made it", authorKey, authorColumnWidth, nullptr },
+            { "NAME", "Model name or part number", nameKey, nameColumnWidth, nullptr },
+            { "KIND", kindTooltipFor(type), kindKey, kindColumnWidth, nullptr },
+            { "DESCRIPTION", "Short note shown in the inspector", descriptionKey, descriptionColumnWidth, nullptr },
+            { "AUTHOR", "Model author", authorKey, authorColumnWidth, nullptr },
         };
 
         for (const auto& parameter : getSpiceParameters(type))
         {
+            if (! showAllParameters && ! isBasicSpiceParameter(type, parameter.name))
+                continue;
+
             const auto unit = parameter.getUnit();
             list.push_back({ juce::String(parameter.name) + (unit.isNotEmpty() ? " (" + unit + ")" : juce::String()),
                              juce::String(parameter.tooltip), parameter.name, parameterColumnWidth, &parameter });
@@ -864,9 +997,35 @@ namespace Celine
         return juce::jmax(tableWidth(), room);
     }
 
-    int ModelLibraryPanel::tableWidthFor(ElementType type)
+    int ModelLibraryPanel::tableWidthFor(ElementType type) const
     {
-        return fixedColumnsWidth + static_cast<int>(getSpiceParameters(type).size()) * parameterColumnWidth;
+        int paramCount = 0;
+
+        for (const auto& parameter : getSpiceParameters(type))
+            if (showAllParameters || isBasicSpiceParameter(type, parameter.name))
+                ++paramCount;
+
+        return fixedColumnsWidth + paramCount * parameterColumnWidth;
+    }
+
+    void ModelLibraryPanel::setShowAllParameters(bool showAll)
+    {
+        if (showAllParameters == showAll)
+            return;
+
+        showAllParameters = showAll;
+        const auto cols = columns();
+        header->setColumns(cols);
+        newRowTitles->setColumns(cols);
+        newRow->setColumnsPreservingDraft(cols);
+        viewport->setViewPosition(0, viewport->getViewPositionY());
+        builtFor.clear();
+        refresh();
+        moreColumnsButton.setTooltip(showAllParameters ? "Show basic SPICE parameters" : "Show all SPICE parameters");
+        moreColumnsButton.repaint();
+
+        if (onPreferredWidthChanged)
+            onPreferredWidthChanged();
     }
 
     int ModelLibraryPanel::getPreferredWidth() const
@@ -886,6 +1045,7 @@ namespace Celine
         if (! supportsLibraryModels(type))
             return;
 
+        dismissPrompt();
         shownType = type;
 
         for (auto* button : typeButtons)
@@ -907,8 +1067,46 @@ namespace Celine
     void ModelLibraryPanel::refresh()
     {
         auto& library = ModelLibrary::instance();
-        const auto mine = library.getLibraryModels(shownType);
-        const auto brought = library.getSheetModels(shownType);
+
+        // Collect models with their exact slot indices so Row actions (ADD) always
+        // target the right slot even when multiple snapshots share an id.
+        struct IndexedModel
+        {
+            UserModel model;
+            int slot = -1;
+            bool differs = false;
+        };
+
+        std::vector<IndexedModel> mine, brought;
+        std::vector<std::pair<ElementType, int>> openSlots;
+        const bool filterBySlots = getOpenSheetModelSlots != nullptr;
+        if (filterBySlots)
+            openSlots = getOpenSheetModelSlots();
+
+        const int slotCount = library.getSlotCount(shownType);
+        for (int s = 0; s < slotCount; ++s)
+        {
+            const auto model = library.get(shownType, s);
+            if (! model.has_value())
+                continue;
+
+            const auto origin = library.getOrigin(shownType, s);
+            if (origin == ModelLibrary::Origin::library)
+            {
+                mine.push_back({ *model, s, false });
+            }
+            else
+            {
+                if (filterBySlots)
+                {
+                    const std::pair<ElementType, int> key { shownType, s };
+                    if (std::find(openSlots.begin(), openSlots.end(), key) == openSlots.end())
+                        continue;
+                }
+
+                brought.push_back({ *model, s, library.differsFromLibrary(shownType, s) });
+            }
+        }
 
         // Counts on the type list: every model a part of that type can be.
         for (auto* button : typeButtons)
@@ -919,13 +1117,13 @@ namespace Celine
         }
 
         juce::StringArray signature { juce::String(static_cast<int>(shownType)) };
-        for (const auto& model : mine)
-            signature.add("L" + model.id);
-        for (const auto& model : brought)
-            signature.add("S" + model.id);
+        for (const auto& entry : mine)
+            signature.add("L" + juce::String(entry.slot) + ":" + entry.model.id);
+        for (const auto& entry : brought)
+            signature.add("S" + juce::String(entry.slot) + ":" + entry.model.id);
 
-        // The same rows in the same order: only what they show changes, so a field being typed
-        // into keeps the keyboard.
+        // The same rows in the same order and state: only what they show changes, so a field
+        // being typed into keeps the keyboard.
         if (signature == builtFor && ! rows.isEmpty())
         {
             size_t libIdx = 0, sheetIdx = 0;
@@ -933,9 +1131,9 @@ namespace Celine
             for (auto* row : rows)
             {
                 if (row->getKind() == RowKind::library && libIdx < mine.size())
-                    row->show(mine[libIdx++]);
+                    row->show(mine[libIdx++].model);
                 else if (row->getKind() == RowKind::sheet && sheetIdx < brought.size())
-                    row->show(brought[sheetIdx++]);
+                    row->show(brought[sheetIdx++].model);
             }
 
             return;
@@ -954,9 +1152,9 @@ namespace Celine
             y += headingHeight;
         };
 
-        const auto addRow = [&](RowKind kind, UserModel model, int factoryIndex)
+        const auto addRow = [&](RowKind kind, UserModel model, int factoryIndex, int slotIndex)
         {
-            auto* row = rows.add(new Row(*this, kind, cols, std::move(model), factoryIndex));
+            auto* row = rows.add(new Row(*this, kind, cols, std::move(model), factoryIndex, slotIndex));
             row->setBounds(0, y, 0, rowHeight);
             table->addAndMakeVisible(row);
             y += rowHeight;
@@ -969,20 +1167,20 @@ namespace Celine
             UserModel model;
             model.type = shownType;
             model.kind = getFactoryModelKind(shownType, i);
-            addRow(RowKind::factory, model, i);
+            addRow(RowKind::factory, model, i, -1);
         }
 
         addHeading("YOUR LIBRARY");
 
-        for (const auto& model : mine)
-            addRow(RowKind::library, model, -1);
+        for (const auto& entry : mine)
+            addRow(RowKind::library, entry.model, -1, entry.slot);
 
         if (! brought.empty())
         {
             addHeading("NOT IN YOUR LIBRARY");
 
-            for (const auto& model : brought)
-                addRow(RowKind::sheet, model, -1);
+            for (const auto& entry : brought)
+                addRow(RowKind::sheet, entry.model, -1, entry.slot);
         }
 
         table->setSize(table->getWidth(), y);
@@ -995,15 +1193,19 @@ namespace Celine
     //==========================================================================
     void ModelLibraryPanel::setStatus(const juce::String& text, bool isError)
     {
+        setStatus(text, isError ? StatusKind::error : StatusKind::info);
+    }
+
+    void ModelLibraryPanel::setStatus(const juce::String& text, StatusKind kind)
+    {
         status = text;
-        statusIsError = isError;
+        statusKind = kind;
         repaint(statusArea);
     }
 
     void ModelLibraryPanel::showHint()
     {
-        setStatus("Factory models are read only: duplicate one to start from it, or type a model "
-                  "of your own in the last row, where a value left empty takes SPICE's default.", false);
+        setStatus("Factory models cannot be edited. Duplicate one or add your own below.", false);
     }
 
     juce::TextEditor& ModelLibraryPanel::getNewName() { return newRow->name; }
@@ -1044,42 +1246,232 @@ namespace Celine
         return ModelLibrary::instance().get(shownType, slot);
     }
 
+    bool ModelLibraryPanel::isModelUsedByOpenSheet(const juce::String& modelId) const
+    {
+        if (getOpenSheetModelSlots != nullptr)
+        {
+            const int libSlot = ModelLibrary::instance().findLibrarySlot(shownType, modelId);
+            if (libSlot < 0)
+                return false;
+
+            const auto openSlots = getOpenSheetModelSlots();
+            const std::pair<ElementType, int> key { shownType, libSlot };
+            return std::find(openSlots.begin(), openSlots.end(), key) != openSlots.end();
+        }
+
+        return getOpenSheetModelIds != nullptr && getOpenSheetModelIds().contains(modelId);
+    }
+
+    void ModelLibraryPanel::confirmRemoveModel(const juce::String& modelId)
+    {
+        if (! isModelUsedByOpenSheet(modelId))
+        {
+            removeModel(modelId);
+            return;
+        }
+
+        const auto type = shownType;
+        const auto model = lookupModel(modelId);
+        if (! model.has_value())
+            return;
+
+        dismissPrompt();
+
+        confirmPrompt = Ui::showPrompt(
+            this, "Model Library", "Remove model",
+            model->name + " is used on the open sheet. The sheet will keep its own copy if you remove it.",
+            { "Cancel", "Remove" },
+            [safe = juce::Component::SafePointer<ModelLibraryPanel>(this), type, modelId, name = model->name](int choice)
+            {
+                if (choice != 1 || safe == nullptr)
+                    return;
+
+                if (! ModelLibrary::instance().remove(type, modelId))
+                    return;
+
+                safe->scheduleRefresh();
+                safe->setStatus(name + " removed from your library. Open sheets keep their copy.", false);
+                if (safe->onModelChanged)
+                    safe->onModelChanged(modelId);
+            });
+    }
+
+    void ModelLibraryPanel::confirmKindChange(const juce::String& modelId, const juce::String& newKind)
+    {
+        const auto type = shownType;
+        const auto model = lookupModel(modelId);
+        if (! model.has_value())
+            return;
+
+        dismissPrompt();
+
+        confirmPrompt = Ui::showPrompt(
+            this, "Model Library", "Change model kind",
+            "Changing " + model->name + " to " + newKind + " updates its symbol and polarity on every part using it.",
+            { "Cancel", "Change" },
+            [safe = juce::Component::SafePointer<ModelLibraryPanel>(this), type, modelId, newKind](int choice)
+            {
+                if (choice != 1 || safe == nullptr)
+                    return;
+
+                const int slot = ModelLibrary::instance().findLibrarySlot(type, modelId);
+                auto edited = ModelLibrary::instance().get(type, slot);
+                if (! edited.has_value())
+                    return;
+
+                edited->kind = newKind;
+                if (ModelLibrary::instance().update(*edited))
+                {
+                    safe->setStatus(edited->name + " changed to " + newKind + ".", false);
+                    safe->refresh();
+                    if (safe->onModelChanged)
+                        safe->onModelChanged(edited->id);
+                }
+            });
+    }
+
+    bool ModelLibraryPanel::pasteSpiceCard(const juce::String& cardText)
+    {
+        UserModel parsed;
+        juce::StringArray ignored;
+        juce::String error;
+
+        if (! parseSpiceModelCard(cardText, parsed, ignored, error))
+        {
+            setStatus(error, StatusKind::error);
+            return false;
+        }
+
+        if (parsed.type != shownType)
+            showType(parsed.type);
+
+        // Store ALL recognised values (including hidden non-BASIC ones) at full double precision.
+        newRow->pendingValues = parsed.parameters;
+        newRow->draftText.clear();
+        newRow->description.clear();
+        newRow->name.setText(parsed.name, juce::dontSendNotification);
+        newRow->kindBox.setSelectedItemIndex(juce::jmax(0, getModelKinds(parsed.type).indexOf(parsed.kind)),
+                                             juce::dontSendNotification);
+
+        int hiddenSetCount = 0;
+        const auto defaults = getDefaultSpiceValues(parsed.type);
+
+        for (const auto& parameter : getSpiceParameters(parsed.type))
+        {
+            const auto found = parsed.parameters.find(parameter.name);
+            if (auto* field = newRow->valueField(parameter.name))
+            {
+                if (found != parsed.parameters.end())
+                    field->setText(formatSpiceValue(found->second, parameter.getUnit()), juce::dontSendNotification);
+                else
+                    field->clear();
+            }
+            else if (found != parsed.parameters.end())
+            {
+                const auto defIt = defaults.find(parameter.name);
+                if (defIt == defaults.end() || ! juce::approximatelyEqual(found->second, defIt->second))
+                    ++hiddenSetCount;
+            }
+        }
+
+        auto msg = "Pasted " + parsed.name;
+        if (hiddenSetCount > 0)
+            msg << " with " << hiddenSetCount << " extra parameter" << (hiddenSetCount == 1 ? "" : "s");
+        msg << ". Click ADD to save.";
+
+        if (! ignored.isEmpty())
+            msg << " Ignored " << ignored.joinIntoString(", ") << ".";
+
+        setStatus(msg, ignored.isEmpty() ? StatusKind::info : StatusKind::warning);
+        return true;
+    }
+
     bool ModelLibraryPanel::addNewModel()
     {
         storeAuthor();
 
+        const auto nameText = newRow->name.getText().trim();
+        if (nameText.startsWithIgnoreCase(".model"))
+        {
+            pasteSpiceCard(nameText);
+            return false; // Populated the row only; user reviews and clicks ADD.
+        }
+
         UserModel model;
         model.type = shownType;
-        model.name = newRow->name.getText().trim();
+        model.name = nameText;
         model.description = newRow->description.getText().trim();
         model.kind = newRow->getKind();
         model.author = ModelLibrary::instance().getAuthor();
 
         if (model.name.isEmpty())
         {
-            setStatus("Name the model first.", true);
+            setStatus("Enter a model name.", StatusKind::error);
             return false;
         }
 
-        // The defaults, then whatever was typed over them.
+        // Start from defaults, overlay full-precision pasted values (visible AND hidden),
+        // then apply any visible fields the user edited manually.
         model.parameters = getDefaultSpiceValues(shownType);
+        for (const auto& [key, val] : newRow->pendingValues)
+            model.parameters[key] = val;
+
+        juce::StringArray warnings;
 
         for (const auto& parameter : getSpiceParameters(shownType))
         {
             auto* field = newRow->valueField(parameter.name);
-            const auto typed = field != nullptr ? field->getText().trim() : juce::String();
+            bool hasText = false;
+            juce::String typed;
+
+            if (field != nullptr)
+            {
+                hasText = true;
+                typed = field->getText().trim();
+            }
+            else if (const auto it = newRow->draftText.find(parameter.name); it != newRow->draftText.end())
+            {
+                hasText = true;
+                typed = it->second.trim();
+            }
+
+            if (! hasText)
+            {
+                // Hidden parameter never shown since paste/clear: keep pasted/default value and check soft range.
+                if (const auto found = model.parameters.find(parameter.name); found != model.parameters.end())
+                    if (const auto w = checkSpiceSoftRange(parameter, found->second); w.isNotEmpty())
+                        warnings.add(w);
+                continue;
+            }
+
+            const auto pendingIt = newRow->pendingValues.find(parameter.name);
+            const bool hasPending = pendingIt != newRow->pendingValues.end();
 
             if (typed.isEmpty())
+            {
+                model.parameters[parameter.name] = parameter.defaultValue;
                 continue;
+            }
+
+            // Preserve full double precision when the field still matches the pasted formatted text.
+            if (hasPending && typed == formatSpiceValue(pendingIt->second, parameter.getUnit()))
+            {
+                if (const auto w = checkSpiceSoftRange(parameter, model.parameters[parameter.name]); w.isNotEmpty())
+                    warnings.add(w);
+                continue;
+            }
 
             double value = 0.0;
             juce::String error;
 
             if (! parseValidatedParameter(parameter, typed, value, error))
             {
-                setStatus(error, true);
+                setStatus(error, StatusKind::error);
                 return false;
             }
+
+            if (const auto w = checkSpiceSoftRange(parameter, value); w.isNotEmpty())
+                warnings.add(w);
 
             model.parameters[parameter.name] = value;
         }
@@ -1088,13 +1480,17 @@ namespace Celine
 
         if (id.isEmpty())
         {
-            setStatus("The model could not be added.", true);
+            setStatus("Could not add " + model.name + ".", StatusKind::error);
             return false;
         }
 
         newRow->clear();
         refresh();
-        setStatus(model.name + " added to your library.", false);
+
+        if (! warnings.isEmpty())
+            setStatus(model.name + " added. " + warnings.joinIntoString(", ") + ".", StatusKind::warning);
+        else
+            setStatus(model.name + " added to your library.", StatusKind::info);
 
         if (onModelChanged)
             onModelChanged(id);
@@ -1104,15 +1500,18 @@ namespace Celine
 
     bool ModelLibraryPanel::duplicateRow(const Row& row)
     {
+        storeAuthor();
+
         auto copy = row.getKind() == RowKind::factory ? UserModel::duplicateOf(shownType, row.getFactoryIndex())
                                                       : row.getModel().duplicated();
+        copy.name = ModelLibrary::instance().uniqueCopyName(shownType, copy.name);
         copy.author = ModelLibrary::instance().getAuthor();
 
         const auto id = ModelLibrary::instance().add(copy);
 
         if (id.isEmpty())
         {
-            setStatus("The model could not be duplicated.", true);
+            setStatus("Could not duplicate this model.", true);
             return false;
         }
 
@@ -1172,7 +1571,7 @@ namespace Celine
             return false;
 
         scheduleRefresh();
-        setStatus(model->name + " taken out of your library. Sheets using it still carry it; KEEP puts it back.", false);
+        setStatus(model->name + " removed from your library. Open sheets keep their copy.", false);
 
         if (onModelChanged)
             onModelChanged(modelId);
@@ -1184,14 +1583,96 @@ namespace Celine
     {
         const auto model = lookupModel(modelId);
 
-        if (! model.has_value() || ! ModelLibrary::instance().keep(shownType, modelId))
+        if (! model.has_value())
             return false;
 
+        if (! ModelLibrary::instance().keep(shownType, modelId))
+        {
+            if (const auto* bad = model->findInvalidValue())
+                setStatus("Cannot add " + model->name + ". " + describeSpiceRange(*bad) + ".", StatusKind::error);
+            else
+                setStatus("Could not add " + model->name + ".", StatusKind::error);
+            return false;
+        }
+
         scheduleRefresh();
-        setStatus(model->name + " is in your library.", false);
+        setStatus(model->name + " added to your library.", StatusKind::info);
 
         if (onModelChanged)
             onModelChanged(modelId);
+
+        return true;
+    }
+
+    bool ModelLibraryPanel::keepSlot(int slot)
+    {
+        auto& library = ModelLibrary::instance();
+        const auto model = library.get(shownType, slot);
+
+        if (! model.has_value())
+            return false;
+
+        if (! library.keepSlot(shownType, slot))
+        {
+            // If the library already holds this exact id with identical simulation values
+            // (e.g. edited to match after the sheet loaded), re-link the sheet to that slot.
+            const int existingLibSlot = library.findLibrarySlot(shownType, model->id);
+            if (existingLibSlot >= 0 && ! library.differsFromLibrary(shownType, slot))
+            {
+                const auto libModel = library.get(shownType, existingLibSlot);
+                const auto libName = libModel.has_value() ? libModel->name : model->name;
+
+                if (onSheetModelAdded)
+                    onSheetModelAdded(shownType, slot, model->id);
+
+                scheduleRefresh();
+                setStatus(libName + " already matches your library.", StatusKind::info);
+
+                if (onModelChanged)
+                    onModelChanged(model->id);
+
+                return true;
+            }
+
+            if (const auto* bad = model->findInvalidValue())
+                setStatus("Cannot add " + model->name + ". " + describeSpiceRange(*bad) + ".", StatusKind::error);
+            else
+                setStatus("Could not add " + model->name + ".", StatusKind::error);
+            return false;
+        }
+
+        scheduleRefresh();
+        setStatus(model->name + " added to your library.", StatusKind::info);
+
+        if (onModelChanged)
+            onModelChanged(model->id);
+
+        return true;
+    }
+
+    bool ModelLibraryPanel::addFromSheetSlot(int slot)
+    {
+        auto& library = ModelLibrary::instance();
+        const auto newId = library.addCopyFromSheetSlot(shownType, slot);
+
+        if (newId.isEmpty())
+        {
+            setStatus("Could not add this model.", true);
+            return false;
+        }
+
+        const int newSlot = library.findLibrarySlot(shownType, newId);
+        const auto added = library.get(shownType, newSlot);
+        const auto addedName = added.has_value() ? added->name : juce::String("Model");
+
+        if (onSheetModelAdded)
+            onSheetModelAdded(shownType, slot, newId);
+
+        scheduleRefresh();
+        setStatus(addedName + " added to your library.", StatusKind::info);
+
+        if (onModelChanged)
+            onModelChanged(newId);
 
         return true;
     }
@@ -1238,13 +1719,52 @@ namespace Celine
         g.fillRect(newRowTitlesHolder.getBounds());
         g.fillRect(headerHolder.getBounds());
 
-        // The status under the table.
+        // The status bar under the table: tinted softly for warnings/errors, with an
+        // indicator dot and label aligned on the exact interior vertical centre using
+        // real cap height (not the font's full ascent/descent box).
+        const auto barColour = statusKind == StatusKind::error   ? Theme::danger()
+                             : statusKind == StatusKind::warning ? Theme::warning()
+                                                                 : Theme::phDim();
+        g.setColour(Theme::phTile());
+        g.fillRect(statusArea);
+        if (statusKind != StatusKind::info)
+        {
+            g.setColour(barColour.withAlpha(statusKind == StatusKind::error ? 0.08f : 0.07f));
+            g.fillRect(statusArea);
+        }
         g.setColour(Theme::phRule());
         g.fillRect(statusArea.getX(), statusArea.getY(), statusArea.getWidth(), 1);
-        g.setFont(Ui::mono(7.0f));
-        g.setColour(statusIsError ? Theme::warning() : Theme::phDim());
-        g.drawText(status, statusArea.withTrimmedLeft(Ui::Space::outer).withTrimmedRight(Ui::Space::outer),
-                   juce::Justification::centredLeft, true);
+
+        const auto inner = statusArea.withTrimmedTop(1).toFloat();
+        const float midY = inner.getCentreY();
+        const float leftX = inner.getX() + static_cast<float>(Ui::Space::outer);
+        const float rightX = inner.getRight() - static_cast<float>(Ui::Space::outer);
+
+        constexpr float dotSize = 5.0f;
+        const juce::Rectangle<float> dot { leftX, midY - dotSize * 0.5f, dotSize, dotSize };
+        g.setColour(statusKind == StatusKind::info ? Theme::phDim().withAlpha(0.55f) : barColour);
+        g.fillEllipse(dot);
+
+        const float textX = dot.getRight() + 8.0f;
+        const float maxTextWidth = juce::jmax(0.0f, rightX - textX);
+        const auto font = Ui::medium(9.5f);
+        g.setFont(font);
+        g.setColour(statusKind == StatusKind::info ? Theme::phDim() : barColour);
+
+        auto display = status;
+        if (juce::GlyphArrangement::getStringWidth(font, display) > maxTextWidth)
+        {
+            constexpr const char* ellipsis = "...";
+            while (display.isNotEmpty()
+                   && juce::GlyphArrangement::getStringWidth(font, display + ellipsis) > maxTextWidth)
+                display = display.dropLastCharacters(1);
+            display = display.trimEnd() + ellipsis;
+        }
+
+        const float baselineY = midY + Ui::capHeight(font) * 0.5f;
+        juce::GlyphArrangement glyphs;
+        glyphs.addLineOfText(font, display, textX, baselineY);
+        glyphs.draw(g);
     }
 
     void ModelLibraryPanel::paintOverChildren(juce::Graphics& g)
@@ -1265,13 +1785,24 @@ namespace Celine
             auto bar = topBar.withTrimmedRight(Ui::Space::outer / 2);
             closeButton.setBounds(bar.removeFromRight(topBarHeight - 8).withSizeKeepingCentre(topBarHeight - 12, topBarHeight - 12));
             bar.removeFromRight(Ui::Space::gutter);
-            authorField.setBounds(bar.removeFromRight(170).withSizeKeepingCentre(170, 24));
-            authorCaption.setBounds(bar.removeFromRight(70));
+            moreColumnsButton.setBounds(bar.removeFromRight(58).withSizeKeepingCentre(58, 28));
+            pasteButton.setBounds(bar.removeFromRight(62).withSizeKeepingCentre(62, 28));
+            bar.removeFromRight(Ui::Space::gutter);
+
+            // Leave room for the "MODEL LIBRARY" title so narrow panels never overlap it.
+            constexpr int titleReserve = 148;
+            const int available = juce::jmax(0, bar.getWidth() - titleReserve);
+            const int fieldW = juce::jmin(170, juce::jmax(0, available - 70));
+            const int captionW = available >= 70 ? 70 : 0;
+            authorField.setBounds(bar.removeFromRight(fieldW).withSizeKeepingCentre(fieldW, 24));
+            authorCaption.setBounds(bar.removeFromRight(captionW));
+            authorField.setVisible(fieldW >= 60);
+            authorCaption.setVisible(captionW > 0 && fieldW >= 60);
         }
 
         typeList = area.removeFromLeft(typeListWidth);
         {
-            auto list = typeList.withTrimmedTop(Ui::Space::inner);
+            auto list = typeList;
 
             for (auto* button : typeButtons)
                 button->setBounds(list.removeFromTop(typeRowHeight));

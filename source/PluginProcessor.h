@@ -75,6 +75,16 @@ public:
 
     BuiltDrawing copyBuiltSchematic() const;
 
+    /** The user model ids used by the open sheet, read safely under `documentLock`. */
+    juce::StringArray getOpenSheetUserModelIds() const;
+
+    /** The `(type, slot)` pairs of user models used by the open sheet, under `documentLock`. */
+    std::vector<std::pair<SchematicModel::ElementType, int>> getOpenSheetUserModelSlots() const;
+
+    /** Re-points open-sheet parts of `type` using `oldSlot` to `newSlot`, under `documentLock`.
+        Returns true if at least one part was updated. */
+    bool relinkUserModelSlot (SchematicModel::ElementType type, int oldSlot, int newSlot);
+
     /** Counts the builds that went live. A failed build keeps the circuit, and the count. */
     uint32_t getBuildCount() const noexcept { return buildCount.load (std::memory_order_acquire); }
 

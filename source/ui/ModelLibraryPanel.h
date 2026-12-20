@@ -23,7 +23,9 @@ namespace Celine
           into or chosen; a value its parameter cannot take is refused and the cell put back.
           The cross takes the model out of the library.
         - **Not in your library**: models a sheet brought (or one just taken out), playing
-          from the sheet's copy. Read only; KEEP puts one into the library as it is.
+          from the sheet's copy. Read only; ADD puts one into the library (keeping its id
+          when absent, or adding a separate copy when the library already holds another
+          version under that id).
         - **The last row**, pinned under the table, is a new model: a name, a kind, a
           description, and any values, the empty fields showing greyed the default they get.
           ADD, or Return in any of its fields, puts it in the library.
@@ -62,6 +64,34 @@ namespace Celine
         /** A model was added, edited, taken out or kept, by its id. */
         std::function<void(const juce::String& modelId)> onModelChanged;
 
+        /** Returns the user model ids used by the currently open sheet (for destructive-edit
+            warnings), read safely under `documentLock`. */
+        std::function<juce::StringArray()> getOpenSheetModelIds;
+
+        /** Returns the exact `(type, slot)` pairs referenced by the open sheet, so
+            "Not in your library" shows only unsaved models/snapshots this sheet actually uses. */
+        std::function<std::vector<std::pair<SchematicModel::ElementType, int>>()> getOpenSheetModelSlots;
+
+        /** Called when a differing sheet snapshot is added to the library as a new model,
+            so the host can re-point the open sheet's parts from the snapshot slot to the new
+            library entry without changing their sound. */
+        std::function<void(SchematicModel::ElementType, int sheetSlot, const juce::String& newModelId)> onSheetModelAdded;
+
+        /** Called when the panel's preferred width changes (toggling BASIC / ALL columns). */
+        std::function<void()> onPreferredWidthChanged;
+
+        /** Dismisses any open destructive-action confirmation prompt. */
+        void dismissPrompt();
+
+        /** Collapses or expands non-core SPICE parameter columns without clearing NewRow. */
+        void setShowAllParameters(bool showAll);
+        bool isShowingAllParameters() const noexcept { return showAllParameters; }
+
+        /** Parses a SPICE `.model` card into the new-model row (switching type if needed),
+            preserving all recognised parameters — including hidden non-BASIC ones — at full
+            double precision. */
+        bool pasteSpiceCard(const juce::String& cardText);
+
         /** The types the panel lists, in its order. */
         static const std::vector<SchematicModel::ElementType>& getTypes();
 
@@ -75,9 +105,17 @@ namespace Celine
             type is shown, so the panel never changes width with the type. */
         int getPreferredWidth() const;
 
-        /** What the last action had to say: an error, a confirmation, or the hint. */
+        enum class StatusKind
+        {
+            info,
+            warning,
+            error
+        };
+
+        /** What the last action had to say: an error, a warning, a confirmation, or the hint. */
         const juce::String& getStatus() const noexcept { return status; }
-        bool isStatusError() const noexcept { return statusIsError; }
+        StatusKind getStatusKind() const noexcept { return statusKind; }
+        bool isStatusError() const noexcept { return statusKind == StatusKind::error; }
 
         //======================================================================
         // The new row and the actions, as a click or a keystroke would. For tests.
@@ -108,6 +146,8 @@ namespace Celine
 
         bool removeModel(const juce::String& modelId);
         bool keepModel(const juce::String& modelId);
+        bool keepSlot(int slot);
+        bool addFromSheetSlot(int slot);
 
         enum class RowKind
         {
@@ -137,6 +177,7 @@ namespace Celine
         void changeListenerCallback(juce::ChangeBroadcaster*) override;
 
         void setStatus(const juce::String& text, bool isError);
+        void setStatus(const juce::String& text, StatusKind kind);
         void storeAuthor();
         void scheduleRefresh();
         Row* findRow(const juce::String& modelId) const;
@@ -155,17 +196,22 @@ namespace Celine
         };
 
         std::vector<Column> columns() const;
-        static std::vector<Column> columnsFor(SchematicModel::ElementType type);
-        static int tableWidthFor(SchematicModel::ElementType type);
+        std::vector<Column> columnsFor(SchematicModel::ElementType type) const;
+        int tableWidthFor(SchematicModel::ElementType type) const;
         int tableWidth() const;
 
         /** The table's width, or the room's when that is wider. */
         int filledWidth() const;
 
+        bool isModelUsedByOpenSheet(const juce::String& modelId) const;
+        void confirmRemoveModel(const juce::String& modelId);
+        void confirmKindChange(const juce::String& modelId, const juce::String& newKind);
+
         SchematicModel::ElementType shownType = SchematicModel::ElementType::Diode;
+        bool showAllParameters = false;
 
         juce::String status;
-        bool statusIsError = false;
+        StatusKind statusKind = StatusKind::info;
 
         juce::Rectangle<int> topBar, typeList, statusArea, tableArea;
 
@@ -174,7 +220,10 @@ namespace Celine
         Icons::Keeper icons;
 
         LibraryField authorField;
+        Ui::PaintedButton pasteButton { "Paste SPICE model" };
+        Ui::PaintedButton moreColumnsButton { "Toggle all parameters" };
         Ui::PaintedButton closeButton { "Close the library" };
+        juce::Component::SafePointer<juce::DocumentWindow> confirmPrompt;
 
         juce::OwnedArray<TypeButton> typeButtons;
         /** Clips the column titles over the table to its width as they scroll sideways with it. */

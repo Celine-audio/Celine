@@ -337,7 +337,9 @@ namespace SchematicModel
 
             // A library model with a value its parameter cannot take: the panel refuses one, but
             // a sheet can carry anything.
+            // Out-of-range user model values block the build; extreme-but-legal values warn once per model.
             int badModels = 0;
+            juce::StringArray warnedModelIds;
 
             for (const auto& element : schematic.getElements())
             {
@@ -354,6 +356,19 @@ namespace SchematicModel
                     result.add(Severity::Error,
                                "Model " + model->name + " can't be built: " + describeSpiceRange(*bad) + ".", {}, &element);
                     ++badModels;
+                }
+                else if (! warnedModelIds.contains(model->id))
+                {
+                    warnedModelIds.add(model->id);
+                    for (const auto& parameter : getSpiceParameters(element.type))
+                    {
+                        if (const auto found = model->parameters.find(parameter.name); found != model->parameters.end())
+                        {
+                            if (const auto warning = checkSpiceSoftRange(parameter, found->second); warning.isNotEmpty())
+                                result.add(Severity::Warning,
+                                           "Model " + model->name + ": " + warning + ".", {}, &element);
+                        }
+                    }
                 }
             }
 

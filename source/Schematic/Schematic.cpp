@@ -6,6 +6,7 @@
 #include <limits>
 #include <map>
 #include <numeric>
+#include <tuple>
 #include <unordered_set>
 
 namespace SchematicModel
@@ -848,6 +849,28 @@ namespace SchematicModel
     {
         juce::ValueTree tree("SCHEMATIC");
 
+        // Detect any (type, id) referenced by more than one distinct slot on this sheet so
+        // `modelHash` can disambiguate them without cluttering normal sheets.
+        std::map<std::pair<ElementType, juce::String>, int> firstSlotForId;
+        std::vector<std::pair<ElementType, juce::String>> ambiguousModelIds;
+
+        for (const auto& element : elements)
+        {
+            if (! isUserModelIndex(element.type, element.modelIndex) || element.unresolvedModelId.isNotEmpty())
+                continue;
+
+            const int slot = element.modelIndex - getFactoryModelCount(element.type);
+            const auto modelId = getModelId(element.type, element.modelIndex);
+            if (modelId.isEmpty())
+                continue;
+
+            const std::pair<ElementType, juce::String> key { element.type, modelId };
+            const auto [it, inserted] = firstSlotForId.emplace(key, slot);
+            if (! inserted && it->second != slot
+                && std::find(ambiguousModelIds.begin(), ambiguousModelIds.end(), key) == ambiguousModelIds.end())
+                ambiguousModelIds.push_back(key);
+        }
+
         for (const auto& element : elements)
         {
             juce::ValueTree node("ELEMENT");
@@ -888,7 +911,20 @@ namespace SchematicModel
                               : getModelId(element.type, element.modelIndex);
 
             if (id.isNotEmpty())
+            {
                 node.setProperty("modelId", id, nullptr);
+
+                if (isUserModelIndex(element.type, element.modelIndex) && element.unresolvedModelId.isEmpty())
+                {
+                    const std::pair<ElementType, juce::String> key { element.type, id };
+                    if (std::find(ambiguousModelIds.begin(), ambiguousModelIds.end(), key) != ambiguousModelIds.end())
+                    {
+                        const int slot = element.modelIndex - getFactoryModelCount(element.type);
+                        if (const auto model = ModelLibrary::instance().get(element.type, slot))
+                            node.setProperty("modelHash", model->contentHash(), nullptr);
+                    }
+                }
+            }
             node.setProperty("label", element.label, nullptr);
             node.setProperty("taper", static_cast<int>(element.taper), nullptr);
             node.setProperty("polarised", element.polarised, nullptr);
@@ -931,18 +967,23 @@ namespace SchematicModel
         // library lacks them. Last, after the wires: a build from before the library reads
         // the elements and wires it knows and passes over the rest.
         juce::ValueTree models("MODELS");
-        juce::StringArray writtenIds;
+        std::vector<std::pair<ElementType, int>> writtenSlots;
 
         for (const auto& element : elements)
         {
             if (! isUserModelIndex(element.type, element.modelIndex) || element.unresolvedModelId.isNotEmpty())
                 continue;
 
-            const auto model = ModelLibrary::instance().get(element.type, element.modelIndex - getFactoryModelCount(element.type));
+            const int slot = element.modelIndex - getFactoryModelCount(element.type);
+            const std::pair<ElementType, int> key { element.type, slot };
 
-            if (model.has_value() && ! writtenIds.contains(model->id))
+            if (std::find(writtenSlots.begin(), writtenSlots.end(), key) != writtenSlots.end())
+                continue;
+
+            const auto model = ModelLibrary::instance().get(element.type, slot);
+            if (model.has_value())
             {
-                writtenIds.add(model->id);
+                writtenSlots.push_back(key);
                 models.appendChild(model->toValueTree(), nullptr);
             }
         }
@@ -965,6 +1006,23 @@ namespace SchematicModel
         return ids;
     }
 
+    std::vector<std::pair<ElementType, int>> Schematic::getUserModelSlots() const
+    {
+        std::vector<std::pair<ElementType, int>> used;
+
+        for (const auto& element : elements)
+        {
+            if (! isUserModelIndex(element.type, element.modelIndex) || element.unresolvedModelId.isNotEmpty())
+                continue;
+
+            const std::pair<ElementType, int> key { element.type, element.modelIndex - getFactoryModelCount(element.type) };
+            if (std::find(used.begin(), used.end(), key) == used.end())
+                used.push_back(key);
+        }
+
+        return used;
+    }
+
     void Schematic::restoreFromValueTree(const juce::ValueTree& tree)
     {
         if (! tree.hasType("SCHEMATIC"))
@@ -977,9 +1035,17 @@ namespace SchematicModel
         int elementsWithoutModelId = 0;
         int skippedUnknownTypes = 0;
 
-        // The library models the sheet carries, before the parts that name them. Which of
-        // them this machine's library lacks is said once, below, for the ones a part uses.
-        juce::StringArray carriedOnly;
+        // Key carried models by (type, id, contentHash) so a sheet mixing two versions of the
+        // same id keeps each part on its exact snapshot, with a fallback by (type, id) for
+        // older sheets that carry no `modelHash`.
+        struct CarriedEntry
+        {
+            int slot = -1;
+            bool differs = false;
+            bool sheetOnly = false;
+        };
+        std::map<std::tuple<ElementType, juce::String, juce::String>, CarriedEntry> carriedSlotsByHash;
+        std::map<std::pair<ElementType, juce::String>, CarriedEntry> carriedSlotsById;
 
         for (const auto& child : tree.getChildWithName("MODELS"))
         {
@@ -991,11 +1057,18 @@ namespace SchematicModel
             auto& library = ModelLibrary::instance();
             const int slot = library.carry(model);
 
-            if (slot >= 0 && library.getOrigin(model.type, slot) == ModelLibrary::Origin::sheet)
-                carriedOnly.add(model.id);
+            if (slot >= 0)
+            {
+                const bool differs = library.differsFromLibrary(model.type, slot);
+                const bool sheetOnly = ! differs && library.getOrigin(model.type, slot) == ModelLibrary::Origin::sheet;
+                const CarriedEntry entry { slot, differs, sheetOnly };
+                carriedSlotsByHash[{model.type, model.id, model.contentHash()}] = entry;
+                carriedSlotsById.try_emplace({model.type, model.id}, entry);
+            }
         }
 
         juce::StringArray carriedUsed;
+        juce::StringArray differedUsed;
 
         for (int i = 0; i < tree.getNumChildren(); ++i)
         {
@@ -1044,12 +1117,27 @@ namespace SchematicModel
                         element.modelIndex = 0;
                         ++elementsWithoutModelId;
                     }
+                    else if (const auto* carried = [&]() -> const CarriedEntry*
+                             {
+                                 const auto hash = node.getProperty("modelHash", "").toString();
+                                 if (hash.isNotEmpty())
+                                     if (const auto it = carriedSlotsByHash.find({element.type, id, hash}); it != carriedSlotsByHash.end())
+                                         return &it->second;
+                                 if (const auto it = carriedSlotsById.find({element.type, id}); it != carriedSlotsById.end())
+                                     return &it->second;
+                                 return nullptr;
+                             }(); carried != nullptr)
+                    {
+                        element.modelIndex = getFactoryModelCount(element.type) + carried->slot;
+
+                        if (carried->differs)
+                            differedUsed.addIfNotAlreadyThere(getModelName(element.type, element.modelIndex));
+                        else if (carried->sheetOnly)
+                            carriedUsed.addIfNotAlreadyThere(getModelName(element.type, element.modelIndex));
+                    }
                     else if (const auto found = findModelById(element.type, id); found >= 0)
                     {
                         element.modelIndex = found;
-
-                        if (carriedOnly.contains(id))
-                            carriedUsed.addIfNotAlreadyThere(getModelName(element.type, found));
                     }
                     else
                     {
@@ -1143,12 +1231,19 @@ namespace SchematicModel
                              + " of an unknown type (saved by a newer version?).");
 
         // One message for a sheet without model ids, not one per part.
+        if (! differedUsed.isEmpty())
+            loadNotes.add("This sheet carries " + juce::String(differedUsed.size())
+                          + (differedUsed.size() == 1 ? " model" : " models")
+                          + " that differ from your library: " + differedUsed.joinIntoString(", ")
+                          + (differedUsed.size() == 1 ? ". Using the sheet's copy. Open the Library to add it as a new model."
+                                                      : ". Using the sheet's copies. Open the Library to add them as new models."));
+
         if (! carriedUsed.isEmpty())
             loadNotes.add("This sheet brings " + juce::String(carriedUsed.size())
                           + (carriedUsed.size() == 1 ? " model" : " models")
                           + " your library doesn't have: " + carriedUsed.joinIntoString(", ")
-                          + (carriedUsed.size() == 1 ? ". It plays from the sheet's copy; keep it from the Library."
-                                                     : ". They play from the sheet's copy; keep them from the Library."));
+                          + (carriedUsed.size() == 1 ? ". Using the sheet's copy. Open the Library to add it."
+                                                     : ". Using the sheet's copies. Open the Library to add them."));
 
         if (elementsWithoutModelId > 0)
             loadWarnings.add("This sheet predates model ids, so "
