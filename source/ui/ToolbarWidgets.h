@@ -191,4 +191,61 @@ namespace Celine
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RebuildButton)
     };
+
+    //==========================================================================
+    /** Toolbar toggle beside REBUILD to disable the real-time audio engine entirely
+        (design-only mode: zero audio CPU, silent output, zero latency).
+        getToggleState() is true when the audio engine is enabled. */
+    class AudioEngineButton : public juce::Button
+    {
+       public:
+        AudioEngineButton() : juce::Button ("Audio Engine")
+        {
+            setClickingTogglesState (true);
+            setWantsKeyboardFocus (false);
+            setMouseClickGrabsKeyboardFocus (false);
+        }
+
+        void paintButton (juce::Graphics& g, bool highlighted, bool down) override
+        {
+            const auto bounds = getLocalBounds().toFloat();
+            const bool enabled = getToggleState();
+            const auto base = enabled ? Theme::phTile() : Theme::danger().withAlpha (0.14f);
+
+            g.setColour (Theme::underPointer (base, highlighted, down));
+            g.fillRect (bounds);
+
+            if (! enabled)
+            {
+                g.setColour (Theme::danger().withAlpha (0.75f));
+                g.drawRect (bounds, 1.0f);
+            }
+            else if (highlighted || down)
+            {
+                g.setColour (Theme::phRule());
+                g.drawRect (bounds, 1.0f);
+            }
+
+            constexpr float dotSize = 5.0f;
+            constexpr float gap = 6.0f;
+            const auto font = Lean::spaced (Lean::bold (8.0f), 1.2f);
+            const auto label = juce::String ("AUDIO");
+            const float labelW = juce::GlyphArrangement::getStringWidth (font, label);
+            const float totalW = dotSize + gap + labelW;
+            const float startX = bounds.getCentreX() - totalW * 0.5f;
+            const float midY = bounds.getCentreY();
+
+            const juce::Rectangle<float> dot { startX, midY - dotSize * 0.5f, dotSize, dotSize };
+            g.setColour (enabled ? Theme::accent() : Theme::danger());
+            g.fillEllipse (dot);
+
+            juce::GlyphArrangement glyphs;
+            glyphs.addLineOfText (font, label, startX + dotSize + gap, midY + Lean::capHeight (font) * 0.5f);
+            g.setColour (enabled ? Theme::phInk() : Theme::danger());
+            glyphs.draw (g);
+        }
+
+       private:
+        JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AudioEngineButton)
+    };
 } // namespace Celine

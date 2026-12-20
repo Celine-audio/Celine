@@ -93,6 +93,13 @@ public:
         that goes live clears it. */
     bool didLastBuildFail() const noexcept { return lastBuildFailed.load (std::memory_order_acquire); }
 
+    /** Enables or disables the real-time audio engine. When disabled, processBlock() outputs
+        silence immediately with zero solver CPU and zero reported latency, and live circuits
+        are released; validation and BENCH still work normally. Persisted in host session state
+        (not in `.celsch` preset files). */
+    bool isAudioEngineEnabled() const noexcept { return audioEngineEnabled.load (std::memory_order_relaxed); }
+    void setAudioEngineEnabled (bool enabled);
+
     /** Builds the schematic and swaps it in. All the work happens before the swap, so the
         audio thread is locked out only to move pointers; a failed build keeps the previous
         circuit running. Message thread; allocates.
@@ -409,6 +416,7 @@ private:
     juce::ValueTree builtSchematic;
     std::atomic<uint32_t> buildCount { 0 };
     std::atomic<bool> lastBuildFailed { false };
+    std::atomic<bool> audioEngineEnabled { true };
 
     /** The circuit a rebuild replaced, while it fades out. Guarded by `circuitLock`, freed
         by releaseFadedCircuits() or the next rebuild. */

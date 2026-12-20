@@ -7305,3 +7305,51 @@ TEST_CASE ("A view mixed with another moves every point in a straight line", "[u
         CHECK (pixel (mixed, grid).y == Catch::Approx (expected.y));
     }
 }
+
+TEST_CASE ("Audio engine toggle silences processing, zeroes latency, persists in host state, and resumes on rebuild", "[plugin][ui][audioengine]")
+{
+    PluginProcessor processor;
+    REQUIRE (processor.isAudioEngineEnabled());
+
+    processor.prepareToPlay (48000.0, 256);
+    SchematicModel::Examples::load (processor.getSchematic(), 0);
+    REQUIRE (processor.rebuild().isValid());
+
+    auto runSignal = [&]
+    {
+        juce::AudioBuffer<float> buf (2, 256);
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < 256; ++i)
+                buf.setSample (ch, i, 0.25f * std::sin (2.0f * juce::MathConstants<float>::pi * 440.0f * static_cast<float> (i) / 48000.0f));
+        juce::MidiBuffer midi;
+        processor.processBlock (buf, midi);
+        return buf.getMagnitude (0, 256);
+    };
+
+    CHECK (runSignal() > 1.0e-3f);
+
+    // Disable audio engine: zero latency, silent output, validation/rebuild still works.
+    processor.setAudioEngineEnabled (false);
+    CHECK (! processor.isAudioEngineEnabled());
+    CHECK (processor.getLatencySamples() == 0);
+    CHECK (runSignal() == 0.0f);
+    CHECK (processor.rebuild().isValid());
+    CHECK (runSignal() == 0.0f);
+
+    // Persisted in host session state, NOT in `.celsch` preset documents.
+    CHECK (! processor.createDocument().hasProperty ("audioEngineEnabled"));
+    juce::MemoryBlock state;
+    processor.getStateInformation (state);
+
+    PluginProcessor restored;
+    restored.prepareToPlay (48000.0, 256);
+    restored.setStateInformation (state.getData(), static_cast<int> (state.getSize()));
+    CHECK (! restored.isAudioEngineEnabled());
+    CHECK (restored.getLatencySamples() == 0);
+
+    // Re-enable and rebuild: audio resumes.
+    processor.setAudioEngineEnabled (true);
+    CHECK (processor.isAudioEngineEnabled());
+    REQUIRE (processor.rebuild().isValid());
+    CHECK (runSignal() > 1.0e-3f);
+}

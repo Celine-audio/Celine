@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- The palette's Wire entry: an elbow, as the wire tool draws, in the parts' convention
+<!-- The palette's Wire entry: a compact orthogonal elbow, in the parts' convention
      (SymbolArtwork.h): (0,0) the centre, 10 units to a grid square, the normal 1.2 line. -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="-60 -60 120 120" width="120" height="120">
-  <path d="M -20 20 L 0 20 L 0 -20 L 20 -20" fill="none" stroke="#000" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M -14 12 L 0 12 L 0 -12 L 14 -12" fill="none" stroke="#000" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

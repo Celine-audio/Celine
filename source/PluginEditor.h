@@ -333,6 +333,9 @@ private:
     /** The only text button in the toolbar. */
     Celine::RebuildButton rebuildButton;
 
+    /** Toggles the real-time audio engine on/off (design-only mode). */
+    Celine::AudioEngineButton audioEngineButton;
+
     /** Vertical 1px hairlines dividing logical toolbar groups. */
     std::vector<int> toolbarDividers;
 

@@ -219,7 +219,7 @@ void PluginEditor::buildToolbar()
 
     // None of these take keyboard focus; the canvas needs it for shortcuts.
     for (auto* button : std::initializer_list<juce::Button*> {
-             &presetsButton, settingsButton.get(), &rebuildButton })
+             &presetsButton, settingsButton.get(), &rebuildButton, &audioEngineButton })
     {
         button->setWantsKeyboardFocus (false);
         root.addAndMakeVisible (button);
@@ -260,6 +260,25 @@ void PluginEditor::buildToolbar()
 
     rebuildButton.setTooltip ("Sends the current schematic to the audio engine");
     rebuildButton.onClick = [this] { rebuildCircuit(); };
+
+    audioEngineButton.setToggleState (processorRef.isAudioEngineEnabled(), juce::dontSendNotification);
+    audioEngineButton.onClick = [this]
+    {
+        const bool enabled = audioEngineButton.getToggleState();
+        processorRef.setAudioEngineEnabled (enabled);
+        refreshRebuildButtonColour();
+
+        if (! enabled)
+        {
+            setStatus ("Audio engine disabled", false);
+        }
+        else
+        {
+            rebuildCircuit();
+            if (! processorRef.didLastBuildFail())
+                setStatus ("Audio engine enabled", false);
+        }
+    };
 
     // The canvas changes tool on its own (placing returns to Select); the toolbar follows.
     canvas.onToolChanged = [this]
@@ -1935,8 +1954,13 @@ void PluginEditor::showSettingsMenu()
 
 void PluginEditor::refreshRebuildButtonColour()
 {
+    const bool engineOn = processorRef.isAudioEngineEnabled();
     rebuildButton.setPending (pendingRebuild);
     rebuildButton.setFailed (processorRef.didLastBuildFail());
+    audioEngineButton.setToggleState (engineOn, juce::dontSendNotification);
+    audioEngineButton.setTooltip (engineOn
+        ? "Disable the audio engine (design-only mode)"
+        : "Enable the audio engine and rebuild the circuit");
 }
 
 void PluginEditor::applyColours()
@@ -2171,6 +2195,7 @@ void PluginEditor::layOutToolbar (juce::Rectangle<int>& area)
     constexpr int gap = 4;
     constexpr int groupGap = 14;
     constexpr int rebuildW = 88;
+    constexpr int audioW = 78;
 
     auto toolbar = area.removeFromTop (Celine::Theme::toolbarHeight);
     const int barY = toolbar.getY() + (toolbar.getHeight() - barH) / 2;
@@ -2182,7 +2207,7 @@ void PluginEditor::layOutToolbar (juce::Rectangle<int>& area)
     // made on DESIGN reaches it with Rebuild, which is lit while one is waiting.
     const bool rebuilding = designing || workflow == Celine::Workflow::bench;
 
-    // Right end: [REBUILD]   [BYPASS] [SETTINGS]
+    // Right end: [AUDIO] [REBUILD]   [BYPASS] [SETTINGS]
     settingsButton->setBounds (toolbar.getRight() - 12 - barH, barY, barH, barH);
     bypassButton->setBounds (settingsButton->getX() - gap - barH, barY, barH, barH);
 
@@ -2191,7 +2216,14 @@ void PluginEditor::layOutToolbar (juce::Rectangle<int>& area)
     {
         rebuildButton.setBounds (rightLimit - 10 - rebuildW, barY, rebuildW, barH);
         rightLimit = rebuildButton.getX();
+        audioEngineButton.setBounds (rightLimit - gap - audioW, barY, audioW, barH);
     }
+    else
+    {
+        audioEngineButton.setBounds (rightLimit - 10 - audioW, barY, audioW, barH);
+    }
+    rightLimit = audioEngineButton.getX();
+    audioEngineButton.setVisible (true);
     rebuildButton.setVisible (rebuilding);
     importButton->setVisible (designing);
 

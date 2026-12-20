@@ -252,6 +252,35 @@ void PluginProcessor::installOversamplerNow (PreparedOversampler& fresh, int fac
     setLatencySamples (fresh.latency);
 }
 
+void PluginProcessor::setAudioEngineEnabled (bool enabled)
+{
+    const bool wasEnabled = audioEngineEnabled.exchange (enabled, std::memory_order_relaxed);
+    if (wasEnabled == enabled)
+        return;
+
+    if (! enabled)
+    {
+        std::vector<std::unique_ptr<Circuit>> staleLive, staleFading;
+        std::unique_ptr<juce::dsp::Oversampling<float>> staleFilters;
+
+        {
+            const juce::SpinLock::ScopedLockType lock (circuitLock);
+            staleLive.swap (circuits);
+            staleFading.swap (fadingCircuits);
+            staleFilters.swap (fadingOversampler);
+            fadingOwnOversampler = false;
+            fadeOutRemaining = 0;
+            fadeInRemaining = 0;
+        }
+
+        setLatencySamples (0);
+    }
+    else
+    {
+        setLatencySamples (currentLatency.load (std::memory_order_relaxed));
+    }
+}
+
 void PluginProcessor::cancelRebuildFade()
 {
     std::vector<std::unique_ptr<Circuit>> stale;
@@ -356,11 +385,28 @@ SchematicModel::BuildResult PluginProcessor::rebuildAt (int factor, PreparedOver
     const int fadeLength = juce::jmax (1, juce::roundToInt (rebuildFadeSeconds * currentSampleRate));
 
     // The locked part: swaps and moves only, no allocation or destruction.
+    const bool engineOn = audioEngineEnabled.load (std::memory_order_relaxed);
     {
         const juce::SpinLock::ScopedLockType lock (circuitLock);
         rebuildFadeLength = fadeLength;
 
-        if (circuits.empty())
+        if (! engineOn)
+        {
+            // Keep the live audio engine completely unloaded in design-only mode, while still
+            // updating controls, probes, and builtSchematic for validation and BENCH.
+            outgoingCircuits.swap (circuits);
+            finishedCircuits.swap (fadingCircuits);
+            fadeOutRemaining = 0;
+            fadeInRemaining = 0;
+
+            if (fresh != nullptr)
+            {
+                outgoingFilters = std::move (oversampler);
+                oversampler = std::move (fresh->filters);
+                oversamplerChannels = fresh->channels;
+            }
+        }
+        else if (circuits.empty())
         {
             // Nothing playing (first build, or after a failure): no fade out needed.
             circuits.swap (result.circuits);
@@ -447,7 +493,7 @@ SchematicModel::BuildResult PluginProcessor::rebuildAt (int factor, PreparedOver
 
         // Report the new latency now; the shift happens under the fade out.
         currentLatency.store (fresh->latency, std::memory_order_relaxed);
-        setLatencySamples (fresh->latency);
+        setLatencySamples (engineOn ? fresh->latency : 0);
     }
 
     prepareScopes();
@@ -1249,6 +1295,13 @@ void PluginProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     for (auto i = totalNumInputChannels; i < totalNumOutputChannels; ++i)
         buffer.clear (i, 0, numSamples);
 
+    // Design-only mode: audio engine disabled entirely (zero CPU, zero latency, silence).
+    if (! audioEngineEnabled.load (std::memory_order_relaxed))
+    {
+        buffer.clear();
+        return;
+    }
+
     // The input file replaces the host input before anything reads it (bypass included),
     // and before the try-lock, so a missed lock passes the file through. All channels, so
     // a standalone without an input device still plays it.
@@ -1525,6 +1578,7 @@ void PluginProcessor::getStateInformation (juce::MemoryBlock& destData)
         document.setProperty ("presetIsFactory", presetIsFactory, nullptr);
         document.setProperty ("presetModified", presetModified, nullptr);
         document.setProperty ("presetFile", presetFile.getFullPathName(), nullptr);
+        document.setProperty ("audioEngineEnabled", audioEngineEnabled.load (std::memory_order_relaxed), nullptr);
     }
 
     if (auto xml = document.createXml())
@@ -1558,6 +1612,11 @@ void PluginProcessor::setStateInformation (const void* data, int sizeInBytes)
                 const auto path = document["presetFile"].toString();
                 presetFile = juce::File::isAbsolutePath (path) ? juce::File (path) : juce::File{};
             }
+
+            if (document.hasProperty ("audioEngineEnabled"))
+                setAudioEngineEnabled (static_cast<bool> (document["audioEngineEnabled"]));
+            else
+                setAudioEngineEnabled (true);
         }
 
         restoreDocument (document);
