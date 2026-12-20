@@ -35,13 +35,20 @@ namespace
         ~ScratchLibrary()
         {
             file.deleteFile();
+            otherMachineFile.deleteFile();
             ModelLibrary::instance().resetForTesting (previous);
         }
 
-        /** Another machine: the library emptied, its file forgotten. */
-        void moveToAnotherMachine() const { ModelLibrary::instance().resetForTesting(); }
+        /** Another machine: the library emptied and pointed at its own fresh file. */
+        void moveToAnotherMachine()
+        {
+            otherMachineFile.deleteFile();
+            otherMachineFile = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                   .getChildFile ("celine-models-other-" + juce::Uuid().toString() + ".xml");
+            ModelLibrary::instance().resetForTesting (otherMachineFile);
+        }
 
-        juce::File file, previous;
+        juce::File file, otherMachineFile, previous;
     };
 
     /** A model of `type` duplicated from a factory model (the type's first unless `like`
@@ -728,7 +735,7 @@ TEST_CASE ("A sheet plays from its own snapshot when the library version differs
            == Catch::Approx (savedIs));
 }
 
-TEST_CASE ("A sheet carrying an identical model under a different id matches the library silently", "[models][document]")
+TEST_CASE ("A sheet carrying an identical model under a different id stays on its own sheet snapshot", "[models][document]")
 {
     ScratchLibrary scratch;
     auto& library = ModelLibrary::instance();
@@ -755,8 +762,8 @@ TEST_CASE ("A sheet carrying an identical model under a different id matches the
 
     Schematic opened;
     opened.restoreFromValueTree (tree);
-    CHECK (opened.takeLoadNotes().isEmpty());
-    CHECK (opened.getUserModelIds().contains (libId));
+    CHECK (opened.getUserModelIds().contains (fromSheet.id));
+    CHECK (! opened.getUserModelIds().contains (libId));
 }
 
 TEST_CASE ("A cross-author identical model stays on its own sheet snapshot (no id ping-pong)", "[models][document]")
@@ -1207,6 +1214,165 @@ TEST_CASE ("A sheet mixing two different snapshots with the same modelId round-t
     for (const auto child : cleanTree)
         if (child.hasType ("ELEMENT"))
             CHECK (! child.hasProperty ("modelHash"));
+}
+
+TEST_CASE ("Review regressions: failed/corrupt save, celine author, disk keep clash, strict numbers, precision, SPICE edge cases", "[models][document]")
+{
+    // 1.3 Author "Celine" must never mint a reserved `celine:` id.
+    {
+        const auto id = makeUserModelId ("Celine", "Test");
+        CHECK (! id.startsWith ("celine:"));
+        CHECK (id.startsWith ("celine-user:"));
+    }
+
+    // 2.1 contentHash keeps full double precision (13-digit truncations must differ).
+    {
+        auto a = cardOf (ElementType::Diode, "Precision");
+        a.parameters["IS"] = 1.0000000000000e-9;
+        auto b = a;
+        b.parameters["IS"] = 1.0000000000005e-9;
+        CHECK (a.contentHash() != b.contentHash());
+    }
+
+    // 2.2 readNumber rejects malformed numeric XML properties ("1.2.3", "1e", "abc").
+    {
+        UserModel out;
+        juce::ValueTree tree ("MODEL");
+        tree.setProperty ("type", static_cast<int> (ElementType::Diode), nullptr);
+        tree.setProperty ("id", "alice:badnum:12345678", nullptr);
+        tree.setProperty ("name", "BadNum", nullptr);
+        tree.setProperty ("author", "alice", nullptr);
+        tree.setProperty ("kind", "Silicon", nullptr);
+        juce::ValueTree spice ("SPICE");
+        spice.setProperty ("IS", "1.2.3", nullptr);
+        spice.setProperty ("RS", "1e", nullptr);
+        spice.setProperty ("N", "abc", nullptr);
+        spice.setProperty ("BV", "5.1", nullptr);
+        tree.appendChild (spice, nullptr);
+        REQUIRE (UserModel::fromValueTree (tree, out));
+        CHECK (out.parameters.find ("IS") == out.parameters.end());
+        CHECK (out.parameters.find ("RS") == out.parameters.end());
+        CHECK (out.parameters.find ("N") == out.parameters.end());
+        CHECK (out.parameters.at ("BV") == Catch::Approx (5.1));
+    }
+
+    // 2.4 Broken SPICE assignments must not swallow the next key or VDMOS PCHAN flag.
+    {
+        UserModel parsed;
+        juce::StringArray ignored;
+        juce::String error;
+        REQUIRE (parseSpiceModelCard (".model DTEST D(IS= RS=2)", parsed, ignored, error));
+        CHECK (parsed.parameters.at ("RS") == Catch::Approx (2.0));
+        CHECK (ignored.contains ("IS (missing value)"));
+
+        REQUIRE (parseSpiceModelCard (".model MTEST VDMOS(VTO= PCHAN KP=3)", parsed, ignored, error));
+        CHECK (parsed.kind == "P-channel");
+        CHECK (parsed.parameters.at ("KP") == Catch::Approx (3.0));
+        CHECK (ignored.contains ("VTO (missing value)"));
+    }
+
+    // 2.6 Extreme/subnormal SPICE values & 0.99999995 F formatting.
+    {
+        double v = 0.0;
+        CHECK (! parseSpiceValue ("1e-999", v));
+        CHECK (parseSpiceValue ("1e-309", v));
+        CHECK (v > 0.0);
+        const auto huge = formatSpiceValue (1.0e70, "");
+        double hugeBack = 0.0;
+        REQUIRE (parseSpiceValue (huge, hugeBack));
+        CHECK (hugeBack == Catch::Approx (1.0e70).epsilon (1e-3));
+        CHECK (formatSpiceValue (0.99999995, "F") != "1F");
+    }
+
+    // 1.1 & 1.2 Corrupt file must never be overwritten, and failed saves must roll back memory.
+    {
+        ScratchLibrary scratch;
+        auto& library = ModelLibrary::instance();
+        const juce::String corrupt = "<MODELLIBRARY><BROKEN";
+        REQUIRE (scratch.file.replaceWithText (corrupt));
+        CHECK (library.add (cardOf (ElementType::Diode, "Ghost")).isEmpty());
+        CHECK (library.getLibraryModels (ElementType::Diode).empty());
+        CHECK (scratch.file.loadFileAsString() == corrupt);
+        CHECK (! library.setAuthor ("Blocked"));
+        CHECK (library.getAuthor().isEmpty());
+    }
+
+    // 1.4 keepSlot must refuse to overwrite an id that another instance put on disk.
+    {
+        ScratchLibrary scratch;
+        auto& library = ModelLibrary::instance();
+        auto diskCard = cardOf (ElementType::Diode, "SharedDisk");
+        diskCard.id = "bob:shareddisk:aaaa1111";
+        diskCard.parameters["BV"] = 9.0;
+
+        juce::ValueTree root ("MODELLIBRARY");
+        root.setProperty ("author", "bob", nullptr);
+        root.appendChild (diskCard.toValueTree(), nullptr);
+        REQUIRE (root.createXml()->writeTo (scratch.file));
+
+        auto sheetCard = diskCard;
+        sheetCard.parameters["BV"] = 4.0;
+        const int slot = library.carry (sheetCard);
+        REQUIRE (slot >= 0);
+        CHECK (! library.keepSlot (ElementType::Diode, slot));
+    }
+
+    // 1.6 Unmatched explicit modelHash must NOT fall back to a different copy sharing the id.
+    {
+        ScratchLibrary scratch;
+        auto& library = ModelLibrary::instance();
+        auto card = cardOf (ElementType::Diode, "HashOnly");
+        const auto id = library.add (card);
+
+        Schematic sheet;
+        Examples::load (sheet, 0);
+        auto tree = sheet.toValueTree();
+        juce::ValueTree models ("MODELS");
+        auto fromSheet = card;
+        fromSheet.id = id;
+        models.appendChild (fromSheet.toValueTree(), nullptr);
+        tree.appendChild (models, nullptr);
+
+        for (auto child : tree)
+            if (child.hasType ("ELEMENT") && static_cast<int> (child.getProperty ("type", -1)) == static_cast<int> (ElementType::Diode))
+            {
+                child.setProperty ("modelId", id, nullptr);
+                child.setProperty ("modelHash", "0000000000000000", nullptr);
+            }
+
+        Schematic opened;
+        opened.restoreFromValueTree (tree);
+        bool sawUnresolved = false;
+        for (const auto& e : opened.getElements())
+            if (e.unresolvedModelId == id)
+                sawUnresolved = true;
+        CHECK (sawUnresolved);
+    }
+
+    // 2.3 Duplicate ids keep the first entry consistently across read and save, and type keys are isolated.
+    {
+        ScratchLibrary scratch;
+        auto& library = ModelLibrary::instance();
+        auto d1 = cardOf (ElementType::Diode, "Dup");
+        d1.id = "alice:dup:11112222";
+        d1.parameters["IS"] = 1.0e-9;
+        auto d2 = d1;
+        d2.parameters["IS"] = 2.0e-9;
+        auto q1 = cardOf (ElementType::Transistor, "Dup");
+        q1.id = d1.id;
+
+        juce::ValueTree root ("MODELLIBRARY");
+        root.appendChild (d1.toValueTree(), nullptr);
+        root.appendChild (d2.toValueTree(), nullptr);
+        root.appendChild (q1.toValueTree(), nullptr);
+        REQUIRE (root.createXml()->writeTo (scratch.file));
+
+        library.refreshFromDisk();
+        CHECK (library.get (ElementType::Diode, library.findLibrarySlot (ElementType::Diode, d1.id))->parameters.at ("IS")
+               == Catch::Approx (1.0e-9));
+        REQUIRE (library.remove (ElementType::Diode, d1.id));
+        CHECK (library.findLibrarySlot (ElementType::Transistor, q1.id) >= 0);
+    }
 }
 
 TEST_CASE ("PluginProcessor relinkUserModelSlot relinks open-sheet parts safely and parseSpiceModelCard skips .models prose", "[models][document]")

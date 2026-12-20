@@ -3,7 +3,9 @@
 #include "ModelLibrary.h"
 #include "SchematicBuilder.h"
 
+#include <cerrno>
 #include <cmath>
+#include <cstdlib>
 
 namespace SchematicModel
 {
@@ -570,8 +572,25 @@ namespace SchematicModel
                 continue;
             }
 
-            if (i + 2 >= tokens.size() || tokens[i + 1] != "=")
+            if (i + 1 >= tokens.size() || tokens[i + 1] != "=")
                 continue;
+
+            if (i + 2 >= tokens.size())
+            {
+                ignoredOut.addIfNotAlreadyThere(token + " (missing value)");
+                ++i;
+                continue;
+            }
+
+            const auto nextUpper = tokens[i + 2].toUpperCase();
+            const bool nextIsFlag = (nextUpper == "PCHAN" || nextUpper == "NCHAN");
+            const bool nextIsKeyVal = (i + 3 < tokens.size() && tokens[i + 3] == "=");
+            if (nextIsFlag || nextIsKeyVal || tokens[i + 2] == "=")
+            {
+                ignoredOut.addIfNotAlreadyThere(token + " (missing value)");
+                ++i; // Consume only "=", leaving the next parameter or flag intact.
+                continue;
+            }
 
             const auto key = token;
             const auto valText = tokens[i + 2].trim();
@@ -749,12 +768,21 @@ namespace SchematicModel
         const auto bareUnit = unitReadsAsScale ? juce::String() : unit;
 
         // Up to 1000 in units, so a gain or an Early voltage reads as a number.
+        // Never attach a scale-conflicting bare unit like "F" without a prefix.
         if (magnitude >= 1.0 && magnitude < 1.0e3)
             return figures(value) + bareUnit;
 
+        // Above tera (1e15): use scientific notation instead of overflowing into dozens of digits.
+        if (magnitude >= 1.0e15)
+        {
+            const int exponent = static_cast<int>(std::floor(std::log10(magnitude)));
+            const double mantissa = value / std::pow(10.0, exponent);
+            return figures(mantissa) + "e" + juce::String(exponent) + bareUnit;
+        }
+
         for (const auto& scale : scales)
             if (magnitude >= scale.factor * 0.9999999)
-                return figures(value / scale.factor) + scale.letter + unit;
+                return figures(value / scale.factor) + scale.letter + (scale.letter[0] == '\0' ? bareUnit : unit);
 
         // Below a femto: an exponent, four figures.
         const int exponent = static_cast<int>(std::floor(std::log10(magnitude)));
@@ -814,7 +842,32 @@ namespace SchematicModel
             }
         }
 
-        double value = source.substring(0, i).getDoubleValue();
+        const auto numText = source.substring(0, i);
+        bool anyNonZeroDigit = false;
+        for (int k = mantissaStart; k < i; ++k)
+        {
+            const auto ch = source[k];
+            if (ch == 'e')
+                break;
+            if (ch >= '1' && ch <= '9')
+            {
+                anyNonZeroDigit = true;
+                break;
+            }
+        }
+
+        const auto* numStart = numText.toRawUTF8();
+        char* numEnd = nullptr;
+        errno = 0;
+        double value = std::strtod(numStart, &numEnd);
+
+        if (numEnd == numStart || *numEnd != '\0' || ! std::isfinite(value))
+            return false;
+
+        // Reject true underflow (e.g. 1e-999) that collapsed a non-zero mantissa to 0.
+        if (anyNonZeroDigit && value == 0.0)
+            return false;
+
         auto rest = source.substring(i);
 
         struct Scale
@@ -834,6 +887,8 @@ namespace SchematicModel
             if (rest.startsWith(scale.letters))
             {
                 value *= scale.factor;
+                if (anyNonZeroDigit && value == 0.0)
+                    return false;
                 rest = rest.substring(juce::String(scale.letters).length());
                 break;
             }

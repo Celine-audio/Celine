@@ -647,7 +647,9 @@ void PluginEditor::setLoadedPreset (const juce::File& file)
 
 void PluginEditor::setLoadedFactoryPreset (const juce::String& name)
 {
-    // No file: Save must not overwrite anything, so lastCircuitFile is kept.
+    // Clear processorRef.presetFile so host state/restore never keeps a previous user preset path.
+    // lastCircuitFile is kept for Save-As initial directory convenience.
+    processorRef.presetFile = juce::File{};
     processorRef.presetName = name;
     processorRef.presetIsFactory = true;
     processorRef.presetModified = false;
@@ -690,6 +692,70 @@ void PluginEditor::recordUndoState()
     updateActionButtons();
 }
 
+namespace
+{
+    // Drops stale MODELS snapshots from an undo/redo step when the open sheet currently
+    // uses the live library copy of that (type, id) exclusively — so editing a library
+    // model and pressing Undo never reverts parts to a bogus sheet-only copy.
+    juce::ValueTree resolveHistoryStateAgainstLibrary (const juce::ValueTree& state,
+                                                       const SchematicModel::Schematic& currentSheet)
+    {
+        auto copy = state.createCopy();
+        auto models = copy.getChildWithName ("MODELS");
+        if (! models.isValid())
+            return copy;
+
+        std::vector<std::pair<SchematicModel::ElementType, juce::String>> liveLibraryIds;
+        std::vector<std::pair<SchematicModel::ElementType, juce::String>> sheetSnapshotIds;
+        const auto& library = SchematicModel::ModelLibrary::instance();
+
+        for (const auto& element : currentSheet.getElements())
+        {
+            if (! SchematicModel::isUserModelIndex (element.type, element.modelIndex)
+                || element.unresolvedModelId.isNotEmpty())
+                continue;
+
+            const int slot = element.modelIndex - SchematicModel::getFactoryModelCount (element.type);
+            const std::pair<SchematicModel::ElementType, juce::String> key {
+                element.type, SchematicModel::getModelId (element.type, element.modelIndex)
+            };
+
+            if (library.getOrigin (element.type, slot) == SchematicModel::ModelLibrary::Origin::library)
+                liveLibraryIds.push_back (key);
+            else
+                sheetSnapshotIds.push_back (key);
+        }
+
+        auto shouldResolveLive = [&] (SchematicModel::ElementType type, const juce::String& id)
+        {
+            const std::pair key { type, id };
+            return std::find (liveLibraryIds.begin(), liveLibraryIds.end(), key) != liveLibraryIds.end()
+                && std::find (sheetSnapshotIds.begin(), sheetSnapshotIds.end(), key) == sheetSnapshotIds.end();
+        };
+
+        for (int i = models.getNumChildren() - 1; i >= 0; --i)
+        {
+            const auto child = models.getChild (i);
+            const auto type = static_cast<SchematicModel::ElementType> (static_cast<int> (child.getProperty ("type", -1)));
+            const auto id = child.getProperty ("id").toString();
+            if (shouldResolveLive (type, id))
+                models.removeChild (i, nullptr);
+        }
+
+        for (auto child : copy)
+        {
+            if (! child.hasType ("ELEMENT") || ! child.hasProperty ("modelHash"))
+                continue;
+            const auto type = static_cast<SchematicModel::ElementType> (static_cast<int> (child.getProperty ("type", -1)));
+            const auto id = child.getProperty ("modelId").toString();
+            if (shouldResolveLive (type, id))
+                child.removeProperty ("modelHash", nullptr);
+        }
+
+        return copy;
+    }
+} // namespace
+
 void PluginEditor::undo()
 {
     const auto state = history.undo();
@@ -698,7 +764,8 @@ void PluginEditor::undo()
         return;
 
     hideActions();
-    processorRef.getSchematic().restoreFromValueTree (state);
+    const auto resolved = resolveHistoryStateAgainstLibrary (state, processorRef.getSchematic());
+    processorRef.getSchematic().restoreFromValueTree (resolved);
 
     // Undo restores the drawing, not the knobs: re-seed the positions from the parameters.
     processorRef.adoptControlPositions();
@@ -723,7 +790,8 @@ void PluginEditor::redo()
         return;
 
     hideActions();
-    processorRef.getSchematic().restoreFromValueTree (state);
+    const auto resolved = resolveHistoryStateAgainstLibrary (state, processorRef.getSchematic());
+    processorRef.getSchematic().restoreFromValueTree (resolved);
 
     // As in undo: the knobs stay put.
     processorRef.adoptControlPositions();
@@ -989,10 +1057,15 @@ bool PluginEditor::importSchematicFile (const juce::File& file)
 
     SchematicModel::Schematic incoming;
     incoming.restoreFromValueTree (drawing);
+    const auto importWarnings = incoming.takeLoadWarnings();
+    const auto importNotes = incoming.takeLoadNotes();
 
     if (incoming.isEmpty())
     {
-        setStatus (file.getFileName() + " has nothing drawn in it.", false);
+        setStatus (importWarnings.isEmpty()
+                       ? file.getFileName() + " has nothing drawn in it."
+                       : file.getFileName() + " could not be imported: " + importWarnings.joinIntoString (" "),
+                   ! importWarnings.isEmpty());
         return false;
     }
 
@@ -1055,7 +1128,13 @@ bool PluginEditor::importSchematicFile (const juce::File& file)
                    " parallel, not in series. Delete whichever you don't want, then wire the"
                    " two together.";
 
-    setStatus (message, false);
+    if (! importWarnings.isEmpty())
+        message << "  " << importWarnings.joinIntoString (" ");
+
+    if (! importNotes.isEmpty())
+        message << "  " << importNotes.joinIntoString (" ");
+
+    setStatus (message, ! importWarnings.isEmpty());
     return true;
 }
 
@@ -1417,7 +1496,11 @@ void PluginEditor::choosePresetFolder()
             if (folder == juce::File{} || ! folder.isDirectory())
                 return; // cancelled, or the folder went away
 
-            safe->presets.setDirectory (folder);
+            if (! safe->presets.setDirectory (folder))
+            {
+                safe->setStatus ("Could not save preset folder setting.", true);
+                return;
+            }
 
             // If the library is up, list the new folder now.
             if (safe->isPresetLibraryShowing())

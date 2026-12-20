@@ -46,14 +46,24 @@ namespace SchematicModel
                 undoStack.pop_front();
         }
 
-        /** Replaces the newest state without adding a step, so a drag is one undo step. */
+        /** Replaces the newest state without adding a step, so a drag is one undo step.
+            If the amended state returns to the previous step (e.g. a drag that ended where
+            it started), collapses the no-op undo step. */
         void amend(juce::ValueTree now)
         {
             if (! now.isValid())
                 return;
 
-            current = std::move(now);
             redoStack.clear();
+
+            if (! undoStack.empty() && undoStack.back().isEquivalentTo(now))
+            {
+                current = std::move(now);
+                undoStack.pop_back();
+                return;
+            }
+
+            current = std::move(now);
         }
 
         bool canUndo() const noexcept { return ! undoStack.empty(); }

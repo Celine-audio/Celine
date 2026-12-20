@@ -108,13 +108,13 @@ bool PresetLibrary::hasDirectory() const
     return folder != juce::File{} && folder.isDirectory();
 }
 
-void PresetLibrary::setDirectory (const juce::File& folder)
+bool PresetLibrary::setDirectory (const juce::File& folder)
 {
     juce::PropertiesFile file (settingsFile, makeSettingsOptions());
     file.setValue (directoryKey, folder.getFullPathName());
 
     // Saved immediately, so other instances see the change.
-    file.saveIfNeeded();
+    return file.saveIfNeeded();
 }
 
 //==============================================================================

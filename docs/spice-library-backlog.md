@@ -6,14 +6,12 @@ user. None is solved yet.
 
 ## Identity and versions
 
-- **Editing a model changes saved sheets when they are reopened.** The library's values win
-  over the copy a sheet carries, so a sheet saved last month plays with today's values on
-  this machine, and with last month's on a machine without the model. A hash of the values in
-  the id, or a version number with "this sheet carries an older version" in the console,
-  would make that visible. Until then the rule is simple and stated in `ModelLibrary.h`.
-- **Same id, different values on two machines.** Only possible if the author edits a model
-  after sending a sheet. The receiver's library (if they kept the first copy) wins on their
-  machine. Same fix as above.
+- **Sheet-wins snapshots (updated).** When a sheet's embedded copy differs from the library's
+  version of the same id, the sheet plays from its own snapshot so editing a model never silently
+  alters old saved sheets. `ADD` in the panel saves a differing snapshot as a separate model under
+  a unique name and fresh id.
+- **Same id, different values on two machines.** The sheet plays from its own embedded copy; the
+  console reports that it differs from the local library and offers `ADD` as a separate model.
 - **Two models with the same name.** Allowed: their ids differ by the hash. The dropdown
   shows two identical names. Refuse a name already in the library for that type, or show the
   author beside it?
@@ -52,10 +50,10 @@ user. None is solved yet.
 - **Two plugin formats in one session** (VST3 and AU) are two copies of the library in
   memory. A model added in one reaches the other only when that one's panel or a window
   opens (`refreshFromDisk()`); a sheet loaded meanwhile in the other plays from its own copy.
-- **Simultaneous writes**: two instances saving the file at the same moment; the last one
-  wins and the other's new model is lost from the file (it stays in that instance's memory
-  as a library model and is written again by its next save). A lock file, or merging on save,
-  would close it.
+- **Simultaneous writes across processes**: saving performs a 3-way merge against disk
+  immediately before writing, which prevents silent clobbering between sequential saves,
+  but two plugin processes writing at the exact same instant can still race (no cross-process
+  file lock).
 
 ## Parts, copies and presets
 

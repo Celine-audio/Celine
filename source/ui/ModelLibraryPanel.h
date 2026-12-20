@@ -248,6 +248,15 @@ namespace Celine
             other change only rewrites what they show. */
         juce::StringArray builtFor;
 
+        /** Tracks uncommitted inline edits in library rows across refreshes / BASIC <-> ALL toggles. */
+        std::map<std::tuple<SchematicModel::ElementType, int, juce::String>, juce::String> pendingLibraryDrafts;
+
+        /** Sheet slots whose ADD button already succeeded, kept disabled until refresh removes them. */
+        std::vector<std::pair<SchematicModel::ElementType, int>> pendingAddedSlots;
+
+        /** Ignored/rejected parameters from the last pasted `.model` card, reported again on ADD. */
+        juce::StringArray pendingIgnored;
+
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ModelLibraryPanel)
     };
 } // namespace Celine

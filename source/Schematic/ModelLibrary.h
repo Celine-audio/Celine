@@ -183,8 +183,8 @@ namespace SchematicModel
         bool keep(ElementType type, const juce::String& id);
 
         /** Puts the specific sheet slot into the library, as it is. Refuses (returns false)
-            if a different library slot already holds that id so an existing library entry is
-            never silently overwritten. */
+            if a different library slot already holds that id in memory or on disk so an
+            existing library entry is never silently overwritten. */
         bool keepSlot(ElementType type, int slot);
 
         /** Copies the specified sheet slot into the library as a brand new model (with a
@@ -193,9 +193,10 @@ namespace SchematicModel
         juce::String addCopyFromSheetSlot(ElementType type, int slot);
 
         //======================================================================
-        /** The name new models are made under. Kept in the library file. */
+        /** The name new models are made under. Kept in the library file. Returns false if
+            saving failed (leaving the previous author unchanged). */
         juce::String getAuthor() const;
-        void setAuthor(const juce::String& author);
+        bool setAuthor(const juce::String& author);
 
        private:
         ModelLibrary() = default;
@@ -207,9 +208,11 @@ namespace SchematicModel
         };
 
         /** Writes the library models and the author, performing a 3-way merge against disk
-            if another instance modified the file since our last read/save.
+            if another instance modified the file since our last read/save. Refuses to
+            overwrite an unreadable/corrupt file. When `rejectDiskKey` is non-empty and
+            already exists on disk (not deleted locally), returns false without writing.
             Called with the lock held. */
-        bool saveLocked();
+        bool saveLocked(const juce::String& rejectDiskKey = {});
 
         /** Reads the file into the slots. Returns true if anything changed. Called with the lock held. */
         bool readLocked();

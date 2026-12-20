@@ -1121,8 +1121,13 @@ namespace SchematicModel
                              {
                                  const auto hash = node.getProperty("modelHash", "").toString();
                                  if (hash.isNotEmpty())
+                                 {
+                                     // An explicit modelHash must match exactly; never fall back to a
+                                     // different snapshot sharing the same id.
                                      if (const auto it = carriedSlotsByHash.find({element.type, id, hash}); it != carriedSlotsByHash.end())
                                          return &it->second;
+                                     return nullptr;
+                                 }
                                  if (const auto it = carriedSlotsById.find({element.type, id}); it != carriedSlotsById.end())
                                      return &it->second;
                                  return nullptr;
@@ -1135,9 +1140,10 @@ namespace SchematicModel
                         else if (carried->sheetOnly)
                             carriedUsed.addIfNotAlreadyThere(getModelName(element.type, element.modelIndex));
                     }
-                    else if (const auto found = findModelById(element.type, id); found >= 0)
+                    else if (node.getProperty("modelHash", "").toString().isEmpty()
+                             && findModelById(element.type, id) >= 0)
                     {
-                        element.modelIndex = found;
+                        element.modelIndex = findModelById(element.type, id);
                     }
                     else
                     {

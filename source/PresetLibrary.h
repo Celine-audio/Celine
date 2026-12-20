@@ -31,7 +31,7 @@ public:
     bool hasDirectory() const;
 
     juce::File getDirectory() const;
-    void setDirectory (const juce::File& folder);
+    bool setDirectory (const juce::File& folder);
 
     /** Whether the user has been asked to pick a folder yet. Asked only once. */
     bool hasBeenOffered() const;

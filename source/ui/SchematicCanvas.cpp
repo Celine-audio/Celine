@@ -183,7 +183,18 @@ namespace Celine
     void SchematicCanvas::setSelection(std::vector<int> ids)
     {
         if (ids == selectedIds)
+        {
+            // Clicking the already-selected part should still clear any selected wire.
+            if (! ids.empty() && ! selectedWireIds.empty())
+            {
+                selectedWireIds.clear();
+                repaint();
+
+                if (onSelectionChanged)
+                    onSelectionChanged();
+            }
             return;
+        }
 
         selectedIds = std::move(ids);
 
@@ -1927,11 +1938,17 @@ namespace Celine
             return;
 
         // Each part turns about its own centre, so it stays on its wires' grid positions.
+        // Pinless items (group boxes and text notes) never rotate.
+        bool changed = false;
         for (const int id : selectedIds)
-            if (auto* element = schematic.findElement(id))
+            if (auto* element = schematic.findElement(id); element != nullptr && element->getPinCount() > 0)
+            {
                 element->orientation = (element->orientation + 1) & 3;
+                changed = true;
+            }
 
-        notifyChanged();
+        if (changed)
+            notifyChanged();
     }
 
     void SchematicCanvas::flip()
@@ -1946,12 +1963,17 @@ namespace Celine
         if (selectedIds.empty())
             return;
 
-        // Mirroring moves the pins, so it can change connections.
+        // Mirroring moves the pins, so it can change connections. Pinless items never flip.
+        bool changed = false;
         for (const int id : selectedIds)
-            if (auto* element = schematic.findElement(id))
+            if (auto* element = schematic.findElement(id); element != nullptr && element->getPinCount() > 0)
+            {
                 element->mirrored = ! element->mirrored;
+                changed = true;
+            }
 
-        notifyChanged();
+        if (changed)
+            notifyChanged();
     }
 
     void SchematicCanvas::flipVertical()
@@ -1969,16 +1991,19 @@ namespace Celine
         if (selectedIds.empty())
             return;
 
+        bool changed = false;
         for (const int id : selectedIds)
         {
-            if (auto* element = schematic.findElement(id))
+            if (auto* element = schematic.findElement(id); element != nullptr && element->getPinCount() > 0)
             {
                 element->mirrored = ! element->mirrored;
                 element->orientation = (element->orientation + 2) & 3;
+                changed = true;
             }
         }
 
-        notifyChanged();
+        if (changed)
+            notifyChanged();
     }
 
     void SchematicCanvas::duplicateSelection()
@@ -2041,6 +2066,11 @@ namespace Celine
             if (schematic.getWires().size() > count)
                 wireCopies.push_back(schematic.getWires().back().id);
         }
+
+        // Nothing was actually duplicated (e.g. probe/scope at the 12-trace limit): keep
+        // selection and history untouched.
+        if (copies.empty() && wireCopies.empty())
+            return;
 
         // The copies become the selection.
         setSelection(std::move(copies), std::move(wireCopies));

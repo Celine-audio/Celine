@@ -339,6 +339,11 @@ namespace Celine
                     field->setName(column.key);
                     styleField(*field, column.key != nameKey && column.key != descriptionKey);
                     field->setTooltip(column.tooltip);
+                    field->onTextChange = [this, field, key = column.key]
+                    {
+                        dirtyKeys.addIfNotAlreadyThere(key);
+                        panel.pendingLibraryDrafts[{ model.type, modelSlot, key }] = field->getText();
+                    };
                     field->onReturnKey = [this, key = column.key] { commit(key); };
                     field->onFocusLost = [this, key = column.key] { commit(key); };
                     field->onEscapeKey = [this, key = column.key] { revert(key); };
@@ -384,15 +389,49 @@ namespace Celine
         RowKind getKind() const noexcept { return kind; }
         const UserModel& getModel() const noexcept { return model; }
         int getFactoryIndex() const noexcept { return factoryIndex; }
+        int getModelSlot() const noexcept { return modelSlot; }
 
-        /** Shows a model's figures, leaving a field being typed into alone. */
+        void restoreDrafts()
+        {
+            if (kind != RowKind::library)
+                return;
+
+            for (auto* field : fields)
+            {
+                const auto key = field->getName();
+                if (const auto it = panel.pendingLibraryDrafts.find({ model.type, modelSlot, key });
+                    it != panel.pendingLibraryDrafts.end())
+                {
+                    field->setText(it->second, juce::dontSendNotification);
+                    dirtyKeys.addIfNotAlreadyThere(key);
+                }
+            }
+        }
+
+        void saveDrafts() const
+        {
+            if (kind != RowKind::library)
+                return;
+
+            for (auto* field : fields)
+            {
+                const auto key = field->getName();
+                if (dirtyKeys.contains(key))
+                    panel.pendingLibraryDrafts[{ model.type, modelSlot, key }] = field->getText();
+            }
+        }
+
+        /** Shows a model's figures, leaving a field being typed into or with uncommitted edits alone. */
         void show(const UserModel& shown)
         {
             model = shown;
 
             for (auto* field : fields)
-                if (! field->hasKeyboardFocus(true))
-                    field->setText(textFor(field->getName()), juce::dontSendNotification);
+            {
+                const auto key = field->getName();
+                if (! field->hasKeyboardFocus(true) && ! dirtyKeys.contains(key))
+                    field->setText(textFor(key), juce::dontSendNotification);
+            }
 
             if (kind == RowKind::library)
             {
@@ -404,7 +443,11 @@ namespace Celine
                 const bool differs = modelSlot >= 0 && library.differsFromLibrary(model.type, modelSlot);
                 const bool matchesLibrary = ! differs && modelSlot >= 0
                                          && library.findLibrarySlot(model.type, model.id) >= 0;
-                other.setEnabled(true);
+                const std::pair<ElementType, int> slotKey { model.type, modelSlot };
+                const bool alreadyHandled = std::find(panel.pendingAddedSlots.begin(),
+                                                      panel.pendingAddedSlots.end(), slotKey)
+                                            != panel.pendingAddedSlots.end();
+                other.setEnabled(! alreadyHandled);
                 other.setTooltip(differs        ? "Add to your library as a separate model"
                                : matchesLibrary ? "Use the matching model in your library"
                                                 : "Add to your library");
@@ -414,6 +457,11 @@ namespace Celine
                 };
                 other.onClick = [this]
                 {
+                    const std::pair<ElementType, int> clickedKey { model.type, modelSlot };
+                    if (std::find(panel.pendingAddedSlots.begin(), panel.pendingAddedSlots.end(), clickedKey)
+                        != panel.pendingAddedSlots.end())
+                        return;
+
                     bool handled = false;
                     if (modelSlot >= 0 && ModelLibrary::instance().differsFromLibrary(model.type, modelSlot))
                         handled = panel.addFromSheetSlot(modelSlot);
@@ -422,9 +470,12 @@ namespace Celine
                     else
                         handled = panel.keepModel(model.id);
 
-                    // Guard against double-clicking before the async refresh updates or removes this row.
+                    // Guard against double-clicking even across refreshes until the row leaves brought.
                     if (handled)
+                    {
+                        panel.pendingAddedSlots.push_back(clickedKey);
                         other.setEnabled(false);
+                    }
                 };
                 other.repaint();
             }
@@ -453,15 +504,25 @@ namespace Celine
 
             auto edited = model;
             const auto typed = field->getText().trim();
+            const bool isDirty = dirtyKeys.contains(key);
 
-            // Clicking into a formatted cell and leaving without changing it must not overwrite
+            auto clearDirty = [this, &key]
+            {
+                dirtyKeys.removeString(key);
+                panel.pendingLibraryDrafts.erase({ model.type, modelSlot, key });
+            };
+
+            // Clicking into a formatted cell and leaving without modifying it must not overwrite
             // the full-precision stored double with its 4-significant-figure display text.
-            if (typed == textFor(key))
+            // Retyping the displayed value explicitly IS honoured (isDirty == true).
+            if (! isDirty && typed == textFor(key))
             {
                 if (field->getText() != typed)
                     field->setText(typed, juce::dontSendNotification);
                 return;
             }
+
+            clearDirty();
 
             if (key == nameKey)
             {
@@ -513,6 +574,8 @@ namespace Celine
 
         void revert(const juce::String& key)
         {
+            dirtyKeys.removeString(key);
+            panel.pendingLibraryDrafts.erase({ model.type, modelSlot, key });
             if (auto* field = fieldFor(key))
                 field->setText(textFor(key), juce::dontSendNotification);
         }
@@ -662,6 +725,7 @@ namespace Celine
         mutable std::optional<SpiceValues> factoryFigures;
 
         juce::OwnedArray<juce::TextEditor> fields;
+        juce::StringArray dirtyKeys;
         juce::ComboBox kindBox { "Kind" };
         Ui::PaintedButton duplicate { "Duplicate model" }, other { "Model action" };
     };
@@ -1058,6 +1122,7 @@ namespace Celine
         header->setColumns(cols);
         newRowTitles->setColumns(cols);
         newRow->setType(type, cols);
+        pendingIgnored.clear();
         viewport->setViewPosition(0, 0);
         builtFor.clear();
         refresh();
@@ -1122,6 +1187,18 @@ namespace Celine
         for (const auto& entry : brought)
             signature.add("S" + juce::String(entry.slot) + ":" + entry.model.id);
 
+        // Prune pendingAddedSlots entries that have left `brought`.
+        pendingAddedSlots.erase(
+            std::remove_if(pendingAddedSlots.begin(), pendingAddedSlots.end(),
+                           [&](const std::pair<ElementType, int>& pending)
+                           {
+                               if (pending.first != shownType)
+                                   return false;
+                               return std::none_of(brought.begin(), brought.end(),
+                                                   [&](const IndexedModel& entry) { return entry.slot == pending.second; });
+                           }),
+            pendingAddedSlots.end());
+
         // The same rows in the same order and state: only what they show changes, so a field
         // being typed into keeps the keyboard.
         if (signature == builtFor && ! rows.isEmpty())
@@ -1139,6 +1216,10 @@ namespace Celine
             return;
         }
 
+        // Preserve any uncommitted inline edits before rebuilding rows (e.g. BASIC <-> ALL).
+        for (const auto* row : rows)
+            row->saveDrafts();
+
         builtFor = signature;
         rows.clear();
         headings.clear();
@@ -1155,6 +1236,7 @@ namespace Celine
         const auto addRow = [&](RowKind kind, UserModel model, int factoryIndex, int slotIndex)
         {
             auto* row = rows.add(new Row(*this, kind, cols, std::move(model), factoryIndex, slotIndex));
+            row->restoreDrafts();
             row->setBounds(0, y, 0, rowHeight);
             table->addAndMakeVisible(row);
             y += rowHeight;
@@ -1215,7 +1297,12 @@ namespace Celine
 
     void ModelLibraryPanel::storeAuthor()
     {
-        ModelLibrary::instance().setAuthor(authorField.getText());
+        if (! ModelLibrary::instance().setAuthor(authorField.getText()))
+        {
+            authorField.setText(ModelLibrary::instance().getAuthor(), juce::dontSendNotification);
+            setStatus("Could not save author name.", StatusKind::error);
+            return;
+        }
 
         if (newRow != nullptr)
             newRow->repaint();
@@ -1349,6 +1436,7 @@ namespace Celine
         newRow->pendingValues = parsed.parameters;
         newRow->draftText.clear();
         newRow->description.clear();
+        pendingIgnored = ignored;
         newRow->name.setText(parsed.name, juce::dontSendNotification);
         newRow->kindBox.setSelectedItemIndex(juce::jmax(0, getModelKinds(parsed.type).indexOf(parsed.kind)),
                                              juce::dontSendNotification);
@@ -1484,13 +1572,24 @@ namespace Celine
             return false;
         }
 
+        const auto ignoredNote = pendingIgnored;
+        pendingIgnored.clear();
         newRow->clear();
         refresh();
 
-        if (! warnings.isEmpty())
-            setStatus(model.name + " added. " + warnings.joinIntoString(", ") + ".", StatusKind::warning);
+        if (! warnings.isEmpty() || ! ignoredNote.isEmpty())
+        {
+            juce::String msg = model.name + " added.";
+            if (! warnings.isEmpty())
+                msg << " " << warnings.joinIntoString(", ") << ".";
+            if (! ignoredNote.isEmpty())
+                msg << " Ignored " << ignoredNote.joinIntoString(", ") << ".";
+            setStatus(msg, StatusKind::warning);
+        }
         else
+        {
             setStatus(model.name + " added to your library.", StatusKind::info);
+        }
 
         if (onModelChanged)
             onModelChanged(id);

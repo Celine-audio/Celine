@@ -2432,22 +2432,47 @@ namespace Interchange
         // nearest its kind (getClosestFactoryModel()), whose symbol, pinout and footprint the
         // export knows, and finishing it is KiCad's job, not Céline's.
         juce::StringArray asBase;
+        juce::StringArray missingModels;
+        std::map<juce::String, juce::StringArray> modelIdsByName;
         auto board = sheet;
+
+        // Detect distinct library models sharing a display name so warnings disambiguate them.
+        for (const auto& e : board.getElements())
+        {
+            if (! isUserModelIndex(e.type, e.modelIndex) || e.unresolvedModelId.isNotEmpty())
+                continue;
+            const auto model = ModelLibrary::instance().get(e.type, e.modelIndex - getFactoryModelCount(e.type));
+            if (model.has_value())
+                modelIdsByName[model->name].addIfNotAlreadyThere(model->id);
+        }
 
         for (auto& e : board.getElements())
         {
-            if (! isUserModelIndex(e.type, e.modelIndex) || e.unresolvedModelId.isNotEmpty())
+            if (e.unresolvedModelId.isNotEmpty())
+            {
+                missingModels.addIfNotAlreadyThere(e.unresolvedModelId);
+                continue;
+            }
+
+            if (! isUserModelIndex(e.type, e.modelIndex))
                 continue;
 
             const auto model = ModelLibrary::instance().get(e.type, e.modelIndex - getFactoryModelCount(e.type));
             const int base = model.has_value() ? getClosestFactoryModel(e.type, model->kind) : 0;
 
-            asBase.addIfNotAlreadyThere((model.has_value() ? model->name : getModelName(e.type, e.modelIndex))
-                                        + " as " + getModelName(e.type, base));
+            juce::String label = model.has_value() ? model->name : getModelName(e.type, e.modelIndex);
+            if (model.has_value() && modelIdsByName[model->name].size() > 1)
+                label << " (" << model->id << ")";
+
+            asBase.addIfNotAlreadyThere(label + " as " + getModelName(e.type, base));
             e.modelIndex = base;
         }
 
         auto project = Exporter(board, name).run();
+
+        if (! missingModels.isEmpty())
+            project.warnings.add("Missing models were exported as fallback parts: "
+                                 + missingModels.joinIntoString(", ") + ".");
 
         if (! asBase.isEmpty())
             project.warnings.add("Library models are exported as the nearest factory parts: "
