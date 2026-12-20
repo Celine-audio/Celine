@@ -1,9 +1,82 @@
 #include "SchematicBuilder.h"
+#include "ModelLibrary.h"
 
 #include <cmath>
 
 namespace SchematicModel
 {
+    // The engine half of the table's diode and transistor lists, by index. SchematicBuilder.h
+    // says more.
+    Circuit::DiodeModel diodeModelFor(int index)
+    {
+        switch (index)
+        {
+            case 1: return Circuit::DiodeModel::germanium();
+            case 2: return Circuit::DiodeModel::schottky();
+            case 3: return Circuit::DiodeModel::redLed();
+            case 4: return Circuit::DiodeModel::greenLed();
+            case 5: return Circuit::DiodeModel::blueLed();
+            case 6: return Circuit::DiodeModel::zener(9.1);
+            case 7: return Circuit::DiodeModel::zener(5.1);
+
+            // The 1N914 is the same part as the 1N4148.
+            case 8: return Circuit::DiodeModel::d1n4148();
+            case 9: return Circuit::DiodeModel::bat41();
+            case 10: return Circuit::DiodeModel::bat46();
+            case 11: return Circuit::DiodeModel::d1n4001();
+            case 12: return Circuit::DiodeModel::zener(4.3);
+            case 13: return Circuit::DiodeModel::zener(3.9);
+
+            default: return Circuit::DiodeModel::d1n4148();
+        }
+    }
+
+    Circuit::BjtModel transistorModelFor(int index)
+    {
+        switch (index)
+        {
+            case 1: return Circuit::BjtModel::pnpSilicon();
+            case 2: return Circuit::BjtModel::npnBC109C();
+            case 3: return Circuit::BjtModel::npn2N2222A();
+            case 4: return Circuit::BjtModel::npnGermanium();
+            case 5: return Circuit::BjtModel::pnpGermanium();
+            case 6: return Circuit::BjtModel::npn2N5133();
+            case 7: return Circuit::BjtModel::npnBC108A();
+            case 8: return Circuit::BjtModel::npnBC108B();
+            case 9: return Circuit::BjtModel::npn2N5088();
+            case 10: return Circuit::BjtModel::npn2N5089();
+            case 11: return Circuit::BjtModel::npnMPSA18();
+            case 12: return Circuit::BjtModel::npnMPSA13();
+            case 13: return Circuit::BjtModel::npnNTE103();
+            case 14: return Circuit::BjtModel::pnpNTE102();
+            case 15: return Circuit::BjtModel::npn2SC2240GR();
+            case 16: return Circuit::BjtModel::npn2SC2240BL();
+            default: return Circuit::BjtModel::npnSilicon();
+        }
+    }
+
+    Circuit::JfetModel jfetModelFor(int index)
+    {
+        switch (index)
+        {
+            case 1: return Circuit::JfetModel::n2n5457();
+            case 2: return Circuit::JfetModel::n2n5485();
+            case 3: return Circuit::JfetModel::p2n5460();
+            case 4: return Circuit::JfetModel::n2n5952();
+            default: return Circuit::JfetModel::j201();
+        }
+    }
+
+    Circuit::MosfetModel mosfetModelFor(int index)
+    {
+        switch (index)
+        {
+            case 1: return Circuit::MosfetModel::pBS250();
+            default: return Circuit::MosfetModel::n2N7000();
+        }
+    }
+
+
     namespace
     {
         /** An LFO's waveform, by model id rather than position, so the table's order is free
@@ -21,54 +94,6 @@ namespace SchematicModel
             return Circuit::Waveform::Sine;
         }
 
-        Circuit::DiodeModel diodeModelFor(int index)
-        {
-            switch (index)
-            {
-                case 1: return Circuit::DiodeModel::germanium();
-                case 2: return Circuit::DiodeModel::schottky();
-                case 3: return Circuit::DiodeModel::redLed();
-                case 4: return Circuit::DiodeModel::greenLed();
-                case 5: return Circuit::DiodeModel::blueLed();
-                case 6: return Circuit::DiodeModel::zener(9.1);
-                case 7: return Circuit::DiodeModel::zener(5.1);
-
-                // The 1N914 is the same part as the 1N4148.
-                case 8: return Circuit::DiodeModel::d1n4148();
-                case 9: return Circuit::DiodeModel::bat41();
-                case 10: return Circuit::DiodeModel::bat46();
-                case 11: return Circuit::DiodeModel::d1n4001();
-                case 12: return Circuit::DiodeModel::zener(4.3);
-                case 13: return Circuit::DiodeModel::zener(3.9);
-
-                default: return Circuit::DiodeModel::d1n4148();
-            }
-        }
-
-        Circuit::BjtModel transistorModelFor(int index)
-        {
-            switch (index)
-            {
-                case 1: return Circuit::BjtModel::pnpSilicon();
-                case 2: return Circuit::BjtModel::npnBC109C();
-                case 3: return Circuit::BjtModel::npn2N2222A();
-                case 4: return Circuit::BjtModel::npnGermanium();
-                case 5: return Circuit::BjtModel::pnpGermanium();
-                case 6: return Circuit::BjtModel::npn2N5133();
-                case 7: return Circuit::BjtModel::npnBC108A();
-                case 8: return Circuit::BjtModel::npnBC108B();
-                case 9: return Circuit::BjtModel::npn2N5088();
-                case 10: return Circuit::BjtModel::npn2N5089();
-                case 11: return Circuit::BjtModel::npnMPSA18();
-                case 12: return Circuit::BjtModel::npnMPSA13();
-                case 13: return Circuit::BjtModel::npnNTE103();
-                case 14: return Circuit::BjtModel::pnpNTE102();
-                case 15: return Circuit::BjtModel::npn2SC2240GR();
-                case 16: return Circuit::BjtModel::npn2SC2240BL();
-                default: return Circuit::BjtModel::npnSilicon();
-            }
-        }
-
         Circuit::TriodeModel triodeModelFor(int index)
         {
             switch (index)
@@ -81,27 +106,6 @@ namespace SchematicModel
                 case 6: return Circuit::TriodeModel::measured12ax7EHX();
                 case 7: return Circuit::TriodeModel::ecc83ge();
                 default: return Circuit::TriodeModel::ecc83();
-            }
-        }
-
-        Circuit::JfetModel jfetModelFor(int index)
-        {
-            switch (index)
-            {
-                case 1: return Circuit::JfetModel::n2n5457();
-                case 2: return Circuit::JfetModel::n2n5485();
-                case 3: return Circuit::JfetModel::p2n5460();
-                case 4: return Circuit::JfetModel::n2n5952();
-                default: return Circuit::JfetModel::j201();
-            }
-        }
-
-        Circuit::MosfetModel mosfetModelFor(int index)
-        {
-            switch (index)
-            {
-                case 1: return Circuit::MosfetModel::pBS250();
-                default: return Circuit::MosfetModel::n2N7000();
             }
         }
 
@@ -331,6 +335,32 @@ namespace SchematicModel
                 return juce::String(unset) + (unset == 1 ? " part has" : " parts have")
                      + " no value yet.";
 
+            // A library model with a value its parameter cannot take: the panel refuses one, but
+            // a sheet can carry anything.
+            int badModels = 0;
+
+            for (const auto& element : schematic.getElements())
+            {
+                if (! isUserModelIndex(element.type, element.modelIndex) || element.unresolvedModelId.isNotEmpty())
+                    continue;
+
+                const auto model = ModelLibrary::instance().get(element.type, element.modelIndex - getFactoryModelCount(element.type));
+
+                if (! model.has_value())
+                    continue;
+
+                if (const auto* bad = model->findInvalidValue())
+                {
+                    result.add(Severity::Error,
+                               "Model " + model->name + " can't be built: " + describeSpiceRange(*bad) + ".", {}, &element);
+                    ++badModels;
+                }
+            }
+
+            if (badModels > 0)
+                return juce::String(badModels) + (badModels == 1 ? " part's model has" : " parts' models have")
+                     + " a value out of range.";
+
             // An amplifier supply below what the model can run on: the output would sit at one
             // level whatever the input, which looks like a broken circuit.
             int starved = 0;
@@ -347,10 +377,9 @@ namespace SchematicModel
                 if (range > 0.0)
                     continue;
 
-                const auto models = getModelChoices(element.type);
-                const auto name = juce::isPositiveAndBelow(element.modelIndex, models.size())
-                                    ? models[element.modelIndex]
-                                    : juce::String("part");
+                auto name = getModelName(element.type, element.modelIndex);
+                if (name.isEmpty())
+                    name = "part";
 
                 // Only a real second rail counts as the bottom (not the LM386's second value).
                 const double bottom = element.isSecondValueRail() ? element.valueB : 0.0;
@@ -687,19 +716,19 @@ namespace SchematicModel
                     break;
 
                 case ElementType::Diode:
-                    device(circuit.addDiode(net(0), net(1), diodeModelFor(element.modelIndex)));
+                    device(circuit.addDiode(net(0), net(1), diodeModelOf(element)));
                     break;
 
                 case ElementType::Transistor:
-                    device(circuit.addTransistor(net(0), net(1), net(2), transistorModelFor(element.modelIndex)));
+                    device(circuit.addTransistor(net(0), net(1), net(2), transistorModelOf(element)));
                     break;
 
                 case ElementType::Jfet:
-                    device(circuit.addJfet(net(0), net(1), net(2), jfetModelFor(element.modelIndex)));
+                    device(circuit.addJfet(net(0), net(1), net(2), jfetModelOf(element)));
                     break;
 
                 case ElementType::Mosfet:
-                    device(circuit.addMosfet(net(0), net(1), net(2), mosfetModelFor(element.modelIndex)));
+                    device(circuit.addMosfet(net(0), net(1), net(2), mosfetModelOf(element)));
                     break;
 
                 case ElementType::PowerAmp:

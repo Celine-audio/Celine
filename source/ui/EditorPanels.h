@@ -28,8 +28,14 @@ namespace Celine
         /** The wire entry was clicked. */
         std::function<void()> onWireChosen;
 
+        /** The Library entry, at the bottom, was clicked. */
+        std::function<void()> onLibraryChosen;
+
         /** Lights the armed entry: a part, the wire, or neither. */
         void setActive(const SchematicModel::ElementType* type, bool wire);
+
+        /** Lights the Library entry while the library is open. */
+        void setLibraryOpen(bool open);
 
         /** Greys the Probe and Scope entries, and stops them arming, while the sheet has as
             many as it can show (SchematicModel::maxTraceParts); the tooltip says why. */

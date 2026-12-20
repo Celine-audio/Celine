@@ -151,6 +151,9 @@ namespace SchematicModel
         /** Adds a load warning found by the caller. */
         void addLoadWarning(juce::String text) { loadWarnings.add(std::move(text)); }
 
+        /** Adds a load note (see takeLoadNotes()). */
+        void addLoadNote(juce::String text) { loadNotes.add(std::move(text)); }
+
         /** Returns the load warnings and clears them, so each is reported once. */
         juce::StringArray takeLoadWarnings()
         {
@@ -158,7 +161,23 @@ namespace SchematicModel
             loadWarnings.clear();
             return taken;
         }
+        /** What restoreFromValueTree() has to say that is not a problem: library models the
+            sheet brought that this machine's library lacks, which play from the sheet's copy.
+            Drained as takeLoadWarnings() is. */
+        juce::StringArray takeLoadNotes()
+        {
+            auto taken = std::move(loadNotes);
+            loadNotes.clear();
+            return taken;
+        }
+
+        /** Restores a drawing. The library models it carries (its MODELS child) are handed
+            to ModelLibrary first, so its parts find them; one this machine's library has
+            already plays with the library's values. */
         void restoreFromValueTree(const juce::ValueTree& tree);
+
+        /** The ids of the library models the parts use, in drawing order, each once. */
+        juce::StringArray getUserModelIds() const;
 
        private:
         std::vector<Element> elements;
@@ -167,7 +186,7 @@ namespace SchematicModel
         int nextElementId = 1;
         uint64_t wireRevision = 1;
 
-        /** Filled by restoreFromValueTree(), drained by takeLoadWarnings(). */
-        juce::StringArray loadWarnings;
+        /** Filled by restoreFromValueTree(), drained by takeLoadWarnings() and takeLoadNotes(). */
+        juce::StringArray loadWarnings, loadNotes;
     };
 } // namespace SchematicModel

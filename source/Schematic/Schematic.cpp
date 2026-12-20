@@ -1,4 +1,5 @@
 #include "Schematic.h"
+#include "ModelLibrary.h"
 
 #include <algorithm>
 #include <cmath>
@@ -833,6 +834,7 @@ namespace SchematicModel
         elements.clear();
         wires.clear();
         loadWarnings.clear();
+        loadNotes.clear();
         nextElementId = 1;
         nextWireId = 1;
         ++wireRevision;
@@ -925,7 +927,40 @@ namespace SchematicModel
             tree.appendChild(node, nullptr);
         }
 
+        // A copy of every library model the parts use, so the sheet builds on a machine whose
+        // library lacks them. Last, after the wires: a build from before the library reads
+        // the elements and wires it knows and passes over the rest.
+        if (const auto ids = getUserModelIds(); ! ids.isEmpty())
+        {
+            juce::ValueTree models("MODELS");
+
+            for (const auto& element : elements)
+            {
+                if (! isUserModelIndex(element.type, element.modelIndex) || element.unresolvedModelId.isNotEmpty())
+                    continue;
+
+                const auto model = ModelLibrary::instance().get(element.type, element.modelIndex - getFactoryModelCount(element.type));
+
+                if (model.has_value() && ! models.getChildWithProperty("id", model->id).isValid())
+                    models.appendChild(model->toValueTree(), nullptr);
+            }
+
+            tree.appendChild(models, nullptr);
+        }
+
         return tree;
+    }
+
+    juce::StringArray Schematic::getUserModelIds() const
+    {
+        juce::StringArray ids;
+
+        for (const auto& element : elements)
+            if (isUserModelIndex(element.type, element.modelIndex) && element.unresolvedModelId.isEmpty())
+                ids.addIfNotAlreadyThere(getModelId(element.type, element.modelIndex));
+
+        ids.removeEmptyStrings();
+        return ids;
     }
 
     void Schematic::restoreFromValueTree(const juce::ValueTree& tree)
@@ -939,6 +974,26 @@ namespace SchematicModel
         constexpr int maxBoxSize = 10000;
         int elementsWithoutModelId = 0;
         int skippedUnknownTypes = 0;
+
+        // The library models the sheet carries, before the parts that name them. Which of
+        // them this machine's library lacks is said once, below, for the ones a part uses.
+        juce::StringArray carriedOnly;
+
+        for (const auto& child : tree.getChildWithName("MODELS"))
+        {
+            UserModel model;
+
+            if (! UserModel::fromValueTree(child, model))
+                continue;
+
+            auto& library = ModelLibrary::instance();
+            const int slot = library.carry(model);
+
+            if (library.getOrigin(model.type, slot) == ModelLibrary::Origin::sheet)
+                carriedOnly.add(model.id);
+        }
+
+        juce::StringArray carriedUsed;
 
         for (int i = 0; i < tree.getNumChildren(); ++i)
         {
@@ -990,12 +1045,23 @@ namespace SchematicModel
                     else if (const auto found = findModelById(element.type, id); found >= 0)
                     {
                         element.modelIndex = found;
+
+                        if (carriedOnly.contains(id))
+                            carriedUsed.addIfNotAlreadyThere(getModelName(element.type, found));
                     }
                     else
                     {
                         element.modelIndex = 0;
                         element.unresolvedModelId = id;
-                        loadWarnings.add("\"" + id + "\" model not found in this version.");
+
+                        // A user model the sheet doesn't carry (saved by hand, or by a build
+                        // from before sheets carried them): who to ask for it.
+                        if (supportsLibraryModels(element.type) && ! id.startsWith("celine:")
+                            && authorOfModelId(id).isNotEmpty())
+                            loadWarnings.add("\"" + id + "\" model is not in your library and the sheet doesn't carry it. "
+                                             "Ask " + authorOfModelId(id) + " for it.");
+                        else
+                            loadWarnings.add("\"" + id + "\" model not found in this version.");
                     }
                 }
                 element.label = node.getProperty("label", "").toString();
@@ -1075,6 +1141,13 @@ namespace SchematicModel
                              + " of an unknown type (saved by a newer version?).");
 
         // One message for a sheet without model ids, not one per part.
+        if (! carriedUsed.isEmpty())
+            loadNotes.add("This sheet brings " + juce::String(carriedUsed.size())
+                          + (carriedUsed.size() == 1 ? " model" : " models")
+                          + " your library doesn't have: " + carriedUsed.joinIntoString(", ")
+                          + (carriedUsed.size() == 1 ? ". It plays from the sheet's copy; keep it from the Library."
+                                                     : ". They play from the sheet's copy; keep them from the Library."));
+
         if (elementsWithoutModelId > 0)
             loadWarnings.add("This sheet predates model ids, so "
                                  + juce::String(elementsWithoutModelId)

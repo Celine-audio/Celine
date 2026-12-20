@@ -1901,6 +1901,10 @@ namespace Celine
 
         if (key == juce::KeyPress::escapeKey)
         {
+            // Something over the sheet goes first (the model library).
+            if (onEscape && onEscape())
+                return true;
+
             setTool(Tool::Select);
             setSelection({}, {});
             return true;

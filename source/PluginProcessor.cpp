@@ -3,6 +3,8 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "PluginEditor.h"
 #include "Schematic/ExampleSchematics.h"
+#include "Schematic/ModelLibrary.h"
+#include "PresetLibrary.h"
 
 //==============================================================================
 PluginProcessor::PluginProcessor()
@@ -35,6 +37,11 @@ PluginProcessor::PluginProcessor()
         controlValues[(size_t) i] = apvts.getRawParameterValue (getControlParameterId (i));
         jassert (controlValues[(size_t) i] != nullptr);
     }
+
+    // The user's models, from beside the preset folder's settings, before any sheet that
+    // might name one is read. Once per process: a second instance finds it already open.
+    SchematicModel::ModelLibrary::instance().useFile (
+        SchematicModel::ModelLibrary::fileBeside (PresetLibrary().getSettingsFile()));
 
     SchematicModel::Examples::load (schematic, SchematicModel::Examples::defaultIndex);
 
@@ -270,16 +277,28 @@ SchematicModel::BuildResult PluginProcessor::rebuildAt (int factor, PreparedOver
     const double rate = currentSampleRate * factor;
     auto result = SchematicModel::buildCircuits (schematic, rate, channelCount, buildOptions);
 
-    // Model substitutions from the last load, put at the front of the build messages.
-    if (auto substitutions = schematic.takeLoadWarnings(); ! substitutions.isEmpty())
+    // Model substitutions from the last load, put at the front of the build messages, and
+    // what it has to say that is no problem (library models the sheet brought) after them.
+    auto substitutions = schematic.takeLoadWarnings();
+    auto notes = schematic.takeLoadNotes();
+
+    if (! substitutions.isEmpty() || ! notes.isEmpty())
     {
         std::vector<SchematicModel::Diagnostic> combined;
-        combined.reserve (static_cast<size_t> (substitutions.size()) + result.diagnostics.size());
+        combined.reserve (static_cast<size_t> (substitutions.size() + notes.size()) + result.diagnostics.size());
 
         for (const auto& text : substitutions)
         {
             SchematicModel::Diagnostic d;
             d.severity = SchematicModel::Diagnostic::Severity::Warning;
+            d.text = text;
+            combined.push_back (std::move (d));
+        }
+
+        for (const auto& text : notes)
+        {
+            SchematicModel::Diagnostic d;
+            d.severity = SchematicModel::Diagnostic::Severity::Info;
             d.text = text;
             combined.push_back (std::move (d));
         }
@@ -1393,6 +1412,7 @@ bool PluginProcessor::restoreDocument (const juce::ValueTree& document)
         // Kept aside and restored after this rebuild, so the editor's next rebuild still
         // reports them.
         auto pending = schematic.takeLoadWarnings();
+        auto pendingNotes = schematic.takeLoadNotes();
 
         // Only a document from a newer build is flagged; the editor reports it (see
         // PluginEditor::schematicChangedExternally()).
@@ -1404,6 +1424,9 @@ bool PluginProcessor::restoreDocument (const juce::ValueTree& document)
 
         for (const auto& warning : pending)
             schematic.addLoadWarning (warning);
+
+        for (const auto& note : pendingNotes)
+            schematic.addLoadNote (note);
 
         // The restored parameters are the truth; make the parts agree.
         adoptControlPositions();

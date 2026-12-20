@@ -3,6 +3,7 @@
 #include <numeric>
 
 #include "PluginLookAndFeel.h"
+#include "Schematic/ModelLibrary.h"
 #include "Lean.h"
 #include <CelineUI/EmbeddedAssets.h>
 #include <CelineUI/Fonts.h>
@@ -149,7 +150,16 @@ namespace Celine
             setWantsKeyboardFocus(false);
         }
 
-        juce::String getLabel() const { return isWire ? "Wire" : paletteNameFor(type); }
+        /** The Library entry: no element type, draws a book; opens the model library. */
+        struct LibraryTag {};
+
+        explicit Entry(LibraryTag) : juce::Button("Library"), isLibrary(true)
+        {
+            setTooltip("Model library");
+            setWantsKeyboardFocus(false);
+        }
+
+        juce::String getLabel() const { return isWire ? "Wire" : isLibrary ? "Library" : paletteNameFor(type); }
 
         /** The name's width at a given size. */
         float getNameWidth(float size) const
@@ -162,6 +172,12 @@ namespace Celine
 
         void paintButton(juce::Graphics& g, bool highlighted, bool down) override
         {
+            if (isLibrary)
+            {
+                paintLibrary(g, highlighted, down);
+                return;
+            }
+
             auto bounds = getLocalBounds().toFloat();
 
             // A filled pill per entry; greyed, and taking no clicks, when the sheet has no room
@@ -210,8 +226,32 @@ namespace Celine
             }
         }
 
+        /** The Library entry is words, as Undo and Redo are over the palette: a tile in a
+            hairline frame, its name in spaced capitals, lit in the accent while the library is
+            open. */
+        void paintLibrary(juce::Graphics& g, bool highlighted, bool down)
+        {
+            const auto b = getLocalBounds().toFloat();
+
+            g.setColour(Theme::phTile());
+            g.fillRect(b);
+
+            if (down || highlighted)
+            {
+                g.setColour(down ? Theme::phFill() : Theme::phTrack());
+                g.fillRect(b);
+            }
+
+            g.setColour(active ? Theme::accent() : Theme::phRule());
+            g.drawRect(b, 1.0f);
+
+            Ui::text(g, "LIBRARY", b, Ui::spaced(Ui::medium(7.8f), 1.3f), active ? Theme::accent() : Theme::phInk(),
+                     juce::Justification::centred);
+        }
+
         ElementType type{};
         bool isWire = false;
+        bool isLibrary = false;
         bool active = false;
         bool iconOnly = false;
         float nameAlpha = 1.0f;
@@ -292,6 +332,14 @@ namespace Celine
             content.addAndMakeVisible(entry);
         }
 
+        // The Library last, on a row of its own: it adds nothing to the sheet, it opens the
+        // models the parts can be.
+        {
+            auto* library = entries.add(new Entry(Entry::LibraryTag{}));
+            library->onClick = [this] { if (onLibraryChosen) onLibraryChosen(); };
+            content.addAndMakeVisible(library);
+        }
+
         // One size for every name: the largest at which the longest fits its column.
         nameFontHeight = fittingFontHeight();
 
@@ -323,17 +371,28 @@ namespace Celine
     void ElementPalette::setActive(const ElementType* type, bool wire)
     {
         for (auto* entry : entries)
-            entry->active = entry->isWire ? wire
-                                          : (type != nullptr && entry->type == *type);
+            if (! entry->isLibrary)
+                entry->active = entry->isWire ? wire
+                                              : (type != nullptr && entry->type == *type);
 
         repaint();
+    }
+
+    void ElementPalette::setLibraryOpen(bool open)
+    {
+        for (auto* entry : entries)
+            if (entry->isLibrary && entry->active != open)
+            {
+                entry->active = open;
+                entry->repaint();
+            }
     }
 
     void ElementPalette::setTracePartsAvailable(bool available)
     {
         for (auto* entry : entries)
         {
-            if (entry->isWire || ! isTracePart(entry->type) || entry->isEnabled() == available)
+            if (entry->isWire || entry->isLibrary || ! isTracePart(entry->type) || entry->isEnabled() == available)
                 continue;
 
             entry->setEnabled(available);
@@ -439,10 +498,16 @@ namespace Celine
         std::vector<juce::Rectangle<int>> cells;
         cells.reserve(static_cast<size_t>(entries.size()));
 
-        for (int i = 0; i < entries.size(); ++i)
+        // The Library, last, takes a row of its own, both columns wide.
+        const int parts = entries.size() - 1;
+
+        for (int i = 0; i < parts; ++i)
             cells.push_back({palettePad + (i % 2) * (column + paletteColumnGap),
                              palettePad + (i / 2) * Theme::paletteRowHeight,
                              column, paletteEntryHeight});
+
+        cells.push_back({palettePad, palettePad + ((parts + 1) / 2) * Theme::paletteRowHeight,
+                         2 * column + paletteColumnGap, paletteEntryHeight});
 
         return cells;
     }
@@ -1154,6 +1219,47 @@ namespace Celine
                 for (const auto i : order)
                     if (getModelGroup(part.type, i) == group)
                         modelBox.addItem(choices[i], i + 1);
+            }
+        }
+
+        // The user's own models after the factory's (ModelLibrary.h): every library model of
+        // the type, and the model a sheet brought when this part uses one.
+        if (supportsLibraryModels(part.type))
+        {
+            const auto& library = ModelLibrary::instance();
+            const int factory = getFactoryModelCount(part.type);
+            std::vector<std::pair<juce::String, int>> mine, sheet;
+
+            for (int slot = 0; slot < library.getSlotCount(part.type); ++slot)
+            {
+                const auto model = library.get(part.type, slot);
+
+                if (! model.has_value())
+                    continue;
+
+                if (library.getOrigin(part.type, slot) == ModelLibrary::Origin::library)
+                    mine.emplace_back(model->name, factory + slot);
+                else if (part.modelIndex == factory + slot && part.unresolvedModelId.isEmpty())
+                    sheet.emplace_back(model->name, factory + slot);
+            }
+
+            const auto byModelName = [](const auto& a, const auto& b) { return a.first.compareNatural(b.first) < 0; };
+            std::sort(mine.begin(), mine.end(), byModelName);
+
+            if (! mine.empty())
+            {
+                modelBox.addSectionHeading("Library");
+
+                for (const auto& [name, index] : mine)
+                    modelBox.addItem(name, index + 1);
+            }
+
+            if (! sheet.empty())
+            {
+                modelBox.addSectionHeading("From this sheet");
+
+                for (const auto& [name, index] : sheet)
+                    modelBox.addItem(name, index + 1);
             }
         }
 

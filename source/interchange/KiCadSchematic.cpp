@@ -2,6 +2,7 @@
 
 #include "SExpression.h"
 #include "KiCadFootprints.h"
+#include "../Schematic/ModelLibrary.h"
 #include "../ui/SchematicSymbols.h"
 #include "../ui/SymbolArtwork.h"
 
@@ -2427,7 +2428,32 @@ namespace Interchange
     //==========================================================================
     KiCadProject toKiCadProject(const Schematic& sheet, const juce::String& name)
     {
-        return Exporter(sheet, name).run();
+        // A library model is numbers, not a part to buy: each goes out as the factory part
+        // nearest its kind (getClosestFactoryModel()), whose symbol, pinout and footprint the
+        // export knows, and finishing it is KiCad's job, not Céline's.
+        juce::StringArray asBase;
+        auto board = sheet;
+
+        for (auto& e : board.getElements())
+        {
+            if (! isUserModelIndex(e.type, e.modelIndex) || e.unresolvedModelId.isNotEmpty())
+                continue;
+
+            const auto model = ModelLibrary::instance().get(e.type, e.modelIndex - getFactoryModelCount(e.type));
+            const int base = model.has_value() ? getClosestFactoryModel(e.type, model->kind) : 0;
+
+            asBase.addIfNotAlreadyThere((model.has_value() ? model->name : getModelName(e.type, e.modelIndex))
+                                        + " as " + getModelName(e.type, base));
+            e.modelIndex = base;
+        }
+
+        auto project = Exporter(board, name).run();
+
+        if (! asBase.isEmpty())
+            project.warnings.add("Library models are exported as the nearest factory parts: "
+                                 + asBase.joinIntoString(", ") + ". Set their values in KiCad.");
+
+        return project;
     }
 
     juce::Result writeKiCadProject(const Schematic& sheet, const juce::File& folder, const juce::String& name,

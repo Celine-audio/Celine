@@ -1,0 +1,585 @@
+#include "SpiceParameters.h"
+
+#include "ModelLibrary.h"
+#include "SchematicBuilder.h"
+
+#include <cmath>
+
+namespace SchematicModel
+{
+    namespace
+    {
+        /** One parameter of one kind of device: what the panel shows, and where it lives on
+            the engine's model. Read and written through the same pair, so the figure a factory
+            row shows and the one a card builds with can never be two fields. */
+        template <typename Model>
+        struct Field
+        {
+            SpiceParameter parameter;
+            double (*get)(const Model&);
+            void (*set)(Model&, double);
+        };
+
+        using DiodeModel = Circuit::DiodeModel;
+        using BjtModel = Circuit::BjtModel;
+        using JfetModel = Circuit::JfetModel;
+        using MosfetModel = Circuit::MosfetModel;
+
+        using Range = SpiceRange;
+
+        // Units, in UTF-8.
+        const char* const ohms = "\xce\xa9";
+        const char* const perVoltSquared = "A/V\xc2\xb2";
+
+        // Every field the engine's diode has but its thermal voltage, which every model shares:
+        // a factory diode duplicated is that diode to the bit. ISR and NR are the second
+        // junction a Schottky's guard ring is (SPICE's recombination current has the same form).
+        const std::vector<Field<DiodeModel>>& diodeFields()
+        {
+            static const std::vector<Field<DiodeModel>> fields {
+                {{"IS", "A", "Saturation current, which sets the forward voltage", Range::positive, 1.0e-14},
+                 [](const DiodeModel& m) { return m.saturationCurrent; },
+                 [](DiodeModel& m, double v) { m.saturationCurrent = v; }},
+                {{"N", "", "Emission coefficient, how soft the knee is", Range::positive, 1.0},
+                 [](const DiodeModel& m) { return m.emissionCoefficient; },
+                 [](DiodeModel& m, double v) { m.emissionCoefficient = v; }},
+                {{"RS", ohms, "Series resistance (0 is none)", Range::nonNegative, 0.0},
+                 [](const DiodeModel& m) { return m.seriesResistance; },
+                 [](DiodeModel& m, double v) { m.seriesResistance = v; }},
+                {{"CJO", "F", "Junction capacitance at zero bias (0 is none)", Range::nonNegative, 0.0},
+                 [](const DiodeModel& m) { return m.junctionCapacitance; },
+                 [](DiodeModel& m, double v) { m.junctionCapacitance = v; }},
+                {{"TT", "s", "Transit time, the slow recovery (0 is none)", Range::nonNegative, 0.0},
+                 [](const DiodeModel& m) { return m.transitTime; },
+                 [](DiodeModel& m, double v) { m.transitTime = v; }},
+                {{"BV", "V", "Reverse breakdown voltage, a Zener's (0 is none)", Range::nonNegative, 0.0},
+                 [](const DiodeModel& m) { return m.breakdownVoltage; },
+                 [](DiodeModel& m, double v) { m.breakdownVoltage = v; }},
+                {{"IBV", "A", "Current at the breakdown voltage", Range::positive, 1.0e-3},
+                 [](const DiodeModel& m) { return m.breakdownCurrent; },
+                 [](DiodeModel& m, double v) { m.breakdownCurrent = v; }},
+                {{"NBV", "", "Breakdown emission coefficient, how soft its knee is", Range::positive, 1.0},
+                 [](const DiodeModel& m) { return m.breakdownEmission; },
+                 [](DiodeModel& m, double v) { m.breakdownEmission = v; }},
+                {{"ISR", "A", "Second junction's saturation current, a guard ring's (0 is none)", Range::nonNegative, 0.0},
+                 [](const DiodeModel& m) { return m.guardRingSaturationCurrent; },
+                 [](DiodeModel& m, double v) { m.guardRingSaturationCurrent = v; }},
+                {{"NR", "", "Second junction's emission coefficient", Range::positive, 2.0},
+                 [](const DiodeModel& m) { return m.guardRingEmission; },
+                 [](DiodeModel& m, double v) { m.guardRingEmission = v; }},
+            };
+
+            return fields;
+        }
+
+        // Gummel-Poon as the engine has it: every field but the polarity and the Darlington
+        // pair, which are the model's kind.
+        const std::vector<Field<BjtModel>>& bjtFields()
+        {
+            static const std::vector<Field<BjtModel>> fields {
+                {{"IS", "A", "Saturation current, which sets the base-emitter voltage", Range::positive, 1.0e-16},
+                 [](const BjtModel& m) { return m.saturationCurrent; },
+                 [](BjtModel& m, double v) { m.saturationCurrent = v; }},
+                {{"BF", "", "Forward current gain", Range::positive, 100.0},
+                 [](const BjtModel& m) { return m.forwardBeta; },
+                 [](BjtModel& m, double v) { m.forwardBeta = v; }},
+                {{"BR", "", "Reverse current gain", Range::positive, 1.0},
+                 [](const BjtModel& m) { return m.reverseBeta; },
+                 [](BjtModel& m, double v) { m.reverseBeta = v; }},
+                {{"NF", "", "Forward emission coefficient", Range::positive, 1.0},
+                 [](const BjtModel& m) { return m.forwardEmission; },
+                 [](BjtModel& m, double v) { m.forwardEmission = v; }},
+                {{"NR", "", "Reverse emission coefficient", Range::positive, 1.0},
+                 [](const BjtModel& m) { return m.reverseEmission; },
+                 [](BjtModel& m, double v) { m.reverseEmission = v; }},
+                {{"VAF", "V", "Forward Early voltage (0 is none)", Range::nonNegative, 0.0},
+                 [](const BjtModel& m) { return m.forwardEarlyVoltage; },
+                 [](BjtModel& m, double v) { m.forwardEarlyVoltage = v; }},
+                {{"IKF", "A", "Forward knee current, where the gain falls (0 is none)", Range::nonNegative, 0.0},
+                 [](const BjtModel& m) { return m.forwardKneeCurrent; },
+                 [](BjtModel& m, double v) { m.forwardKneeCurrent = v; }},
+                {{"ISE", "A", "Base-emitter leakage current (0 is none)", Range::nonNegative, 0.0},
+                 [](const BjtModel& m) { return m.baseEmitterLeakage; },
+                 [](BjtModel& m, double v) { m.baseEmitterLeakage = v; }},
+                {{"NE", "", "Base-emitter leakage emission coefficient", Range::positive, 1.5},
+                 [](const BjtModel& m) { return m.baseEmitterLeakageEmission; },
+                 [](BjtModel& m, double v) { m.baseEmitterLeakageEmission = v; }},
+                {{"ISC", "A", "Base-collector leakage current (0 is none)", Range::nonNegative, 0.0},
+                 [](const BjtModel& m) { return m.baseCollectorLeakage; },
+                 [](BjtModel& m, double v) { m.baseCollectorLeakage = v; }},
+                {{"NC", "", "Base-collector leakage emission coefficient", Range::positive, 2.0},
+                 [](const BjtModel& m) { return m.baseCollectorLeakageEmission; },
+                 [](BjtModel& m, double v) { m.baseCollectorLeakageEmission = v; }},
+                {{"CJE", "F", "Base-emitter capacitance (0 is none)", Range::nonNegative, 0.0},
+                 [](const BjtModel& m) { return m.capBaseEmitter; },
+                 [](BjtModel& m, double v) { m.capBaseEmitter = v; }},
+                {{"CJC", "F", "Base-collector capacitance (0 is none)", Range::nonNegative, 0.0},
+                 [](const BjtModel& m) { return m.capBaseCollector; },
+                 [](BjtModel& m, double v) { m.capBaseCollector = v; }},
+            };
+
+            return fields;
+        }
+
+        // Shichman-Hodges with its gate junction and the two capacitances.
+        const std::vector<Field<JfetModel>>& jfetFields()
+        {
+            static const std::vector<Field<JfetModel>> fields {
+                {{"VTO", "V", "Pinch-off voltage", Range::any, -2.0},
+                 [](const JfetModel& m) { return m.threshold; },
+                 [](JfetModel& m, double v) { m.threshold = v; }},
+                {{"BETA", perVoltSquared, "Transconductance parameter", Range::positive, 1.0e-4},
+                 [](const JfetModel& m) { return m.beta; },
+                 [](JfetModel& m, double v) { m.beta = v; }},
+                {{"LAMBDA", "/V", "Channel-length modulation (0 is none)", Range::nonNegative, 0.0},
+                 [](const JfetModel& m) { return m.lambda; },
+                 [](JfetModel& m, double v) { m.lambda = v; }},
+                {{"IS", "A", "Gate junction's saturation current", Range::positive, 1.0e-14},
+                 [](const JfetModel& m) { return m.gateSaturationCurrent; },
+                 [](JfetModel& m, double v) { m.gateSaturationCurrent = v; }},
+                {{"N", "", "Gate junction's emission coefficient", Range::positive, 1.0},
+                 [](const JfetModel& m) { return m.gateEmission; },
+                 [](JfetModel& m, double v) { m.gateEmission = v; }},
+                {{"CGS", "F", "Gate-source capacitance (0 is none)", Range::nonNegative, 0.0},
+                 [](const JfetModel& m) { return m.capGateSource; },
+                 [](JfetModel& m, double v) { m.capGateSource = v; }},
+                {{"CGD", "F", "Gate-drain capacitance (0 is none)", Range::nonNegative, 0.0},
+                 [](const JfetModel& m) { return m.capGateDrain; },
+                 [](JfetModel& m, double v) { m.capGateDrain = v; }},
+            };
+
+            return fields;
+        }
+
+        // A VDMOS card, its body diode included. The engine keeps the threshold as a
+        // magnitude; SPICE writes a P-channel part's negative, and so does this. NSUB is not
+        // SPICE's: it is how the engine rounds the channel's turn-on (its subthreshold slope).
+        const std::vector<Field<MosfetModel>>& mosfetFields()
+        {
+            static const std::vector<Field<MosfetModel>> fields {
+                {{"VTO", "V", "Threshold voltage, negative for a P-channel part", Range::any, 0.0},
+                 [](const MosfetModel& m) { return m.polaritySign() * m.threshold; },
+                 [](MosfetModel& m, double v) { m.threshold = m.polaritySign() * v; }},
+                {{"KP", perVoltSquared, "Transconductance parameter", Range::positive, 1.0},
+                 [](const MosfetModel& m) { return m.transconductance; },
+                 [](MosfetModel& m, double v) { m.transconductance = v; }},
+                {{"LAMBDA", "/V", "Channel-length modulation (0 is none)", Range::nonNegative, 0.0},
+                 [](const MosfetModel& m) { return m.lambda; },
+                 [](MosfetModel& m, double v) { m.lambda = v; }},
+                {{"RS", ohms, "Source resistance (0 is none)", Range::nonNegative, 0.0},
+                 [](const MosfetModel& m) { return m.sourceResistance; },
+                 [](MosfetModel& m, double v) { m.sourceResistance = v; }},
+                {{"NSUB", "", "Subthreshold slope, how gently the channel turns on", Range::positive, 1.5},
+                 [](const MosfetModel& m) { return m.subthresholdSlope; },
+                 [](MosfetModel& m, double v) { m.subthresholdSlope = v; }},
+                {{"IS", "A", "Body diode's saturation current", Range::positive, 1.0e-14},
+                 [](const MosfetModel& m) { return m.bodyDiodeSaturationCurrent; },
+                 [](MosfetModel& m, double v) { m.bodyDiodeSaturationCurrent = v; }},
+                {{"N", "", "Body diode's emission coefficient", Range::positive, 1.0},
+                 [](const MosfetModel& m) { return m.bodyDiodeEmission; },
+                 [](MosfetModel& m, double v) { m.bodyDiodeEmission = v; }},
+                {{"CGS", "F", "Gate-source capacitance (0 is none)", Range::nonNegative, 0.0},
+                 [](const MosfetModel& m) { return m.capGateSource; },
+                 [](MosfetModel& m, double v) { m.capGateSource = v; }},
+                {{"CGD", "F", "Gate-drain capacitance (0 is none)", Range::nonNegative, 0.0},
+                 [](const MosfetModel& m) { return m.capGateDrain; },
+                 [](MosfetModel& m, double v) { m.capGateDrain = v; }},
+            };
+
+            return fields;
+        }
+
+        template <typename Model>
+        std::vector<SpiceParameter> parametersOf(const std::vector<Field<Model>>& fields)
+        {
+            std::vector<SpiceParameter> parameters;
+            for (const auto& field : fields)
+                parameters.push_back(field.parameter);
+            return parameters;
+        }
+
+        /** The card's value of `name`, or its default where it has none. */
+        double valueOr(const SpiceValues& values, const SpiceParameter& parameter)
+        {
+            const auto found = values.find(parameter.name);
+            return found != values.end() ? found->second : parameter.defaultValue;
+        }
+
+        /** `blank` (the engine's model with the kind already set on it), each field set to the
+            card's value for it. */
+        template <typename Model>
+        Model cardModel(const SpiceValues& values, const std::vector<Field<Model>>& fields, Model blank)
+        {
+            for (const auto& field : fields)
+                field.set(blank, valueOr(values, field.parameter));
+
+            return blank;
+        }
+
+        template <typename Model>
+        SpiceValues figuresOf(const std::vector<Field<Model>>& fields, const Model& model)
+        {
+            SpiceValues values;
+
+            for (const auto& field : fields)
+                values[field.parameter.name] = field.get(model);
+
+            return values;
+        }
+
+        /** The library model a part names, or none: a factory model, or a library model this
+            process no longer knows. */
+        std::optional<UserModel> libraryModelOf(const Element& element)
+        {
+            if (! isUserModelIndex(element.type, element.modelIndex) || element.unresolvedModelId.isNotEmpty())
+                return std::nullopt;
+
+            return ModelLibrary::instance().get(element.type, element.modelIndex - getFactoryModelCount(element.type));
+        }
+
+        bool isReverseKind(const juce::String& kind)
+        {
+            return kind.startsWithIgnoreCase("PNP") || kind.startsWithIgnoreCase("P-channel");
+        }
+
+        bool isDarlingtonKind(const juce::String& kind)
+        {
+            return kind.containsIgnoreCase("Darlington");
+        }
+    } // namespace
+
+    const std::vector<SpiceParameter>& getSpiceParameters(ElementType type)
+    {
+        static const std::vector<SpiceParameter> diode = parametersOf(diodeFields());
+        static const std::vector<SpiceParameter> bjt = parametersOf(bjtFields());
+        static const std::vector<SpiceParameter> jfet = parametersOf(jfetFields());
+        static const std::vector<SpiceParameter> mosfet = parametersOf(mosfetFields());
+        static const std::vector<SpiceParameter> none;
+
+        // Ifs rather than a switch: every other type has none, which a switch over the whole
+        // enum would have to list.
+        if (type == ElementType::Diode)      return diode;
+        if (type == ElementType::Transistor) return bjt;
+        if (type == ElementType::Jfet)       return jfet;
+        if (type == ElementType::Mosfet)     return mosfet;
+        return none;
+    }
+
+    const SpiceParameter* findSpiceParameter(ElementType type, const juce::String& name)
+    {
+        for (const auto& parameter : getSpiceParameters(type))
+            if (name == parameter.name)
+                return &parameter;
+
+        return nullptr;
+    }
+
+    bool isValidSpiceValue(const SpiceParameter& parameter, double value) noexcept
+    {
+        if (! std::isfinite(value))
+            return false;
+
+        switch (parameter.range)
+        {
+            case SpiceRange::positive:    return value > 0.0;
+            case SpiceRange::nonNegative: return value >= 0.0;
+            case SpiceRange::any:         return true;
+        }
+
+        return false;
+    }
+
+    juce::String describeSpiceRange(const SpiceParameter& parameter)
+    {
+        switch (parameter.range)
+        {
+            case SpiceRange::positive:    return juce::String(parameter.name) + " must be above zero";
+            case SpiceRange::nonNegative: return juce::String(parameter.name) + " must be zero or more";
+            case SpiceRange::any:         break;
+        }
+
+        return juce::String(parameter.name) + " must be a number";
+    }
+
+    SpiceValues getDefaultSpiceValues(ElementType type)
+    {
+        SpiceValues values;
+
+        for (const auto& parameter : getSpiceParameters(type))
+            values[parameter.name] = parameter.defaultValue;
+
+        return values;
+    }
+
+    SpiceValues getFactorySpiceValues(ElementType type, int factoryIndex)
+    {
+        if (type == ElementType::Diode)      return figuresOf(diodeFields(), diodeModelFor(factoryIndex));
+        if (type == ElementType::Transistor) return figuresOf(bjtFields(), transistorModelFor(factoryIndex));
+        if (type == ElementType::Jfet)       return figuresOf(jfetFields(), jfetModelFor(factoryIndex));
+        if (type == ElementType::Mosfet)     return figuresOf(mosfetFields(), mosfetModelFor(factoryIndex));
+        return {};
+    }
+
+    const SpiceParameter* findInvalidSpiceValue(ElementType type, const SpiceValues& values)
+    {
+        for (const auto& parameter : getSpiceParameters(type))
+            if (const auto found = values.find(parameter.name);
+                found != values.end() && ! isValidSpiceValue(parameter, found->second))
+                return &parameter;
+
+        return nullptr;
+    }
+
+    //==========================================================================
+    juce::StringArray getModelKinds(ElementType type)
+    {
+        if (type == ElementType::Diode)      return { "Silicon", "Germanium", "Schottky", "LED", "Zener" };
+        if (type == ElementType::Transistor) return { "NPN", "PNP", "NPN Darlington", "PNP Darlington" };
+        if (type == ElementType::Jfet || type == ElementType::Mosfet) return { "N-channel", "P-channel" };
+        return {};
+    }
+
+    juce::String getFactoryModelKind(ElementType type, int factoryIndex)
+    {
+        const auto group = getModelGroup(type, factoryIndex);
+
+        if (type == ElementType::Transistor && transistorModelFor(factoryIndex).darlington)
+            return group + " Darlington";
+
+        return group;
+    }
+
+    int getClosestFactoryModel(ElementType type, const juce::String& kind)
+    {
+        // The same kind exactly (a Darlington's polarity and its pair); else the same
+        // polarity; else the type's first.
+        for (int i = 0; i < getFactoryModelCount(type); ++i)
+            if (getFactoryModelKind(type, i) == kind)
+                return i;
+
+        for (int i = 0; i < getFactoryModelCount(type); ++i)
+            if (isReversePolarity(type, i) == isReverseKind(kind))
+                return i;
+
+        return 0;
+    }
+
+    //==========================================================================
+    Circuit::DiodeModel diodeModelFrom(const SpiceValues& values, const juce::String&)
+    {
+        // The kind is the symbol only: a Zener is a diode with a BV.
+        return cardModel(values, diodeFields(), DiodeModel {});
+    }
+
+    Circuit::BjtModel transistorModelFrom(const SpiceValues& values, const juce::String& kind)
+    {
+        BjtModel blank;
+        blank.polarity = isReverseKind(kind) ? BjtModel::Polarity::PNP : BjtModel::Polarity::NPN;
+        blank.darlington = isDarlingtonKind(kind);
+        return cardModel(values, bjtFields(), blank);
+    }
+
+    Circuit::JfetModel jfetModelFrom(const SpiceValues& values, const juce::String& kind)
+    {
+        JfetModel blank;
+        blank.channel = isReverseKind(kind) ? JfetModel::Channel::P : JfetModel::Channel::N;
+        return cardModel(values, jfetFields(), blank);
+    }
+
+    Circuit::MosfetModel mosfetModelFrom(const SpiceValues& values, const juce::String& kind)
+    {
+        // The channel first: VTO's sign is read against it.
+        MosfetModel blank;
+        blank.channel = isReverseKind(kind) ? MosfetModel::Channel::P : MosfetModel::Channel::N;
+        return cardModel(values, mosfetFields(), blank);
+    }
+
+    //==========================================================================
+    Circuit::DiodeModel diodeModelOf(const Element& element)
+    {
+        if (const auto model = libraryModelOf(element))
+            return diodeModelFrom(model->parameters, model->kind);
+
+        return diodeModelFor(element.modelIndex);
+    }
+
+    Circuit::BjtModel transistorModelOf(const Element& element)
+    {
+        if (const auto model = libraryModelOf(element))
+            return transistorModelFrom(model->parameters, model->kind);
+
+        return transistorModelFor(element.modelIndex);
+    }
+
+    Circuit::JfetModel jfetModelOf(const Element& element)
+    {
+        if (const auto model = libraryModelOf(element))
+            return jfetModelFrom(model->parameters, model->kind);
+
+        return jfetModelFor(element.modelIndex);
+    }
+
+    Circuit::MosfetModel mosfetModelOf(const Element& element)
+    {
+        if (const auto model = libraryModelOf(element))
+            return mosfetModelFrom(model->parameters, model->kind);
+
+        return mosfetModelFor(element.modelIndex);
+    }
+
+    //==========================================================================
+    juce::String formatSpiceValue(double value, const juce::String& unit)
+    {
+        if (! std::isfinite(value))
+            return "?";
+
+        if (value == 0.0)
+            return "0" + unit;
+
+        struct Scale
+        {
+            double factor;
+            const char* letter;
+        };
+
+        // SPICE's own letters: "meg", since "M" is milli to SPICE.
+        static const Scale scales[] = {
+            {1.0e12, "T"}, {1.0e9, "G"}, {1.0e6, "meg"}, {1.0e3, "k"}, {1.0, ""},
+            {1.0e-3, "m"}, {1.0e-6, "u"}, {1.0e-9, "n"}, {1.0e-12, "p"}, {1.0e-15, "f"},
+        };
+
+        const double magnitude = std::abs(value);
+
+        // Four significant figures, without trailing zeros.
+        const auto figures = [](double scaled)
+        {
+            const double size = std::abs(scaled);
+            const int decimals = size >= 100.0 ? 1 : size >= 10.0 ? 2 : 3;
+            auto text = juce::String(scaled, decimals);
+
+            while (text.containsChar('.') && text.endsWithChar('0'))
+                text = text.dropLastCharacters(1);
+
+            if (text.endsWithChar('.'))
+                text = text.dropLastCharacters(1);
+
+            return text;
+        };
+
+        // A unit that begins with a scale letter goes only after a scale letter of its own:
+        // to SPICE "220F" is 220 femtofarads, and what is written must read back as itself.
+        // Only a farad or more, or less than a femtofarad, is written without one.
+        double scaled = 0.0;
+        const bool unitReadsAsScale = unit.isNotEmpty() && parseSpiceValue("1" + unit, scaled)
+                                   && ! juce::exactlyEqual(scaled, 1.0);
+        const auto bareUnit = unitReadsAsScale ? juce::String() : unit;
+
+        // Up to 1000 in units, so a gain or an Early voltage reads as a number.
+        if (magnitude >= 1.0 && magnitude < 1.0e3)
+            return figures(value) + bareUnit;
+
+        for (const auto& scale : scales)
+            if (magnitude >= scale.factor * 0.9999999)
+                return figures(value / scale.factor) + scale.letter + unit;
+
+        // Below a femto: an exponent, four figures.
+        const int exponent = static_cast<int>(std::floor(std::log10(magnitude)));
+        const double mantissa = value / std::pow(10.0, exponent);
+        return figures(mantissa) + "e" + juce::String(exponent) + bareUnit;
+    }
+
+    bool parseSpiceValue(const juce::String& text, double& valueOut)
+    {
+        // A pasted micro sign is a u. Character by character: String::replace() with the
+        // Greek mu was found to take the omega of an ohm with it.
+        juce::String mapped;
+        for (const auto c : text.trim())
+            mapped += juce::String::charToString((c == 0xb5 || c == 0x3bc) ? static_cast<juce::juce_wchar>('u') : c);
+
+        const auto source = mapped.toLowerCase();
+
+        // The number: sign, digits with an optional point, an optional exponent.
+        int i = 0;
+        const int length = source.length();
+        const auto digitAt = [&source, length](int k) { return k < length && juce::CharacterFunctions::isDigit(source[k]); };
+
+        if (i < length && (source[i] == '+' || source[i] == '-'))
+            ++i;
+
+        const int mantissaStart = i;
+        while (digitAt(i))
+            ++i;
+
+        if (i < length && source[i] == '.')
+        {
+            ++i;
+            while (digitAt(i))
+                ++i;
+        }
+
+        // At least one digit, before or after the point.
+        bool anyDigit = false;
+        for (int k = mantissaStart; k < i; ++k)
+            anyDigit = anyDigit || juce::CharacterFunctions::isDigit(source[k]);
+
+        if (! anyDigit)
+            return false;
+
+        // An exponent only where digits follow the e; "5ev" is 5 and letters.
+        if (i < length && source[i] == 'e')
+        {
+            int k = i + 1;
+            if (k < length && (source[k] == '+' || source[k] == '-'))
+                ++k;
+
+            if (digitAt(k))
+            {
+                while (digitAt(k))
+                    ++k;
+                i = k;
+            }
+        }
+
+        double value = source.substring(0, i).getDoubleValue();
+        auto rest = source.substring(i);
+
+        struct Scale
+        {
+            const char* letters;
+            double factor;
+        };
+
+        // Longest first: meg and mil before m.
+        static const Scale scales[] = {
+            {"meg", 1.0e6}, {"mil", 25.4e-6}, {"t", 1.0e12}, {"g", 1.0e9}, {"k", 1.0e3},
+            {"m", 1.0e-3}, {"u", 1.0e-6}, {"n", 1.0e-9}, {"p", 1.0e-12}, {"f", 1.0e-15},
+        };
+
+        for (const auto& scale : scales)
+        {
+            if (rest.startsWith(scale.letters))
+            {
+                value *= scale.factor;
+                rest = rest.substring(juce::String(scale.letters).length());
+                break;
+            }
+        }
+
+        // Then nothing but the unit: letters, and the signs units are written with (an ohm,
+        // either way it is typed and lower-cased, a slash, a square).
+        const auto isUnitCharacter = [](juce::juce_wchar c)
+        {
+            return (c >= 'a' && c <= 'z') || c == '/' || c == 0xb2 || c == 0x3a9 || c == 0x3c9 || c == 0x2126;
+        };
+
+        for (const auto c : rest)
+            if (! isUnitCharacter(c))
+                return false;
+
+        if (! std::isfinite(value))
+            return false;
+
+        valueOut = value;
+        return true;
+    }
+} // namespace SchematicModel

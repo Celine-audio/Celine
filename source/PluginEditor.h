@@ -22,6 +22,7 @@
 #include "ui/PlayPage.h"
 #include "ui/TestPage.h"
 #include "ui/PaneDivider.h"
+#include "ui/ModelLibraryPanel.h"
 
 // Forward-declared: only the standalone build has the definition.
 namespace juce
@@ -84,6 +85,10 @@ public:
         on by default. */
     static bool inspectorShortcutsShown();
     static void setInspectorShortcutsShown (bool shown);
+
+    /** A click on `clicked` ends typing in a library field, unless it is on the field. Public
+        for the tests, which cannot click a window. */
+    void releaseLibraryField (juce::Component* clicked);
 
 private:
     /** Paints the scaled chrome (header background, logo, wordmark) inside `root`. */
@@ -154,6 +159,22 @@ private:
     /** Lets a click on the sheet pick while BENCH's operating point is shown. */
     void refreshPicking();
 
+    /** Opens or closes the model library, sliding in from the window's right-hand edge as
+        the bench does. DESIGN's only: another page closes it at once. */
+    void setLibraryOpen (bool open);
+    bool isLibraryOpen() const noexcept { return libraryOpen.target() > 0.5f; }
+
+    /** The library panel, as far as libraryOpen has got. */
+    void placeLibrary();
+
+    /** Where the open library sits: from the palette's right, flush with the window's
+        right-hand edge, no wider than its table needs, and above the knob strip. */
+    juce::Rectangle<int> libraryArea() const;
+
+    /** A library model was added, edited, taken out or kept: the sheet draws its name and,
+        when a part uses it, waits for a rebuild. */
+    void libraryModelChanged (const juce::String& modelId);
+
     /** The knob strip where layOutBand put it, on DESIGN and BENCH alike. */
     void placeStrip();
 
@@ -186,12 +207,13 @@ private:
         level when the dBu setting is on (see PluginProcessor::inputGainToDbu). */
     void applyLevelReadouts();
 
-    /** The smallest window size. resized() won't store a size below it. 1024 x 761 fits
-        the whole palette and the zoom card under it without scrolling (a palette row more
-        needs 35 px more, Theme::paletteRowHeight); the width may grow, see narrowestWindow(). */
+    /** The smallest window size. resized() won't store a size below it. 1024 x 796 fits
+        the whole palette, its Library row included, and the zoom card under it without
+        scrolling (a palette row more needs 35 px more, Theme::paletteRowHeight); the width
+        may grow, see narrowestWindow(). */
     int minimumWidth = 0;
     static constexpr int smallestWidth = 1024;
-    static constexpr int minimumHeight = 761;
+    static constexpr int minimumHeight = 796;
 
     /** The zoom card's gap under the palette. */
     static constexpr int zoomGap = 8;
@@ -512,6 +534,9 @@ private:
 
     /** The edge between BENCH's sheet and the bench, dragged to give either more room. */
     Celine::PaneDivider benchDivider;
+
+    /** The model library, opened from the palette's Library entry (see setLibraryOpen). */
+    Celine::ModelLibraryPanel libraryPanel;
     Celine::Workflow workflow = Celine::Workflow::design;
 
     /** Whether the inspector and the console were up when DESIGN was left, to put them back. */
@@ -529,6 +554,9 @@ private:
 
     /** 0 on DESIGN, 1 on BENCH: how far the bench has slid in and the drawing into its pane. */
     Celine::Motion::Tween benchOpen;
+
+    /** 0 closed, 1 open: how far the model library has slid in. */
+    Celine::Motion::Tween libraryOpen;
 
     /** The two ends of that move as the sheet is looked at: DESIGN's view as it was left,
         and the drawing framed in BENCH's pane (or as panned there). In between, the view is

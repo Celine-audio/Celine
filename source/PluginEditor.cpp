@@ -39,6 +39,9 @@ PluginEditor::PluginEditor (PluginProcessor& p)
     // Pick up a theme another instance may have saved.
     Celine::Theme::palette().refreshFromDisk();
 
+    // And models another instance may have added to the library.
+    SchematicModel::ModelLibrary::instance().refreshFromDisk();
+
     // Standalone only: JUCE's Options menu and Audio/MIDI dialog use the default look and
     // feel, which in a DAW is the host's.
     if (processorRef.wrapperType == juce::AudioProcessor::wrapperType_Standalone)
@@ -338,6 +341,8 @@ void PluginEditor::buildPanels()
     // again where it lands is left to do so.
     actionDismisser.onMouseDown = [this] (const juce::MouseEvent& e)
     {
+        releaseLibraryField (e.eventComponent);
+
         if (! actionBar.isVisible() || e.eventComponent == &actionBar || actionBar.isParentOf (e.eventComponent))
             return;
 
@@ -387,6 +392,22 @@ void PluginEditor::buildPanels()
 
     // Each frame of the fold.
     palette.onSizeChanging = [this] { layOutFloatingPanels(); };
+
+    // The model library: opened from the palette, over the sheet's right-hand side.
+    palette.onLibraryChosen = [this] { setLibraryOpen (! isLibraryOpen()); };
+    libraryPanel.onClose = [this] { setLibraryOpen (false); };
+    libraryPanel.onModelChanged = [this] (const juce::String& id) { libraryModelChanged (id); };
+    root.addChildComponent (libraryPanel);
+
+    // Escape on the sheet closes the library first.
+    canvas.onEscape = [this]
+    {
+        if (! isLibraryOpen())
+            return false;
+
+        setLibraryOpen (false);
+        return true;
+    };
 
     canvas.onSchematicChanged = [this]
     {
@@ -1838,6 +1859,15 @@ void PluginEditor::animationFrame()
             canvas.grabKeyboardFocus();
     }
 
+    // The library sliding in or out.
+    if (libraryOpen.tick())
+    {
+        placeLibrary();
+
+        if (! libraryOpen.isMoving() && ! isLibraryOpen() && workflow == Celine::Workflow::design && canvas.isShowing())
+            canvas.grabKeyboardFocus();
+    }
+
     // The sheet gliding to what was clicked in the operating point.
     if (viewGlide.tick() && workflow == Celine::Workflow::bench && ! benchOpen.isMoving())
         canvas.setView (glideFrom.interpolated (glideTo, viewGlide.get()));
@@ -2149,6 +2179,7 @@ void PluginEditor::layOutPanels (juce::Rectangle<int> area)
     // the page or in BENCH's pane.
     layOutFloatingPanels();
     placeSheetAndBench();
+    placeLibrary();
 }
 
 void PluginEditor::layOutBand()
@@ -2312,6 +2343,9 @@ void PluginEditor::layOutFloatingPanels()
     zoomStrip.setBounds (paletteHome.getX(), paletteHome.getBottom() + zoomGap,
                          bodyWidth, Celine::ZoomStrip::height);
 
+    // The library runs from the palette's right, so it follows the palette as it folds.
+    placeLibrary();
+
     inspector.setBounds (inspectorHome);
 
     // --------------------------------------------------------------------------
@@ -2457,6 +2491,14 @@ void PluginEditor::showWorkflow (Celine::Workflow w)
     if (isPresetLibraryShowing())
         closePresetLibrary();
 
+    // The model library is DESIGN's: another page puts it away at once.
+    if (w != Workflow::design)
+    {
+        libraryOpen.setTarget (0.0f, false);
+        palette.setLibraryOpen (false);
+        placeLibrary();
+    }
+
     // What DESIGN had up comes back with it. The console and the floating actions go at
     // once; the inspector and the traces fade with the palette (placeSheetAndBench).
     if (leavingDesign)
@@ -2536,6 +2578,92 @@ void PluginEditor::showWorkflow (Celine::Workflow w)
 void PluginEditor::refreshPicking()
 {
     canvas.setPicking (workflow == Celine::Workflow::bench && testPage.isPicking());
+}
+
+//==============================================================================
+void PluginEditor::setLibraryOpen (bool open)
+{
+    if (open && workflow != Celine::Workflow::design)
+        return;
+
+    if (open == isLibraryOpen() && ! libraryOpen.isMoving())
+        return;
+
+    if (open)
+    {
+        // Another instance, or another plugin format, may have saved models since.
+        SchematicModel::ModelLibrary::instance().refreshFromDisk();
+        hideActions();
+        libraryPanel.refresh();
+        libraryPanel.toFront (false);
+    }
+
+    palette.setLibraryOpen (open);
+    libraryOpen.setTarget (open ? 1.0f : 0.0f, isShowing());
+    placeLibrary();
+
+    if (! open && ! libraryOpen.isMoving() && canvas.isShowing())
+        canvas.grabKeyboardFocus();
+}
+
+void PluginEditor::releaseLibraryField (juce::Component* clicked)
+{
+    // A click anywhere but in the library's field being typed into ends the typing, as it
+    // would anywhere else: the field commits as it loses the keyboard, and the sheet takes it
+    // back. The panel's buttons, boxes and rows take no keyboard of their own, so without
+    // this the field kept it.
+    auto* focused = juce::Component::getCurrentlyFocusedComponent();
+
+    if (focused == nullptr || ! libraryPanel.isParentOf (focused) || clicked == focused
+        || (clicked != nullptr && focused->isParentOf (clicked)))
+        return;
+
+    if (canvas.isShowing())
+        canvas.grabKeyboardFocus();
+    else
+        focused->giveAwayKeyboardFocus();
+}
+
+juce::Rectangle<int> PluginEditor::libraryArea() const
+{
+    constexpr int margin = Celine::Theme::floatingMargin;
+
+    // Flush with the window's right-hand edge, as the bench is; from the palette's right,
+    // which stays, its Library entry lit, or less when the table needs less.
+    const int right = page.getRight() + pageInset;
+    const int left = juce::jmax (paletteHome.getRight() + margin, right - libraryPanel.getPreferredWidth());
+    auto area = page.withLeft (left).withRight (right);
+
+    if (! controlStrip.isEmpty())
+        area.setBottom (bandTop - margin);
+
+    return area;
+}
+
+void PluginEditor::placeLibrary()
+{
+    if (page.isEmpty())
+        return;
+
+    const float open = libraryOpen.get();
+    const auto area = libraryArea();
+
+    // Laid out where it ends and slid there, so nothing in it reflows on the way.
+    libraryPanel.setBounds (area);
+    libraryPanel.setVisible (workflow == Celine::Workflow::design && open > 0.0f);
+    libraryPanel.setTransform (open >= 1.0f ? juce::AffineTransform()
+                                            : juce::AffineTransform::translation (std::round ((1.0f - open) * static_cast<float> (area.getWidth())), 0.0f));
+}
+
+void PluginEditor::libraryModelChanged (const juce::String& modelId)
+{
+    // Names and symbols are read from the library at each paint.
+    canvas.repaint();
+    inspector.setElement (canvas.getSelectedElement());
+
+    // Values reach the engine at the next build, like any other change to the sheet.
+    if (processorRef.getSchematic().getUserModelIds().contains (modelId))
+        markPending();
 }
 
 juce::Rectangle<int> PluginEditor::benchSheetArea() const

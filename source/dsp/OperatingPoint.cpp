@@ -24,12 +24,7 @@ namespace Bench
             if (! e.hasModelChoice())
                 return {};
 
-            const auto& records = getModelRecords (e.type);
-            if (! juce::isPositiveAndBelow (e.modelIndex, records.size()))
-                return {};
-
-            const auto fields = juce::StringArray::fromTokens (records[e.modelIndex], "|", "");
-            return fields.size() > 1 ? fields[1] : fields[0];
+            return getModelName (e.type, e.modelIndex);
         }
 
         juce::String strategyName (Circuit::SolverStrategy s)

@@ -247,6 +247,10 @@ namespace Celine
         /** The sheet moved under the pointer: a pan by any means, or a zoom. */
         std::function<void()> onViewMoved;
 
+        /** Escape was pressed: true if the owner used it (to close something over the sheet),
+            before the canvas puts its tool down and clears the selection. */
+        std::function<bool()> onEscape;
+
         /** A trackpad's scroll, in JUCE's units, to pixels: macOS precise deltas arrive
             scaled by 0.5 / 256 (NSViewComponentPeer), so a two-finger pan that moves the
             sheet by this many pixels per unit moves it exactly with the fingers. */

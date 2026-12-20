@@ -39,10 +39,8 @@ namespace Celine
                 }
                 else
                 {
-                    const auto choices = getModelChoices(element.type);
-
-                    if (juce::isPositiveAndBelow(element.modelIndex, choices.size()))
-                        out[count++] = {choices[element.modelIndex], Theme::captionName()};
+                    if (const auto name = getModelName(element.type, element.modelIndex); name.isNotEmpty())
+                        out[count++] = {name, Theme::captionName()};
                 }
             }
 

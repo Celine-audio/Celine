@@ -225,6 +225,17 @@ namespace SchematicModel
     };
 
     //==========================================================================
+    /** The engine's model for each diode, BJT, JFET and MOSFET of Element.h's table, by
+        index: the other half of each of those model lists, extended with it. Anything else,
+        a user model's index included, falls back to model 0's. What a part builds with, its
+        library model's card when it names one, is diodeModelOf() and the rest
+        (SpiceParameters.h). */
+    Circuit::DiodeModel diodeModelFor(int modelIndex);
+    Circuit::BjtModel transistorModelFor(int modelIndex);
+    Circuit::JfetModel jfetModelFor(int modelIndex);
+    Circuit::MosfetModel mosfetModelFor(int modelIndex);
+
+    //==========================================================================
     /** Turns a drawing into circuits. Pin meanings come from Element.h's table. Message
         thread: allocates and solves a DC operating point per channel. */
     BuildResult buildCircuits(const Schematic& schematic, double sampleRate, int channelCount,

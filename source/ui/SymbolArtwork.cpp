@@ -423,18 +423,22 @@ namespace Celine
             return tables.emplace(type, std::move(table)).first->second;
         }
 
+        /** The table's answer for a factory model; a user model's (ModelLibrary.h) is worked
+            out when asked, since the library can grow while the process runs. */
+        template <typename Decide>
         int variantFromTable(ElementType type, int modelIndex, int fallback,
-                             const std::vector<int>& table)
+                             const std::vector<int>& table, Decide&& decide)
         {
-            juce::ignoreUnused(type);
-            return juce::isPositiveAndBelow(modelIndex, (int) table.size())
-                     ? table[(size_t) modelIndex] : fallback;
+            if (juce::isPositiveAndBelow(modelIndex, (int) table.size()))
+                return table[(size_t) modelIndex];
+
+            return isUserModelIndex(type, modelIndex) ? decide(modelIndex) : fallback;
         }
 
         int diodeAsset(int modelIndex)
         {
             // From the model's group (Silicon, Zener, ...), not its part number.
-            const auto& table = modelTable(ElementType::Diode, [](int model)
+            const auto decide = [](int model)
             {
                 const auto group = getModelGroup(ElementType::Diode, model);
 
@@ -443,9 +447,10 @@ namespace Celine
                 if (group.equalsIgnoreCase("LED"))      return (int) Asset::DiodeLed;
 
                 return (int) Asset::Diode;
-            });
+            };
 
-            return variantFromTable(ElementType::Diode, modelIndex, (int) Asset::Diode, table);
+            const auto& table = modelTable(ElementType::Diode, decide);
+            return variantFromTable(ElementType::Diode, modelIndex, (int) Asset::Diode, table, decide);
         }
 
         int lfoAsset(int modelIndex)
@@ -462,17 +467,19 @@ namespace Celine
                 return (int) Asset::LfoSine;
             });
 
-            return variantFromTable(ElementType::LfoSource, modelIndex, (int) Asset::LfoSine, table);
+            return variantFromTable(ElementType::LfoSource, modelIndex, (int) Asset::LfoSine, table,
+                                    [](int) { return (int) Asset::LfoSine; });
         }
 
         int polarityAsset(ElementType type, int modelIndex, Asset forward, Asset reverse)
         {
-            const auto& table = modelTable(type, [type, forward, reverse](int model)
+            const auto decide = [type, forward, reverse](int model)
             {
                 return (int) (isReversePolarity(type, model) ? reverse : forward);
-            });
+            };
 
-            return variantFromTable(type, modelIndex, (int) forward, table);
+            const auto& table = modelTable(type, decide);
+            return variantFromTable(type, modelIndex, (int) forward, table, decide);
         }
 
         //======================================================================

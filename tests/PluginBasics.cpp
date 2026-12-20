@@ -304,13 +304,13 @@ TEST_CASE ("Editor size rides with the session, not with a preset", "[plugin]")
 }
 
 
-TEST_CASE ("The window is never smaller than 1024 x 761", "[plugin]")
+TEST_CASE ("The window is never smaller than 1024 x 796", "[plugin]")
 {
     runWithinPluginEditor ([] (PluginProcessor& plugin) {
         auto* limits = plugin.getActiveEditor()->getConstrainer();
         REQUIRE (limits != nullptr);
         CHECK (limits->getMinimumWidth() == 1024);
-        CHECK (limits->getMinimumHeight() == 761);
+        CHECK (limits->getMinimumHeight() == 796);
     });
 
     // A size below the current minimum opens at the minimum.
@@ -320,7 +320,7 @@ TEST_CASE ("The window is never smaller than 1024 x 761", "[plugin]")
 
     std::unique_ptr<juce::AudioProcessorEditor> editor (plugin.createEditor());
     CHECK (editor->getWidth() == 1024);
-    CHECK (editor->getHeight() == 761);
+    CHECK (editor->getHeight() == 796);
 }
 
 TEST_CASE ("The smallest window shows the whole palette", "[plugin][ui]")
@@ -439,8 +439,18 @@ TEST_CASE ("The palette is two to a row, with every name fitted to its column", 
     const auto font = Celine::Fonts::light (fontHeight);
     const float room = static_cast<float> (column - (Celine::Theme::paletteRowHeight - 4) - 10);
 
-    // Every entry is one column wide, two to a row.
-    const int count = parts.list->getNumChildComponents();
+    // Every entry is one column wide, two to a row; the Library, last, has a row of its own,
+    // both columns wide, under them.
+    const int count = parts.list->getNumChildComponents() - 1;
+
+    {
+        auto* library = parts.list->getChildComponent (count);
+        auto* last = parts.list->getChildComponent (count - 1);
+        CHECK (library->getName() == "Library");
+        CHECK (library->getX() == parts.list->getChildComponent (0)->getX());
+        CHECK (library->getRight() == parts.list->getChildComponent (1)->getRight());
+        CHECK (library->getY() > last->getBottom());
+    }
 
     for (int i = 0; i < count; ++i)
     {
@@ -521,7 +531,8 @@ TEST_CASE ("The palette folds to symbols when asked, and only then", "[plugin][u
     CHECK (folded.y == unfolded.y);
 
     for (auto* entry : parts.list->getChildren())
-        CHECK (entry->getWidth() == entry->getHeight());
+        if (entry->getName() != "Library")
+            CHECK (entry->getWidth() == entry->getHeight());
 
     // And back.
     parts.tab->onClick();

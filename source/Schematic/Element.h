@@ -361,9 +361,53 @@ namespace SchematicModel
         return cache[static_cast<size_t>(index)];
     }
 
+    /** The types whose models can also be the user's own: a SPICE card typed in
+        the Library panel (ModelLibrary.h). Not valves, which are fitted by hand to measured
+        curves rather than described by a card, nor the op-amps and the LM386, which are
+        macromodels rather than devices. */
+    inline constexpr bool supportsLibraryModels(ElementType type) noexcept
+    {
+        return type == ElementType::Diode || type == ElementType::Transistor
+            || type == ElementType::Jfet || type == ElementType::Mosfet;
+    }
+
+    /** How many models the table above ships for a type. A part's `modelIndex` at or past
+        this names one of the user's models (ModelLibrary.h): slot `modelIndex - count`. */
+    inline int getFactoryModelCount(ElementType type) { return getModelRecords(type).size(); }
+
+    /** True when a model index names a user model rather than one of the table's. */
+    inline bool isUserModelIndex(ElementType type, int modelIndex)
+    {
+        return supportsLibraryModels(type) && modelIndex >= getFactoryModelCount(type);
+    }
+
+    /** What the display needs of a user model. */
+    struct UserModelSummary
+    {
+        juce::String id, name, description, group, author;
+    };
+
+    /** A user model's summary by slot; false for none. In ModelLibrary.cpp. */
+    bool findUserModelSummary(ElementType type, int slot, UserModelSummary& out);
+
+    /** The slot holding a user model's id, or -1. In ModelLibrary.cpp. */
+    int findUserModelSlot(ElementType type, const juce::String& id);
+
+    namespace detail
+    {
+        inline bool userModelAt(ElementType type, int modelIndex, UserModelSummary& out)
+        {
+            return isUserModelIndex(type, modelIndex)
+                && findUserModelSummary(type, modelIndex - getFactoryModelCount(type), out);
+        }
+    } // namespace detail
+
     /** A model's stable id: the first field of its record, and what saved sheets store. */
     inline juce::String getModelId(ElementType type, int modelIndex)
     {
+        if (UserModelSummary user; detail::userModelAt(type, modelIndex, user))
+            return user.id;
+
         const auto records = getModelRecords(type);
 
         if (! juce::isPositiveAndBelow(modelIndex, records.size()))
@@ -372,13 +416,18 @@ namespace SchematicModel
         return records[modelIndex].upToFirstOccurrenceOf("|", false, false).trim();
     }
 
-    /** Who made a model. Always Céline for this table (`celine:` ids are reserved). */
-    inline juce::String getModelAuthor(ElementType, int)
+    /** Who made a model: Céline for the table (`celine:` ids are reserved), whoever made it
+        for a user model. */
+    inline juce::String getModelAuthor(ElementType type, int modelIndex)
     {
+        if (UserModelSummary user; detail::userModelAt(type, modelIndex, user))
+            return user.author;
+
         return juce::String::fromUTF8("Céline");
     }
 
-    /** The model an id names, or -1 if none (e.g. removed in this build). */
+    /** The model an id names, the table's or a user model this process knows, or -1 if none
+        (e.g. removed in this build, or a user model nobody here has). */
     inline int findModelById(ElementType type, const juce::String& id)
     {
         if (id.isEmpty())
@@ -390,10 +439,15 @@ namespace SchematicModel
             if (records[i].upToFirstOccurrenceOf("|", false, false).trim() == id)
                 return i;
 
+        if (supportsLibraryModels(type) && ! id.startsWith("celine:"))
+            if (const int slot = findUserModelSlot(type, id); slot >= 0)
+                return records.size() + slot;
+
         return -1;
     }
 
-    /** Short model names, for the dropdown and the part caption. */
+    /** The table's short model names, for the dropdown. The table's only: a part's own name
+        is getModelName(). */
     inline juce::StringArray getModelChoices(ElementType type)
     {
         juce::StringArray names;
@@ -405,9 +459,23 @@ namespace SchematicModel
         return names;
     }
 
+    /** A model's short name, the table's or a user model's, for the part's caption; empty for
+        an index that names nothing. */
+    inline juce::String getModelName(ElementType type, int modelIndex)
+    {
+        if (UserModelSummary user; detail::userModelAt(type, modelIndex, user))
+            return user.name;
+
+        const auto choices = getModelChoices(type);
+        return juce::isPositiveAndBelow(modelIndex, choices.size()) ? choices[modelIndex] : juce::String();
+    }
+
     /** A model's description for the inspector, or empty. */
     inline juce::String getModelDescription(ElementType type, int modelIndex)
     {
+        if (UserModelSummary user; detail::userModelAt(type, modelIndex, user))
+            return user.description;
+
         const auto records = getModelRecords(type);
 
         if (! juce::isPositiveAndBelow(modelIndex, records.size()))
@@ -421,9 +489,13 @@ namespace SchematicModel
         return (tail.contains("|") ? tail.upToLastOccurrenceOf("|", false, false) : tail).trim();
     }
 
-    /** A model's dropdown heading, or empty. Display only: item ids stay model indices. */
+    /** A model's dropdown heading, or empty. Display only: item ids stay model indices. A user
+        model's is its kind (SpiceParameters.h), which is what gives it a polarity and a symbol. */
     inline juce::String getModelGroup(ElementType type, int modelIndex)
     {
+        if (UserModelSummary user; detail::userModelAt(type, modelIndex, user))
+            return user.group;
+
         const auto records = getModelRecords(type);
 
         if (! juce::isPositiveAndBelow(modelIndex, records.size()))
@@ -436,7 +508,7 @@ namespace SchematicModel
                                   : juce::String();
     }
 
-    /** Every group in order of first appearance. */
+    /** Every group of the table's models, in order of first appearance. */
     inline juce::StringArray getModelGroups(ElementType type)
     {
         juce::StringArray groups;
