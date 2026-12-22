@@ -32,12 +32,14 @@ namespace Celine
 
         /** Types with no entry of their own, reached from another's in the inspector: the
             changeover is the Switch with a changeover action, the centre-tapped transformer
-            the Transformer with its centre tap on, and the Scope is the Probe switched to
-            Scope. */
+            the Transformer with its centre tap on, the Scope is the Probe switched to Scope,
+            and the LFO and the current source are the Voltage source switched to either. */
         constexpr ElementType reachedThroughAnother[] = {
             ElementType::Spdt,
             ElementType::CenterTapTransformer,
             ElementType::Scope,
+            ElementType::LfoSource,
+            ElementType::CurrentSource,
         };
 
         constexpr int paletteCount = static_cast<int>(std::size(paletteOrder));
@@ -133,15 +135,20 @@ namespace Celine
             setWantsKeyboardFocus(false);
         }
 
-        explicit Entry(ElementType t) : juce::Button(getElementInfo(t).name), type(t)
+        static juce::String paletteNameFor(ElementType t)
         {
-            setTooltip(getElementInfo(t).name);
+            return t == ElementType::VoltageSource ? "Source" : getElementInfo(t).name;
+        }
+
+        explicit Entry(ElementType t) : juce::Button(paletteNameFor(t)), type(t)
+        {
+            setTooltip(paletteNameFor(t));
 
             // The canvas keeps keyboard focus, so R and F still reach it.
             setWantsKeyboardFocus(false);
         }
 
-        juce::String getLabel() const { return isWire ? "Wire" : getElementInfo(type).name; }
+        juce::String getLabel() const { return isWire ? "Wire" : paletteNameFor(type); }
 
         /** The name's width at a given size. */
         float getNameWidth(float size) const
@@ -530,11 +537,12 @@ namespace Celine
     // Inspector
     //==========================================================================
 
-    std::array<juce::Label*, 13> ElementInspector::captionLabels()
+    std::array<juce::Label*, 14> ElementInspector::captionLabels()
     {
         return {&valueCaption, &valueCaptionB, &labelCaption, &modelCaption, &taperCaption,
                 &orderCaption, &knobCaption, &widthCaption, &heightCaption,
-                &cabFileCaption, &inputFileCaption, &actionCaption, &traceKindCaption};
+                &cabFileCaption, &inputFileCaption, &actionCaption, &traceKindCaption,
+                &sourceKindCaption};
     }
 
     void ElementInspector::chooseTraceKind(int itemId)
@@ -556,6 +564,40 @@ namespace Celine
         element->x += tip.x - moved.x;
         element->y += tip.y - moved.y;
 
+        setElement(element);
+
+        if (onEdited)
+            onEdited();
+    }
+
+    void ElementInspector::chooseSourceKind(int itemId)
+    {
+        auto* element = currentElement();
+        if (element == nullptr || ! isSourcePart(element->type))
+            return;
+
+        const auto target = itemId == 2 ? ElementType::LfoSource
+                          : itemId == 3 ? ElementType::CurrentSource
+                                        : ElementType::VoltageSource;
+        if (element->type == target)
+            return;
+
+        // The three share their pins, so the part stays on its wires. Volts carry over between
+        // the voltage source and the LFO's amplitude; amps are another quantity, so to or from
+        // the current source the value starts again at zero, red until it is entered. So does
+        // the LFO's frequency: a number left over from another part would look like an answer.
+        const bool sameUnit = target != ElementType::CurrentSource && element->type != ElementType::CurrentSource;
+
+        element->type = target;
+
+        if (! sameUnit)
+            element->value = 0.0;
+
+        element->valueB = getElementInfo(target).defaultValueB;
+        element->modelIndex = 0;
+        element->unresolvedModelId.clear();
+
+        // A different part now: its heading, its fields.
         setElement(element);
 
         if (onEdited)
@@ -655,7 +697,7 @@ namespace Celine
         // Value fields still at zero go red, box and lettering.
         markUnsetFields();
 
-        for (auto* box : {&modelBox, &taperBox, &actionBox, &traceKindBox})
+        for (auto* box : {&modelBox, &taperBox, &actionBox, &traceKindBox, &sourceKindBox})
         {
             box->setColour(juce::ComboBox::backgroundColourId, well);
             box->setColour(juce::ComboBox::textColourId, ink);
@@ -727,7 +769,7 @@ namespace Celine
         }
 
         for (juce::Component* c : std::initializer_list<juce::Component*>{
-                 &modelBox, &taperBox, &actionBox, &traceKindBox, &polarisedButton, &centreTapButton, &cabButton,
+                 &modelBox, &taperBox, &actionBox, &traceKindBox, &sourceKindBox, &polarisedButton, &centreTapButton, &cabButton,
                  &fileInputButton, &loopButton})
         {
             c->getProperties().set(inspectorFieldProperty, true);
@@ -754,6 +796,18 @@ namespace Celine
                 chooseTraceKind(traceKindBox.getSelectedId());
         };
         content.addAndMakeVisible(traceKindBox);
+
+        // One Voltage source in the palette: a voltage source, an LFO or a current source.
+        sourceKindCaption.setText("Type", juce::dontSendNotification);
+        sourceKindBox.addItem("Voltage source", 1);
+        sourceKindBox.addItem("LFO", 2);
+        sourceKindBox.addItem("Current source", 3);
+        sourceKindBox.onChange = [this]
+        {
+            if (currentElement() != nullptr && sourceKindBox.getSelectedId() > 0)
+                chooseSourceKind(sourceKindBox.getSelectedId());
+        };
+        content.addAndMakeVisible(sourceKindBox);
 
         // One Switch in the palette, its kind chosen here: ON-OFF is the plain switch (two
         // pins), the rest the changeover in its three actions. Choosing across the two turns
@@ -1151,6 +1205,10 @@ namespace Celine
         actionBox.setSelectedId(part.type == ElementType::Switch ? 1 : static_cast<int>(part.switchAction) + 2,
                                 juce::dontSendNotification);
         traceKindBox.setSelectedId(part.type == ElementType::Scope ? 2 : 1, juce::dontSendNotification);
+        sourceKindBox.setSelectedId(part.type == ElementType::LfoSource       ? 2
+                                    : part.type == ElementType::CurrentSource ? 3
+                                                                              : 1,
+                                    juce::dontSendNotification);
         polarisedButton.setToggleState(part.polarised, juce::dontSendNotification);
         centreTapButton.setToggleState(part.type == ElementType::CenterTapTransformer, juce::dontSendNotification);
     }
@@ -1236,8 +1294,11 @@ namespace Celine
         valueEditor.setVisible(numeric);
         valueCaptionB.setVisible(twoValues);
         valueEditorB.setVisible(twoValues);
-        // A group box's models are colours.
-        modelCaption.setText(isBox ? "Colour" : "Model", juce::dontSendNotification);
+        // A group box's models are colours, an LFO's waveforms.
+        modelCaption.setText(isBox                                              ? "Colour"
+                             : has && element->type == ElementType::LfoSource ? "Waveform"
+                                                                              : "Model",
+                             juce::dontSendNotification);
         modelCaption.setVisible(models);
         modelBox.setVisible(models);
 
@@ -1252,6 +1313,10 @@ namespace Celine
         const bool isTrace = has && isTracePart(element->type);
         traceKindCaption.setVisible(isTrace);
         traceKindBox.setVisible(isTrace);
+
+        const bool isSource = has && isSourcePart(element->type);
+        sourceKindCaption.setVisible(isSource);
+        sourceKindBox.setVisible(isSource);
         taperBox.setVisible(isPot);
         labelCaption.setText(has && element->type == ElementType::Text     ? "Text"
                              : isBox                                      ? "Title"
@@ -1420,11 +1485,12 @@ namespace Celine
         return SymbolPainter::formatValue(e.value, getElementInfo(e.type).unit);
     }
 
-    /** The same for the second box: a rail shows a signed voltage, a turns count a bare
-        number. */
+    /** The same for the second box: a rail shows a signed voltage, a frequency its hz, a
+        turns count a bare number. */
     juce::String ElementInspector::secondValueText(const Element& e)
     {
-        return SymbolPainter::formatValue(e.valueB, e.isSecondValueRail() ? getElementInfo(e.type).unit : "");
+        const auto& info = getElementInfo(e.type);
+        return SymbolPainter::formatValue(e.valueB, e.isSecondValueRail() ? info.unit : info.unitB);
     }
 
     void ElementInspector::commitValue()
@@ -1471,7 +1537,7 @@ namespace Celine
 
         if (element->hasSecondValue() && SymbolPainter::parseValue(valueEditorB.getText(), parsed))
         {
-            // A rail accepts zero and either sign; a turns count must be positive.
+            // A rail accepts zero and either sign; a turns count or a frequency must be positive.
             if (element->isSecondValueRail())
             {
                 const double rail = Element::railBelowGround(parsed);
@@ -1737,8 +1803,10 @@ namespace Celine
                 c.setBounds(next(height));
         };
 
-        // Label, then model, then value.
+        // Label, then type (for grouped parts), then model, then value.
         field(labelCaption, labelEditor);
+        field(sourceKindCaption, sourceKindBox);
+        field(traceKindCaption, traceKindBox);
         field(modelCaption, modelBox);
 
         if (modelDescription.isVisible())
@@ -1761,7 +1829,6 @@ namespace Celine
         field(valueCaptionB, valueEditorB);
         field(taperCaption, taperBox);
         field(actionCaption, actionBox);
-        field(traceKindCaption, traceKindBox);
         field(knobCaption, knobEditor);
         row(polarisedButton, 24);
         row(centreTapButton, 24);

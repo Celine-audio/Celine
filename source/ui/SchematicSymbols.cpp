@@ -52,6 +52,15 @@ namespace Celine
                 out[count++] = {SymbolPainter::formatSupply(element.value, element.valueB, info.unit),
                                 element.value > 0.0 ? Theme::captionValue() : Theme::captionUnset()};
             }
+            else if (element.hasSecondValue() && info.unitB[0] != 0)
+            {
+                // Two quantities with units of their own, on one run so the caption stays three
+                // lines at most: "1V 2Hz", red until both are set, as a ratio is.
+                const bool set = element.value > 0.0 && element.valueB > 0.0;
+                out[count++] = {SymbolPainter::formatValue(element.value, info.unit) + " "
+                                    + SymbolPainter::formatValue(element.valueB, info.unitB),
+                                set ? Theme::captionValue() : Theme::captionUnset()};
+            }
             else if (element.hasSecondValue())
             {
                 const bool set = element.value > 0.0 && element.valueB > 0.0;
@@ -106,6 +115,8 @@ namespace Celine
                 case ElementType::Switch:
                 case ElementType::Spdt:
                 case ElementType::VoltageSource:
+                case ElementType::LfoSource:
+                case ElementType::CurrentSource:
                 case ElementType::Diode:
                 case ElementType::Transistor:
                 case ElementType::Jfet:
@@ -939,8 +950,8 @@ namespace Celine
         if (trimmed.isEmpty())
             return false;
 
-        // Strip a trailing unit ("ohm", "F", "V", "s"...). "s" comes after "ohms".
-        for (const auto* unit : {"ohm", "ohms", ":1", "f", "h", "v", "s"})
+        // Strip a trailing unit ("ohm", "F", "V", "Hz", "A", "s"...). "s" comes after "ohms".
+        for (const auto* unit : {"ohm", "ohms", ":1", "f", "hz", "h", "v", "a", "s"})
         {
             if (trimmed.endsWith(unit) && trimmed.length() > juce::String(unit).length())
             {

@@ -73,9 +73,26 @@ namespace SchematicModel
         /** A probe: one pin, read against ground. Stamps nothing; every probe on the sheet
             shares one display, each in its own colour. */
         Probe,
+
+        /** A low-frequency oscillator: a voltage source swinging its amplitude (`value`, peak
+            volts) either side of zero at its frequency (`valueB`, hz), as the model's waveform
+            says. Pin 0 is its positive side. Reached through the Voltage source's entry. */
+        LfoSource,
+
+        /** An ideal current source: `value` amps out of pin 0, the arrow's end, and back in at
+            pin 1. Reached through the Voltage source's entry. */
+        CurrentSource,
     };
 
-    inline constexpr int numElementTypes = 26;
+    inline constexpr int numElementTypes = 28;
+
+    /** The three kinds the palette's Voltage source can be, chosen in the inspector. They
+        share their pins, so changing the kind leaves the part on its wires. */
+    inline constexpr bool isSourcePart(ElementType type) noexcept
+    {
+        return type == ElementType::VoltageSource || type == ElementType::LfoSource
+            || type == ElementType::CurrentSource;
+    }
 
     /** Most probes and scopes, together, a sheet shows: the processor captures this many
         traces, and the palette greys both parts once a sheet has them all. Twelve is half
@@ -138,6 +155,10 @@ namespace SchematicModel
             rail), where zero is valid: never shown as unset, and entered as a size below
             ground. */
         bool valueBIsRail = false;
+
+        /** Unit of `Element::valueB`, for parts whose second value has one of its own (an LFO's
+            hz); a rail takes `unit`, and anything else is a bare number. */
+        const char* unitB = "";
     };
 
     /** Two-pin parts are vertical by default, pins two units either side of centre. */
@@ -292,6 +313,17 @@ namespace SchematicModel
 
             // One pin, at the tip; the reference is ground.
             {"Probe", 1, {{0, 2}}, "", "", 0.0, ""},
+
+            // Positive, negative, as the Voltage source, so changing the kind keeps the wiring.
+            // Its models are waveforms, each starting where its symbol's shape starts.
+            {"LFO", 2, {{0, -2}, {0, 2}}, "V", "Amplitude", 0.0,
+             "celine:lfo-sine|Sine|Starts at 0 V, rising;"
+             "celine:lfo-triangle|Triangle|Starts at 0 V, rising;"
+             "celine:lfo-square|Square|Starts high",
+             "Frequency", 0.0, false, "Hz"},
+
+            // Pin 0, where the arrow points, is where the current comes out.
+            {"Current source", 2, {{0, -2}, {0, 2}}, "A", "Current", 0.0, ""},
         };
 
         return table[static_cast<int>(type)];

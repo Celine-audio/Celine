@@ -874,6 +874,11 @@ namespace Interchange
                     case ElementType::Ground:
                     case ElementType::Input:
                     case ElementType::Output:
+                    case ElementType::LfoSource:
+                        return "LFO " + Celine::SymbolPainter::formatValue(e.value, "V") + " "
+                             + Celine::SymbolPainter::formatValue(e.valueB, "Hz") + " " + modelName(e).toLowerCase();
+                    case ElementType::CurrentSource:
+                        return Celine::SymbolPainter::formatValue(e.value, "A") + " current source";
                     case ElementType::VoltageSource:
                     case ElementType::Diode:
                     case ElementType::Transistor:
@@ -1258,6 +1263,17 @@ namespace Interchange
                             p.footprint = "Connector_Wire:SolderWire-0.5sqmm_1x02_P4.6mm_D0.9mm_OD2.1mm";
                             p.units.push_back(drawnUnit(i, 1, {"1", "2"}));
                             result.warnings.add("A " + p.value + " is not tied to ground: exported as a two-pin connector.");
+                            break;
+                        }
+
+                        // Bench instruments, not board parts: pads to wire one to, pin 1 the
+                        // positive side (the LFO's +, where the current source's arrow points).
+                        case ElementType::LfoSource:
+                        case ElementType::CurrentSource:
+                        {
+                            auto& p = newPackage(use("Connector_Generic:Conn_01x02").id, "J", e);
+                            p.units.push_back(drawnUnit(i, 1, {"1", "2"}));
+                            result.warnings.add("A " + p.value + " is not a board part: exported as a two-pin connector to wire one to.");
                             break;
                         }
 
@@ -2086,6 +2102,8 @@ namespace Interchange
                         case ElementType::Spdt:
                         case ElementType::Mosfet:
                         case ElementType::PowerAmp:
+                        case ElementType::LfoSource:
+                        case ElementType::CurrentSource:
                             break;
                     }
                 }
