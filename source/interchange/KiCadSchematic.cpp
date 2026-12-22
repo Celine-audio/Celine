@@ -352,6 +352,16 @@ namespace Interchange
             return unit;
         }
 
+        /** An EF86's internal screen, brought out on two pins. */
+        DrawnUnit shieldUnit(const juce::String& first, const juce::String& second)
+        {
+            DrawnUnit unit;
+            unit.graphics.push_back(line({{-1.27, -2.54}, {-1.27, 0.0}, {1.27, 0.0}, {1.27, -2.54}}));
+            unit.pins.push_back({first, {toUnits(-1.27), -4}, 90, 2.54, "passive"});
+            unit.pins.push_back({second, {toUnits(1.27), -4}, 90, 2.54, "passive"});
+            return unit;
+        }
+
         LibSymbol drawnSymbol(const juce::String& id, const juce::String& reference, const std::vector<DrawnUnit>& units,
                               bool showPinNumbers)
         {
@@ -413,6 +423,12 @@ namespace Interchange
         juce::String valveName(const Element& element)
         {
             return modelName(element).upToFirstOccurrenceOf(" ", false, false);
+        }
+
+        /** Either maker's: one base, and a screen brought out on two pins. */
+        bool isEf86(const Element& element)
+        {
+            return modelId(element) == "celine:pentode-ef86-gec" || modelId(element) == "celine:pentode-ef806s-jj";
         }
 
         juce::String railName(double volts)
@@ -782,6 +798,14 @@ namespace Interchange
                     {
                         units.push_back(unitWith({"7", "9", "2", "3"}));
                         units.push_back(heaterUnit({"4", "5"}));
+                    }
+                    else if (isEf86(e))
+                    {
+                        // The suppressor, pin 8, on the cathode; its internal
+                        // screen, 2 and 7, a unit of its own.
+                        units.push_back(unitWith({"6", "1", "9", "3"}, {{"8", 3}}));
+                        units.push_back(heaterUnit({"4", "5"}));
+                        units.push_back(shieldUnit("2", "7"));
                     }
                     else
                     {
@@ -1185,16 +1209,28 @@ namespace Interchange
                         case ElementType::Pentode:
                         {
                             auto& p = newPackage(valveSymbol(e), "V", e);
+                            const bool ef86 = isEf86(e);
                             const bool el84 = modelId(e) == "celine:pentode-el84-jj";
-                            p.units.push_back(drawnUnit(i, 1, el84 ? std::vector<juce::String> {"7", "9", "2", "3"}
+                            p.units.push_back(drawnUnit(i, 1, ef86 ? std::vector<juce::String> {"6", "1", "9", "3"}
+                                                            : el84 ? std::vector<juce::String> {"7", "9", "2", "3"}
                                                                    : std::vector<juce::String> {"3", "4", "5", "8"}));
                             Unit heater;
                             heater.unit = 2;
-                            heater.attach = el84 ? std::map<juce::String, juce::String> {{"4", "HTR_A"}, {"5", "HTR_B"}}
+                            heater.attach = el84 || ef86 ? std::map<juce::String, juce::String> {{"4", "HTR_A"}, {"5", "HTR_B"}}
                                                  : std::map<juce::String, juce::String> {{"2", "HTR_A"}, {"7", "HTR_B"}};
                             noteSupply("HTR_A");
                             noteSupply("HTR_B");
                             p.units.push_back(heater);
+
+                            if (ef86)
+                            {
+                                // G.E.C.'s sheet: 2 and 7 earthed together.
+                                Unit shield;
+                                shield.unit = 3;
+                                shield.attach = {{"2", "GND"}, {"7", "GND"}};
+                                p.units.push_back(shield);
+                            }
+
                             break;
                         }
 

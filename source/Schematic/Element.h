@@ -277,7 +277,9 @@ namespace SchematicModel
              "celine:pentode-kt66-jj|KT66 JJ|Beam tetrode|Koren;"
              "celine:pentode-kt77-jj|KT77 JJ|Pentode|Koren;"
              "celine:pentode-6v6s-jj|6V6S JJ|Beam tetrode|Koren;"
-             "celine:pentode-kt88-jj|KT88 JJ|Beam tetrode|Koren"},
+             "celine:pentode-kt88-jj|KT88 JJ|Beam tetrode|Koren;"
+             "celine:pentode-ef806s-jj|EF806S JJ|EF86, small-signal pentode|Koren;"
+             "celine:pentode-ef86-gec|EF86 GEC|Z729, small-signal pentode|Koren"},
 
             // No pins. `label` is the text.
             {"Text", 0, {}, "", "", 0.0, ""},

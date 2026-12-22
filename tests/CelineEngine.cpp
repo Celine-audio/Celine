@@ -2290,7 +2290,9 @@ TEST_CASE("A valve plate never sources current", "[valve][model]")
                                   CircuitComponents::PentodeModel::el84(),
                                   CircuitComponents::PentodeModel::kt77(),
                                   CircuitComponents::PentodeModel::u6v6(),
-                                  CircuitComponents::PentodeModel::kt88()})
+                                  CircuitComponents::PentodeModel::kt88(),
+                                  CircuitComponents::PentodeModel::ef806s(),
+                                  CircuitComponents::PentodeModel::ef86()})
         {
             pentode.model = model;
             CircuitComponents::deriveConstants(pentode);
@@ -2363,14 +2365,16 @@ TEST_CASE("A valve plate never sources current", "[valve][model]")
 TEST_CASE("A starved pentode finds its bias a fraction of a volt above the cathode", "[valve][model]")
 {
     // A pentode behind 100k on 300 V, screen on the rail: the plate starved into the knee.
+    // 100k is an EF86's ordinary load, so those get 1M.
     // Newton must not overshoot below the cathode (see limitPortVoltages()).
     using M = Circuit::PentodeModel;
 
-    for (const auto& model : {M::el34(), M::u6l6gc(), M::el84(), M::kt66(), M::kt77(), M::u6v6(), M::kt88()})
+    for (const auto& model : {M::el34(), M::u6l6gc(), M::el84(), M::kt66(), M::kt77(), M::u6v6(), M::kt88(), M::ef806s(), M::ef86()})
     {
+        const bool smallSignal = model.capGridPlate < 0.1e-12; // the EF86s
         Circuit circuit;
         circuit.addVoltageSource("rail", "gnd", 300.0);
-        circuit.addResistor("rail", "plate", 100000.0);
+        circuit.addResistor("rail", "plate", smallSignal ? 1.0e6 : 100000.0);
         circuit.addResistor("cathode", "gnd", 1500.0);
         circuit.addResistor("grid", "gnd", 1.0e6);
         circuit.addResistor("in", "grid", 1.0);
@@ -2397,7 +2401,9 @@ TEST_CASE("A pentode conducts smoothly as its screen comes up", "[valve][model]"
     for (const auto& model : {CircuitComponents::PentodeModel::el34(),
                               CircuitComponents::PentodeModel::el84(),
                               CircuitComponents::PentodeModel::u6v6(),
-                              CircuitComponents::PentodeModel::kt88()})
+                              CircuitComponents::PentodeModel::kt88(),
+                              CircuitComponents::PentodeModel::ef806s(),
+                              CircuitComponents::PentodeModel::ef86()})
     {
         pentode.model = model;
         CircuitComponents::deriveConstants(pentode);

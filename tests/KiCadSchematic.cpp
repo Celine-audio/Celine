@@ -485,6 +485,39 @@ TEST_CASE("Ganged parts, dual packages, supplies and the power connector", "[kic
     CHECK(heater);
 }
 
+TEST_CASE("An EF86 exports on its own pins, its screen earthed", "[kicad]")
+{
+    // Plate, screen, grid, cathode, in Celine's order; the sheets' base connections.
+    for (const auto* id : {"celine:pentode-ef806s-jj", "celine:pentode-ef86-gec"})
+    {
+        Schematic sheet;
+        add(sheet, ElementType::Ground, -40, -40);
+        add(sheet, ElementType::Pentode, 0, 0).modelIndex = findModelById(ElementType::Pentode, id);
+
+        Interchange::KiCadProject project;
+        const auto netlist = exportAndRead(sheet, "ef86", project, false); // its pins are left open
+
+        CHECK(project.schematic.contains("\"HTR_A\""));
+
+        if (! netlist)
+            continue;
+
+        const auto netOf = [&](const char* pin)
+        {
+            const auto found = netlist->netOf.find({juce::String("V1"), juce::String(pin)});
+            return found == netlist->netOf.end() ? juce::String() : found->second;
+        };
+
+        INFO(id);
+        CHECK(netOf("2").endsWith("GND"));
+        CHECK(netOf("7").endsWith("GND"));
+        CHECK(netOf("4").endsWith("HTR_A"));
+        CHECK(netOf("5").endsWith("HTR_B"));
+        CHECK(netOf("3").isNotEmpty());
+        CHECK(netOf("8") == netOf("3")); // the suppressor on the cathode
+    }
+}
+
 TEST_CASE("Real sheets export cleanly", "[kicad][.sheets]")
 {
     // KICAD_SHEETS names a folder of .celsch files to put through the same checks.

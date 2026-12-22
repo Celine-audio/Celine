@@ -125,6 +125,8 @@ namespace SchematicModel
                 case 4: return Circuit::PentodeModel::kt77();
                 case 5: return Circuit::PentodeModel::u6v6();
                 case 6: return Circuit::PentodeModel::kt88();
+                case 7: return Circuit::PentodeModel::ef806s();
+                case 8: return Circuit::PentodeModel::ef86();
                 default: return Circuit::PentodeModel::el34();
             }
         }

@@ -782,6 +782,36 @@ TEST_CASE("Every pentode lands on its sheet's plate family", "[valve][model]")
             { -30, 400, 86.8 }, { -35, 100, 23.0 }, { -35, 200, 33.4 }, { -35, 300, 44.0 },
             { -35, 400, 54.1 }, { -40, 100, 3.0 }, { -40, 200, 9.5 }, { -40, 300, 15.2 },
             { -40, 400, 18.7 } } },
+        // The EF86s' second figure is Koren's form at EX 1.35 and MU 38. The EF806S has no
+        // plate slope (its knee needs none); the G.E.C. curves are traced from a scan.
+        { "EF806S", PentodeModel::ef806s(), 140.0, 0.1, 0.12,
+          { { 0, 30, 6.81 }, { 0, 50, 7.75 }, { 0, 100, 8.56 }, { 0, 200, 8.90 }, { -0.5, 30, 5.75 },
+            { -0.5, 50, 6.49 }, { -0.5, 100, 7.12 }, { -0.5, 200, 7.46 }, { -0.5, 300, 7.71 },
+            { -1, 30, 4.71 }, { -1, 50, 5.36 }, { -1, 100, 5.83 }, { -1, 200, 6.06 }, { -1, 300, 6.20 },
+            { -1.5, 30, 3.74 }, { -1.5, 50, 4.19 }, { -1.5, 100, 4.56 }, { -1.5, 200, 4.72 },
+            { -1.5, 300, 4.77 }, { -1.5, 400, 4.81 }, { -2, 30, 2.72 }, { -2, 50, 3.10 },
+            { -2, 100, 3.43 }, { -2, 200, 3.54 }, { -2, 300, 3.49 }, { -2, 400, 3.55 },
+            { -2.5, 30, 1.95 }, { -2.5, 50, 2.22 }, { -2.5, 100, 2.40 }, { -2.5, 200, 2.43 },
+            { -2.5, 300, 2.45 }, { -2.5, 400, 2.46 }, { -3, 30, 1.22 }, { -3, 50, 1.38 },
+            { -3, 100, 1.52 }, { -3, 200, 1.54 }, { -3, 300, 1.55 }, { -3, 400, 1.56 },
+            { -3.5, 30, 0.86 }, { -3.5, 50, 0.95 }, { -3.5, 100, 0.95 }, { -3.5, 200, 0.94 },
+            { -3.5, 300, 0.94 }, { -3.5, 400, 0.94 }, { -4, 30, 0.28 }, { -4, 50, 0.36 },
+            { -4, 100, 0.45 }, { -4, 200, 0.47 }, { -4, 300, 0.47 }, { -4, 400, 0.47 } } },
+        { "EF86 GEC", PentodeModel::ef86(), 140.0, 0.13, 0.20,
+          { { 0, 30, 6.52 }, { 0, 50, 6.87 }, { 0, 100, 7.25 }, { -0.5, 30, 5.48 }, { -0.5, 50, 5.85 },
+            { -0.5, 100, 6.18 }, { -0.5, 200, 6.41 }, { -1, 30, 4.67 }, { -1, 50, 4.91 },
+            { -1, 100, 5.07 }, { -1, 200, 5.23 }, { -1, 300, 5.40 }, { -1.5, 30, 3.70 },
+            { -1.5, 50, 3.84 }, { -1.5, 100, 3.92 }, { -1.5, 200, 4.01 }, { -1.5, 300, 4.09 },
+            { -1.5, 400, 4.17 }, { -2, 30, 2.66 }, { -2, 50, 2.84 }, { -2, 100, 2.92 },
+            { -2, 200, 2.99 }, { -2, 300, 3.01 }, { -2, 400, 3.07 }, { -2.5, 30, 1.86 },
+            { -2.5, 50, 1.97 }, { -2.5, 100, 2.01 }, { -2.5, 200, 2.06 }, { -2.5, 300, 2.10 },
+            { -2.5, 400, 2.13 }, { -3, 30, 1.24 }, { -3, 50, 1.34 }, { -3, 100, 1.39 },
+            { -3, 200, 1.40 }, { -3, 300, 1.40 }, { -3, 400, 1.40 }, { -3.5, 30, 0.71 },
+            { -3.5, 50, 0.79 }, { -3.5, 100, 0.80 }, { -3.5, 200, 0.80 }, { -3.5, 300, 0.80 },
+            { -3.5, 400, 0.80 }, { -4, 30, 0.32 }, { -4, 50, 0.38 }, { -4, 100, 0.39 },
+            { -4, 200, 0.40 }, { -4, 300, 0.40 }, { -4, 400, 0.39 }, { -4.5, 30, 0.14 },
+            { -4.5, 50, 0.18 }, { -4.5, 100, 0.19 }, { -4.5, 200, 0.19 }, { -4.5, 300, 0.19 },
+            { -4.5, 400, 0.18 } } },
     };
 
     for (const auto& family : families)
@@ -817,6 +847,8 @@ TEST_CASE("The refitted pentodes keep their datasheet operating points", "[valve
         { "KT66", PentodeModel::kt66(), 250.0, 250.0, -15.0, 85.0, 7.0, 6.0, 22.5 },
         { "KT77", PentodeModel::kt77(), 250.0, 250.0, -13.5, 100.0, 10.0, 10.5, 23.0 },
         { "6V6S", PentodeModel::u6v6(), 250.0, 250.0, -12.5, 45.0, 5.0, 4.1, 50.0 },
+        { "EF806S", PentodeModel::ef806s(), 250.0, 140.0, -2.2, 3.0, 0.6, 2.2, 2500.0 },
+        { "EF86 GEC", PentodeModel::ef86(), 250.0, 140.0, -2.0, 3.0, 0.55, 1.85, 2000.0 },
     };
 
     const double h = 1.0e-3;
@@ -875,11 +907,110 @@ TEST_CASE("Two pentode checks no fit ever saw", "[valve][model]")
     CHECK(rms < 4.5);
 }
 
+TEST_CASE("The EF86s keep their sheets' grid-to-screen mu", "[valve][model]")
+{
+    // dIa/dUg2 over dIa/dUg1 at the operating point; both sheets print 38.
+    const auto mu = [](const PentodeModel& m, double ug1)
+    {
+        const double h = 1.0e-3;
+        const double toGrid = pentodeAt(m, ug1 + h, 140.0, 250.0).plate - pentodeAt(m, ug1 - h, 140.0, 250.0).plate;
+        const double toScreen = pentodeAt(m, ug1, 140.0 + h, 250.0).plate - pentodeAt(m, ug1, 140.0 - h, 250.0).plate;
+        return toGrid / toScreen;
+    };
+
+    CHECK(mu(PentodeModel::ef806s(), -2.2) == Catch::Approx(38.0).epsilon(1.0e-3));
+    CHECK(mu(PentodeModel::ef86(), -2.0) == Catch::Approx(38.0).epsilon(0.07));
+}
+
+TEST_CASE("The G.E.C. EF86 follows its sheet's triode-connected chart", "[valve][model]")
+{
+    // Fitted to, with the plate family. Cathode current, screen and suppressor on the plate.
+    const SheetPoint triode[] = {
+        { 0, 50, 2.53 }, { 0, 100, 5.94 }, { -1, 100, 3.56 }, { -1, 150, 6.92 }, { -2, 100, 1.45 },
+        { -2, 150, 4.38 }, { -3, 150, 2.40 }, { -3, 200, 5.40 }, { -4, 200, 3.05 },
+        { -4, 250, 6.11 }, { -5, 200, 1.38 }, { -5, 250, 3.99 }, { -6, 250, 2.25 },
+        { -6, 300, 4.92 }, { -7, 300, 3.03 }, { -8, 300, 1.57 }, { -8, 350, 4.02 },
+        { -9, 350, 2.42 }, { -10, 350, 1.17 }
+    };
+
+    double squares = 0.0;
+
+    for (const auto& [ug1, ua, ia] : triode)
+    {
+        const auto c = pentodeAt(PentodeModel::ef86(), ug1, ua, ua);
+        squares += std::pow((c.plate + c.screen) * 1.0e3 - ia, 2.0);
+    }
+
+    const double rms = std::sqrt(squares / static_cast<double>(std::size(triode)));
+    INFO("EF86 triode-connected: " << rms << " mA rms");
+    CHECK(rms < 0.25);
+}
+
+TEST_CASE("The G.E.C. EF86 lands on its sheet's amplifier table, which no fit saw", "[valve][model]")
+{
+    // docs/specs/tubes/pentode_GEC_EF86.pdf, "Typical operation, pentode connection":
+    // supply V, plate load, screen resistor, cathode resistor, following grid resistor
+    // (kohm), cathode current (mA) and gain.
+    struct Stage
+    {
+        double supply, ra, rg2, rk, rg, ik, gain;
+    };
+
+    const Stage stages[] = {
+        { 400, 100, 390, 1.0, 330, 3.3, 124 }, { 300, 100, 390, 1.0, 330, 2.45, 116 }, { 200, 100, 390, 1.0, 330, 1.65, 106 },
+        { 400, 220, 1000, 2.2, 680, 1.55, 200 }, { 300, 220, 1000, 2.2, 680, 1.1, 188 }, { 200, 220, 1000, 2.2, 680, 0.75, 170 },
+    };
+
+    for (const auto& s : stages)
+    {
+        constexpr double rate = 96000.0;
+        Circuit circuit;
+        circuit.addVoltageSource("rail", "gnd", s.supply);
+        circuit.addResistor("rail", "plate", s.ra * 1.0e3);
+        circuit.addResistor("rail", "screen", s.rg2 * 1.0e3);
+        circuit.addResistor("cathode", "gnd", s.rk * 1.0e3);
+        circuit.addResistor("in", "grid", 1.0);
+        circuit.addResistor("grid", "gnd", 1.0e6);
+        circuit.addCapacitor("screen", "gnd", 10.0e-6);
+        circuit.addCapacitor("cathode", "gnd", 1000.0e-6);
+        circuit.addCapacitor("plate", "out", 10.0e-6);
+        circuit.addResistor("out", "gnd", s.rg * 1.0e3);
+        circuit.addPentode("plate", "screen", "grid", "cathode", PentodeModel::ef86());
+        circuit.setInputNode("in");
+        circuit.setOutputNode("out");
+        circuit.prepare(rate);
+        REQUIRE(circuit.foundOperatingPoint());
+
+        const double ik = circuit.getNodeVoltage("cathode") / s.rk;
+
+        // 1 mV at 1 kHz, over whole cycles.
+        double re = 0.0, im = 0.0;
+        constexpr int cycle = 96, settle = 10 * cycle, measured = 20 * cycle;
+
+        for (int n = 0; n < settle + measured; ++n)
+        {
+            const double phase = 2.0 * juce::MathConstants<double>::pi * n / cycle;
+            const double out = circuit.process(static_cast<float>(1.0e-3 * std::sin(phase)));
+
+            if (n >= settle)
+            {
+                re += out * std::sin(phase);
+                im += out * std::cos(phase);
+            }
+        }
+
+        const double gain = 2.0 * std::hypot(re, im) / measured / 1.0e-3;
+        INFO(s.supply << " V, " << s.ra << "k: " << ik << " mA (sheet " << s.ik << "), gain " << gain << " (sheet " << s.gain << ")");
+        CHECK(ik == Catch::Approx(s.ik).epsilon(0.05));
+        CHECK(gain == Catch::Approx(s.gain).epsilon(0.05));
+    }
+}
+
 TEST_CASE("The plate-slope term's derivative is the derivative of its current", "[valve][model]")
 {
     // The Jacobian must match the current, through, across and below the knee.
     for (const auto& model : { PentodeModel::el34(), PentodeModel::el84(), PentodeModel::kt88(),
-                               PentodeModel::u6l6gc() })
+                               PentodeModel::u6l6gc(), PentodeModel::ef86() })
     {
         for (const double vp : { -5.0, 0.5, 3.0, 12.0, 40.0, 250.0, 480.0 })
         {
