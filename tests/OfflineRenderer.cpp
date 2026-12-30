@@ -954,6 +954,9 @@ TEST_CASE ("RenderPage parameter matrix edits, expands ranges, validates, and re
         CHECK (plugin.renderState.tableRows[0].outputGainSpec == "-6");
         CHECK (renderPage->getTotalPlannedRuns() == 1);
         CHECK_FALSE (renderPage->hasInvalidRows());
+        CHECK (renderPage->getOutputFileColumnWidth() >= 200);
+        CHECK (renderPage->getResultColumnWidth() >= 70);
+        CHECK (renderPage->getResultColumnWidth() <= 85);
 
         // Switching IN/OUT unit between dBFS and dBu converts existing row values cleanly.
         renderPage->setLevelUnit (OfflineRender::LevelUnit::dbu);
@@ -1033,6 +1036,63 @@ TEST_CASE ("RenderPage parameter matrix edits, expands ranges, validates, and re
         CHECK (plugin.renderState.tableRows.size() == 1);
         CHECK (renderPage->getTotalPlannedRuns() == 1);
         CHECK (renderPage->getOutputsCount() == 1);
+
+        // Even on a wide multi-knob circuit that requires horizontal scrolling, OUTPUT FILE stays visible.
+        {
+            auto& s = plugin.getSchematic();
+            for (int k = 0; k < 5; ++k)
+            {
+                const int x = 26 + k * 6;
+                const int pid = s.addElement (SchematicModel::ElementType::Potentiometer, x, -8);
+                auto* pot = s.findElement (pid);
+                REQUIRE (pot != nullptr);
+                pot->label = "Control " + juce::String (k + 1);
+                pot->value = 100000.0;
+                const int gid = s.addElement (SchematicModel::ElementType::Ground, x, -2);
+                s.addWire ({ 10, 0 }, { 10, -10 });
+                s.addWire ({ 10, -10 }, { pot->getPinPosition (0).x, -10 });
+                s.addWire ({ pot->getPinPosition (0).x, -10 }, pot->getPinPosition (0));
+                s.addWire (pot->getPinPosition (1), pot->getPinPosition (2));
+                s.addWire (pot->getPinPosition (2), s.findElement (gid)->getPinPosition (0));
+            }
+            plugin.rebuild();
+            renderPage->sheetChanged (false);
+            editor->resized();
+            CHECK (plugin.getLiveControls().size() >= 6);
+            CHECK (renderPage->getOutputFileColumnWidth() >= 200);
+            CHECK (renderPage->getResultColumnWidth() <= 85);
+        }
+
+        // Verify the OUTPUT FILE cell is its own child TooltipClient sized to the column
+        // (not the full-width MatrixRow), so Celine's TooltipWindow positions its tooltip right beside it.
+        {
+            std::vector<juce::Viewport*> vps;
+            for (auto* child : renderPage->getChildren())
+                if (auto* vp = dynamic_cast<juce::Viewport*> (child))
+                    vps.push_back (vp);
+            REQUIRE (vps.size() == 2);
+            auto* matrixVp = vps[0]->getWidth() > vps[1]->getWidth() ? vps[0] : vps[1];
+            auto* content = matrixVp->getViewedComponent();
+            REQUIRE (content != nullptr);
+            REQUIRE (content->getNumChildComponents() >= 1);
+            auto* firstRow = content->getChildComponent (0);
+            REQUIRE (firstRow != nullptr);
+
+            const int previewW = renderPage->getOutputFileColumnWidth();
+            bool foundPreviewTooltipTarget = false;
+            for (auto* child : firstRow->getChildren())
+            {
+                if (auto* tc = dynamic_cast<juce::TooltipClient*> (child))
+                {
+                    if (child->getWidth() == previewW && tc->getTooltip().contains (".wav"))
+                    {
+                        foundPreviewTooltipTarget = true;
+                        CHECK (child->getWidth() < firstRow->getWidth());
+                    }
+                }
+            }
+            CHECK (foundPreviewTooltipTarget);
+        }
 
         // Scrolling anywhere inside the parameter matrix or outputs subwindow (not just on a row)
         // must scroll the corresponding viewport.
@@ -1447,6 +1507,8 @@ TEST_CASE ("RENDER tab visual snapshot", "[.renderpicture]")
         renderPage->refreshFromCircuit();
         CHECK (renderPage->getOutputsCount() == 9);
         CHECK (renderPage->getClippedOutputsCount() >= 2);
+        CHECK (renderPage->getOutputFileColumnWidth() >= 200);
+        CHECK (renderPage->getResultColumnWidth() <= 108);
 
         // Select a clean step in the sweep first, then jump to the first clipped capture in the sweep!
         renderPage->selectOutput (2, true);

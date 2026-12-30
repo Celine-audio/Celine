@@ -86,6 +86,8 @@ namespace Celine
         int getOutputsCount() const noexcept { return static_cast<int> (plannedEntries.size()); }
         int getSelectedOutputIndex() const noexcept { return processorRef.renderState.selectedOutputIndex; }
         int getClippedOutputsCount() const noexcept;
+        int getOutputFileColumnWidth() const noexcept;
+        int getResultColumnWidth() const noexcept;
         bool hasInvalidRows() const noexcept { return ! firstValidationError.isEmpty(); }
 
         const OfflineRender::Settings& getSettings() const noexcept { return processorRef.renderState.settings; }

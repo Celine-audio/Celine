@@ -139,6 +139,83 @@ namespace Celine
 
             return items.joinIntoString (", ") + " (" + juce::String (values.size()) + " steps)";
         }
+
+        juce::String formatRowFilePreview (const OfflineRender::TableRow& row,
+                                           const OfflineRender::RowExpansion* exp,
+                                           OfflineRender::OutputFormat fmt,
+                                           bool multiline = false)
+        {
+            if (exp == nullptr)
+                return {};
+
+            if (! exp->ok())
+                return exp->error;
+
+            const auto& entries = exp->entries;
+            std::set<juce::String> scratch;
+            const auto firstName = OfflineRender::uniqueOutputFileFromStem (
+                {}, entries.front().fileStem, fmt, scratch).getFileName();
+
+            if (entries.size() == 1)
+            {
+                if (! row.runResults.empty() && row.runResults.front() != nullptr && row.runResults.front()->ok())
+                    return row.runResults.front()->outputFile.getFileName();
+                return firstName;
+            }
+
+            const auto lastName = OfflineRender::uniqueOutputFileFromStem (
+                {}, entries.back().fileStem, fmt, scratch).getFileName();
+            return multiline
+                       ? (firstName + juce::String::fromUTF8 ("\n\xe2\x86\x92 ") + lastName)
+                       : (firstName + juce::String::fromUTF8 ("  \xe2\x86\x92  ") + lastName);
+        }
+
+        juce::String formatStaticRowResultText (const OfflineRender::TableRow& row,
+                                                const OfflineRender::RowExpansion* exp)
+        {
+            const bool invalid = exp != nullptr && ! exp->ok();
+            if (invalid)
+                return "INVALID";
+
+            const int plannedCount = (exp != nullptr && exp->ok())
+                                         ? static_cast<int> (exp->entries.size())
+                                         : 0;
+
+            bool anyDone = false, anyFailed = false;
+            float highestPeak = -144.0f;
+            int succeededCount = 0;
+
+            for (const auto& res : row.runResults)
+            {
+                if (res == nullptr)
+                    continue;
+                if (res->ok())
+                {
+                    anyDone = true;
+                    ++succeededCount;
+                    if (res->peakDb > highestPeak)
+                        highestPeak = res->peakDb;
+                }
+                else if (! res->cancelled)
+                {
+                    anyFailed = true;
+                }
+            }
+
+            if (anyFailed && ! anyDone)
+                return "FAILED";
+
+            if (anyDone)
+            {
+                if (succeededCount == 1 && plannedCount <= 1)
+                    return formatPeakDb (highestPeak) + " DB";
+
+                return juce::String (succeededCount) + "/" + juce::String (juce::jmax (plannedCount, succeededCount))
+                     + juce::String::fromUTF8 (" \xc2\xb7 ") + formatPeakDb (highestPeak) + " DB";
+            }
+
+            return juce::String (plannedCount) + (plannedCount == 1 ? " RUN" : " RUNS");
+        }
     } // namespace
 
     //==========================================================================
@@ -302,18 +379,25 @@ namespace Celine
         static MatrixLayout compute (int viewportWidth,
                                      const std::vector<SchematicModel::LiveControl>& controls,
                                      const std::vector<OfflineRender::TableRow>& rows,
+                                     const std::vector<OfflineRender::RowExpansion>& expansions,
+                                     OfflineRender::OutputFormat format,
                                      OfflineRender::LevelUnit levelUnit)
         {
             MatrixLayout m;
             constexpr int ordW = 34;
-            constexpr int resultW = 138;
             constexpr int actionsW = 52;
             constexpr int maxColW = 260;
+            constexpr int minPreviewColW = 200;
+            constexpr int maxPreviewColW = 360;
+            constexpr int minResultColW = 70;
+            constexpr int maxResultColW = 108;
 
             const auto hdrFont = Ui::spaced (Ui::medium (6.6f), 1.1f);
             const auto hintFont = Ui::mono (6.0f);
             const auto labelFont = Ui::medium (7.6f);
             const auto valFont = Ui::mono (7.4f);
+            const auto fileFont = Ui::mono (6.6f);
+            const auto resFont = Ui::mono (7.0f);
 
             const auto strW = [] (const juce::Font& f, const juce::String& s)
             {
@@ -367,30 +451,42 @@ namespace Celine
             inW = juce::jmin (200, inW);
             outW = juce::jmin (200, outW);
 
-            int minTotal = ordW + minLabelW + inW + outW + resultW + actionsW;
+            // 4. Content-aware width for OUTPUT FILE (always shown, never omitted on wider circuits).
+            int minPreviewW = juce::jmax (minPreviewColW, strW (hdrFont, "OUTPUT FILE") + 24);
+            for (size_t i = 0; i < rows.size(); ++i)
+            {
+                const auto* exp = i < expansions.size() ? &expansions[i] : nullptr;
+                const auto preview = formatRowFilePreview (rows[i], exp, format);
+                if (preview.isNotEmpty())
+                    minPreviewW = juce::jmax (minPreviewW, strW (fileFont, preview) + 22);
+            }
+            minPreviewW = juce::jmin (maxPreviewColW, minPreviewW);
+
+            // 5. Compact, content-aware width for RESULT (fits header and widest row status/peak).
+            int resultW = juce::jmax (minResultColW, strW (hdrFont, "RESULT") + 16);
+            for (size_t i = 0; i < rows.size(); ++i)
+            {
+                const auto* exp = i < expansions.size() ? &expansions[i] : nullptr;
+                const auto txt = formatStaticRowResultText (rows[i], exp);
+                if (txt.isNotEmpty())
+                    resultW = juce::jmax (resultW, strW (resFont, txt) + 16);
+            }
+            resultW = juce::jmin (maxResultColW, resultW);
+
+            int minTotal = ordW + minLabelW + inW + outW + minPreviewW + resultW + actionsW;
             for (const int cw : ctrlMinW)
                 minTotal += cw;
 
             const int targetW = juce::jmax (viewportWidth, minTotal);
             int extra = juce::jmax (0, targetW - minTotal);
 
-            // Distribute moderate breathing room to flex columns first.
+            // Distribute moderate breathing room to flex columns, then give any leftover width to OUTPUT FILE.
             const int flexCols = 1 + static_cast<int> (numControls);
-            const int bonusPerCol = juce::jmin (28, extra / juce::jmax (1, flexCols));
-            int labelW = minLabelW + bonusPerCol;
+            const int bonusPerCol = juce::jmin (24, extra / juce::jmax (1, flexCols));
+            const int labelW = minLabelW + bonusPerCol;
             extra -= bonusPerCol * flexCols;
 
-            // If >= 140 px remain (0..2 knob circuits), show the live OUTPUT FILE preview column.
-            int previewW = 0;
-            if (extra >= 140)
-            {
-                previewW = extra;
-                extra = 0;
-            }
-
-            const int extraEach = extra / juce::jmax (1, flexCols);
-            const int remainder = extra - extraEach * flexCols;
-            labelW += extraEach + remainder;
+            const int previewW = minPreviewW + extra;
 
             int x = 0;
             m.ordinal = { x, ordW };
@@ -401,7 +497,7 @@ namespace Celine
             m.controls.resize (numControls);
             for (size_t i = 0; i < numControls; ++i)
             {
-                m.controls[i] = { x, ctrlMinW[i] + bonusPerCol + extraEach };
+                m.controls[i] = { x, ctrlMinW[i] + bonusPerCol };
                 x += m.controls[i].w;
             }
 
@@ -542,8 +638,7 @@ namespace Celine
             const auto unitHint = OfflineRender::levelUnitLabel (page.processorRef.renderState.settings.levelUnit).toUpperCase();
             drawCol (layout.inGain, "IN", unitHint);
             drawCol (layout.outGain, "OUT", unitHint);
-            if (layout.previewFile.w > 0)
-                drawCol (layout.previewFile, "OUTPUT FILE", {});
+            drawCol (layout.previewFile, "OUTPUT FILE", {});
             drawCol (layout.result, "RESULT", {}, juce::Justification::centredRight);
             drawCol (layout.actions, {}, {});
 
@@ -633,8 +728,84 @@ namespace Celine
             std::unique_ptr<Ui::ClickAway> clickAway;
         };
 
+        /** Transparent child hit-target over non-editable columns (OUTPUT FILE, RESULT, Duplicate,
+            Delete) so Celine's TooltipWindow positions each tooltip right against that cell
+            instead of against the full-width MatrixRow. */
+        class HoverCell : public juce::Component,
+                          public juce::TooltipClient
+        {
+           public:
+            std::function<juce::String()> tooltipProvider;
+            std::function<void()> onClickDown;
+            std::function<void()> onClickUp;
+            std::function<void()> onHoverChanged;
+
+            HoverCell()
+            {
+                setWantsKeyboardFocus (false);
+                setOpaque (false);
+            }
+
+            ~HoverCell() override { clearCallbacks(); }
+
+            void clearCallbacks()
+            {
+                tooltipProvider = nullptr;
+                onClickDown = nullptr;
+                onClickUp = nullptr;
+                onHoverChanged = nullptr;
+            }
+
+            juce::String getTooltip() override
+            {
+                return tooltipProvider ? tooltipProvider() : juce::String();
+            }
+
+            void mouseEnter (const juce::MouseEvent&) override
+            {
+                if (onHoverChanged)
+                    onHoverChanged();
+            }
+
+            void mouseExit (const juce::MouseEvent&) override
+            {
+                if (onHoverChanged)
+                    onHoverChanged();
+            }
+
+            void mouseDown (const juce::MouseEvent& e) override
+            {
+                if (e.mods.isPopupMenu())
+                    return;
+                if (onClickDown)
+                    onClickDown();
+            }
+
+            void mouseUp (const juce::MouseEvent& e) override
+            {
+                if (e.mods.isPopupMenu())
+                    return;
+                if (onClickUp && getLocalBounds().contains (e.getPosition()))
+                    onClickUp();
+            }
+
+            void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
+            {
+                if (auto* vp = findParentComponentOfClass<juce::Viewport>())
+                {
+                    if (vp->useMouseWheelMoveIfNeeded (e.getEventRelativeTo (vp), wheel))
+                        return;
+                }
+                juce::Component::mouseWheelMove (e, wheel);
+            }
+        };
+
         ~MatrixRow() override
         {
+            previewCell.clearCallbacks();
+            resultCell.clearCallbacks();
+            dupCell.clearCallbacks();
+            delCell.clearCallbacks();
             for (auto& ed : editors)
                 if (ed != nullptr)
                     ed->clearCallbacks();
@@ -726,6 +897,87 @@ namespace Celine
                          OfflineRender::formatGainInUnit (liveInDb, true, unit, false), false);
             setupEditor (static_cast<int> (numControls) + 1, row.outputGainSpec,
                          OfflineRender::formatGainInUnit (liveOutDb, false, unit, false), false);
+
+            // Dedicated per-cell hover/tooltip targets so tooltips appear right beside each cell.
+            const auto selectThisRow = [this]
+            {
+                juce::Component::unfocusAllComponents();
+                page.selectPreview (static_cast<int> (rowIndex), 0);
+            };
+            const auto repaintThisRow = [this] { repaint(); };
+
+            previewCell.tooltipProvider = [this] () -> juce::String
+            {
+                const auto& r = page.processorRef.renderState.tableRows;
+                if (rowIndex >= r.size() || rowIndex >= page.rowExpansions.size())
+                    return {};
+                return formatRowFilePreview (r[rowIndex], &page.rowExpansions[rowIndex],
+                                             page.processorRef.renderState.settings.format, true);
+            };
+            previewCell.onClickDown = selectThisRow;
+            previewCell.onHoverChanged = repaintThisRow;
+            addAndMakeVisible (previewCell);
+
+            resultCell.tooltipProvider = [this] () -> juce::String
+            {
+                const auto& r = page.processorRef.renderState.tableRows;
+                if (rowIndex >= r.size() || rowIndex >= page.rowExpansions.size())
+                    return {};
+                const auto& exp = page.rowExpansions[rowIndex];
+                if (! exp.ok())
+                    return exp.error;
+                if (! r[rowIndex].runResults.empty() && r[rowIndex].runResults.front() != nullptr
+                    && r[rowIndex].runResults.front()->ok() && exp.entries.size() == 1)
+                {
+                    const auto& res = *r[rowIndex].runResults.front();
+                    return "Peak " + formatPeakDb (res.peakDb) + " dBFS, RMS " + formatPeakDb (res.rmsDb) + " dBFS";
+                }
+                return "Click to inspect this row's rendered output";
+            };
+            resultCell.onClickDown = selectThisRow;
+            resultCell.onHoverChanged = repaintThisRow;
+            addAndMakeVisible (resultCell);
+
+            dupCell.setMouseCursor (juce::MouseCursor::PointingHandCursor);
+            dupCell.tooltipProvider = [this] () -> juce::String
+            {
+                return page.isRendering() ? juce::String() : juce::String ("Duplicate this row");
+            };
+            dupCell.onHoverChanged = repaintThisRow;
+            dupCell.onClickUp = [this]
+            {
+                if (page.isRendering())
+                    return;
+                const size_t idx = rowIndex;
+                juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<RenderPage> (&page), idx]
+                {
+                    if (safe != nullptr)
+                        safe->duplicateRow (idx);
+                });
+            };
+            addAndMakeVisible (dupCell);
+
+            delCell.tooltipProvider = [this] () -> juce::String
+            {
+                if (page.isRendering())
+                    return {};
+                return page.processorRef.renderState.tableRows.size() > 1
+                           ? juce::String ("Remove this row")
+                           : juce::String ("At least one row is required (use RESET to restore live values)");
+            };
+            delCell.onHoverChanged = repaintThisRow;
+            delCell.onClickUp = [this]
+            {
+                if (page.isRendering() || page.processorRef.renderState.tableRows.size() <= 1)
+                    return;
+                const size_t idx = rowIndex;
+                juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<RenderPage> (&page), idx]
+                {
+                    if (safe != nullptr)
+                        safe->removeRow (idx);
+                });
+            };
+            addAndMakeVisible (delCell);
 
             refreshCellStyles();
         }
@@ -852,6 +1104,10 @@ namespace Celine
                 ed.applyColourToAllText (textCol, true);
             }
 
+            const bool canDelete = ! locked && rows.size() > 1;
+            dupCell.setMouseCursor (! locked ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+            delCell.setMouseCursor (canDelete ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+
             repaint();
         }
 
@@ -863,18 +1119,23 @@ namespace Celine
                 ed.setBounds (s.x + 2, 4, juce::jmax (1, s.w - 4), juce::jmax (1, h - 8));
             };
 
-            if (editors.empty())
-                return;
+            if (! editors.empty())
+            {
+                place (*editors[0], layout.label);
+                const size_t numControls = layout.controls.size();
+                for (size_t c = 0; c < numControls && (1 + c) < editors.size(); ++c)
+                    place (*editors[1 + c], layout.controls[c]);
 
-            place (*editors[0], layout.label);
-            const size_t numControls = layout.controls.size();
-            for (size_t c = 0; c < numControls && (1 + c) < editors.size(); ++c)
-                place (*editors[1 + c], layout.controls[c]);
+                if (1 + numControls < editors.size())
+                    place (*editors[1 + numControls], layout.inGain);
+                if (2 + numControls < editors.size())
+                    place (*editors[2 + numControls], layout.outGain);
+            }
 
-            if (1 + numControls < editors.size())
-                place (*editors[1 + numControls], layout.inGain);
-            if (2 + numControls < editors.size())
-                place (*editors[2 + numControls], layout.outGain);
+            previewCell.setBounds (layout.previewFile.x, 0, layout.previewFile.w, h);
+            resultCell.setBounds (layout.result.x, 0, layout.result.w, h);
+            dupCell.setBounds (duplicateArea());
+            delCell.setBounds (deleteArea());
         }
 
         void paint (juce::Graphics& g) override
@@ -962,7 +1223,6 @@ namespace Celine
 
             bool anyDone = false, anyFailed = false, anyOverZero = false, anyHeld = false;
             float highestPeak = -144.0f;
-            float highestRms = -144.0f;
             int succeededCount = 0;
 
             for (const auto& res : row.runResults)
@@ -974,10 +1234,7 @@ namespace Celine
                     anyDone = true;
                     ++succeededCount;
                     if (res->peakDb > highestPeak)
-                    {
                         highestPeak = res->peakDb;
-                        highestRms = res->rmsDb;
-                    }
                     if (res->peakOverZero)
                         anyOverZero = true;
                     if (res->heldSamples > 0)
@@ -1014,8 +1271,7 @@ namespace Celine
                 drawRule (c.x);
             drawRule (layout.inGain.x);
             drawRule (layout.outGain.x);
-            if (layout.previewFile.w > 0)
-                drawRule (layout.previewFile.x);
+            drawRule (layout.previewFile.x);
             drawRule (layout.result.x);
             drawRule (layout.actions.x);
 
@@ -1062,34 +1318,11 @@ namespace Celine
                       (runningThis || selected) ? Theme::accent() : Theme::phDim(),
                       juce::Justification::centred);
 
-            // 1.5 Optional OUTPUT FILE preview column (shown whenever there is spare horizontal room).
-            if (layout.previewFile.w > 0)
+            // 1.5 OUTPUT FILE preview column (always shown).
             {
-                juce::String filePreview;
-                if (hasExp && page.rowExpansions[rowIndex].ok())
-                {
-                    const auto& entries = page.rowExpansions[rowIndex].entries;
-                    const auto fmt = page.processorRef.renderState.settings.format;
-                    std::set<juce::String> scratch;
-                    const auto firstName = OfflineRender::uniqueOutputFileFromStem (
-                        {}, entries.front().fileStem, fmt, scratch).getFileName();
-                    if (entries.size() == 1)
-                    {
-                        filePreview = (anyDone && ! row.runResults.empty() && row.runResults.front() != nullptr && row.runResults.front()->ok())
-                                          ? row.runResults.front()->outputFile.getFileName()
-                                          : firstName;
-                    }
-                    else
-                    {
-                        const auto lastName = OfflineRender::uniqueOutputFileFromStem (
-                            {}, entries.back().fileStem, fmt, scratch).getFileName();
-                        filePreview = firstName + juce::String::fromUTF8 ("  \xe2\x86\x92  ") + lastName;
-                    }
-                }
-                else if (invalid)
-                {
-                    filePreview = page.rowExpansions[rowIndex].error;
-                }
+                const auto* exp = hasExp ? &page.rowExpansions[rowIndex] : nullptr;
+                const auto filePreview = formatRowFilePreview (
+                    row, exp, page.processorRef.renderState.settings.format);
 
                 g.setFont (Ui::mono (6.6f));
                 g.setColour (invalid ? Theme::danger().withAlpha (0.85f) : Theme::phDim());
@@ -1125,7 +1358,7 @@ namespace Celine
             {
                 if (succeededCount == 1 && plannedCount <= 1)
                 {
-                    resText = formatPeakDb (highestPeak) + " / " + formatPeakDb (highestRms) + " DB";
+                    resText = formatPeakDb (highestPeak) + " DB";
                 }
                 else
                 {
@@ -1171,32 +1404,12 @@ namespace Celine
             }
         }
 
-        void mouseMove (const juce::MouseEvent& e) override
+        void mouseMove (const juce::MouseEvent&) override
         {
-            if (page.isRendering())
-            {
-                setMouseCursor (juce::MouseCursor::NormalCursor);
-                return;
-            }
-
-            const auto p = e.getEventRelativeTo (this).getPosition();
-            const bool canDelete = page.processorRef.renderState.tableRows.size() > 1;
-            const bool onDup = duplicateArea().contains (p);
-            const bool onDel = canDelete && deleteArea().contains (p);
-
-            setMouseCursor ((onDup || onDel) ? juce::MouseCursor::PointingHandCursor
-                                             : juce::MouseCursor::NormalCursor);
-
-            if (onDup)
-                setTooltip ("Duplicate this row");
-            else if (deleteArea().contains (p))
-                setTooltip (canDelete ? "Remove this row"
-                                      : "At least one row is required (use RESET to restore live values)");
-            else if (rowIndex < page.rowExpansions.size() && ! page.rowExpansions[rowIndex].ok())
+            if (rowIndex < page.rowExpansions.size() && ! page.rowExpansions[rowIndex].ok())
                 setTooltip (page.rowExpansions[rowIndex].error);
             else
                 setTooltip ("Click a cell to edit values or ranges (e.g. 5-9-.5); click the row to inspect its rendered output");
-
             repaint();
         }
 
@@ -1205,40 +1418,8 @@ namespace Celine
             if (e.mods.isPopupMenu())
                 return;
 
-            const auto p = e.getEventRelativeTo (this).getPosition();
-            if (! duplicateArea().contains (p) && ! deleteArea().contains (p))
-            {
-                juce::Component::unfocusAllComponents();
-                page.selectPreview (static_cast<int> (rowIndex), 0);
-            }
-        }
-
-        void mouseUp (const juce::MouseEvent& e) override
-        {
-            if (page.isRendering() || e.mods.isPopupMenu())
-                return;
-
-            const auto p = e.getEventRelativeTo (this).getPosition();
-            if (duplicateArea().contains (p))
-            {
-                const size_t idx = rowIndex;
-                juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<RenderPage> (&page), idx]
-                {
-                    if (safe != nullptr)
-                        safe->duplicateRow (idx);
-                });
-                return;
-            }
-
-            if (deleteArea().contains (p) && page.processorRef.renderState.tableRows.size() > 1)
-            {
-                const size_t idx = rowIndex;
-                juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<RenderPage> (&page), idx]
-                {
-                    if (safe != nullptr)
-                        safe->removeRow (idx);
-                });
-            }
+            juce::Component::unfocusAllComponents();
+            page.selectPreview (static_cast<int> (rowIndex), 0);
         }
 
        private:
@@ -1341,6 +1522,10 @@ namespace Celine
         std::vector<std::unique_ptr<CellEditor>> editors;
         std::vector<bool> cellInvalid;
         std::vector<bool> cellIsRange;
+        HoverCell previewCell;
+        HoverCell resultCell;
+        HoverCell dupCell;
+        HoverCell delCell;
     };
 
     //==========================================================================
@@ -1382,6 +1567,8 @@ namespace Celine
 
             layout = MatrixLayout::compute (viewportWidth, page.cachedControls,
                                             page.processorRef.renderState.tableRows,
+                                            page.rowExpansions,
+                                            page.processorRef.renderState.settings.format,
                                             page.processorRef.renderState.settings.levelUnit);
 
             const auto& tableRows = page.processorRef.renderState.tableRows;
@@ -1440,6 +1627,8 @@ namespace Celine
         {
             layout = MatrixLayout::compute (viewportWidth, page.cachedControls,
                                             page.processorRef.renderState.tableRows,
+                                            page.rowExpansions,
+                                            page.processorRef.renderState.settings.format,
                                             page.processorRef.renderState.settings.levelUnit);
             const int rowsH = static_cast<int> (rows.size()) * matrixRowHeight;
             const int totalH = juce::jmax (juce::jmax (1, viewportHeight), rowsH);
@@ -1879,6 +2068,9 @@ namespace Celine
             if (id >= 1 && id <= OfflineRender::numOutputFormats)
             {
                 processorRef.renderState.settings.format = static_cast<OfflineRender::OutputFormat> (id - 1);
+                refreshMatrixColumnWidths();
+                if (matrixContent != nullptr)
+                    matrixContent->repaintRows();
                 refreshStatus();
                 repaint();
             }
@@ -2304,6 +2496,16 @@ namespace Celine
         return count;
     }
 
+    int RenderPage::getOutputFileColumnWidth() const noexcept
+    {
+        return matrixContent != nullptr ? matrixContent->getLayout().previewFile.w : 0;
+    }
+
+    int RenderPage::getResultColumnWidth() const noexcept
+    {
+        return matrixContent != nullptr ? matrixContent->getLayout().result.w : 0;
+    }
+
     void RenderPage::clearMatrixFocus()
     {
         if (matrixContent != nullptr)
@@ -2325,6 +2527,8 @@ namespace Celine
         const int rowsH = static_cast<int> (processorRef.renderState.tableRows.size()) * matrixRowHeight;
         const auto probeLayout = MatrixLayout::compute (matrixViewport->getWidth(), cachedControls,
                                                         processorRef.renderState.tableRows,
+                                                        rowExpansions,
+                                                        processorRef.renderState.settings.format,
                                                         processorRef.renderState.settings.levelUnit);
         const bool scrollsH = probeLayout.totalWidth > matrixViewport->getWidth();
         const int availH = juce::jmax (1, matrixViewport->getHeight() - (scrollsH ? matrixViewport->getScrollBarThickness() : 0));
@@ -2343,6 +2547,8 @@ namespace Celine
         const int rowsH = static_cast<int> (processorRef.renderState.tableRows.size()) * matrixRowHeight;
         const auto probeLayout = MatrixLayout::compute (matrixViewport->getWidth(), cachedControls,
                                                         processorRef.renderState.tableRows,
+                                                        rowExpansions,
+                                                        processorRef.renderState.settings.format,
                                                         processorRef.renderState.settings.levelUnit);
         const bool scrollsH = probeLayout.totalWidth > matrixViewport->getWidth();
         const int availH = juce::jmax (1, matrixViewport->getHeight() - (scrollsH ? matrixViewport->getScrollBarThickness() : 0));
@@ -3152,6 +3358,7 @@ namespace Celine
 
         if (matrixContent != nullptr)
             matrixContent->refreshStyles();
+        refreshMatrixColumnWidths();
         refreshActionStates();
         refreshStatus();
         startTimerHz (60);
@@ -3247,6 +3454,7 @@ namespace Celine
 
         if (matrixContent != nullptr)
             matrixContent->refreshStyles();
+        refreshMatrixColumnWidths();
         refreshActionStates();
         refreshStatus();
         startTimerHz (60);
@@ -3287,6 +3495,7 @@ namespace Celine
         activeRunToRow.clear();
         activeRunNames.clear();
         recomputeExpansions();
+        refreshMatrixColumnWidths();
 
         if (result != nullptr && result->ok())
         {
@@ -3298,6 +3507,7 @@ namespace Celine
 
         if (matrixContent != nullptr)
             matrixContent->refreshStyles();
+        refreshMatrixColumnWidths();
         refreshActionStates();
         refreshStatus();
         resized();
@@ -3373,6 +3583,7 @@ namespace Celine
 
         if (matrixContent != nullptr)
             matrixContent->refreshStyles();
+        refreshMatrixColumnWidths();
         refreshActionStates();
         refreshStatus();
         resized();
@@ -3599,6 +3810,8 @@ namespace Celine
             const int rowsH = static_cast<int> (processorRef.renderState.tableRows.size()) * matrixRowHeight;
             const auto probeLayout = MatrixLayout::compute (matrixViewport->getWidth(), cachedControls,
                                                             processorRef.renderState.tableRows,
+                                                            rowExpansions,
+                                                            processorRef.renderState.settings.format,
                                                             processorRef.renderState.settings.levelUnit);
             const bool scrollsH = probeLayout.totalWidth > matrixViewport->getWidth();
             const int vpAvailH = juce::jmax (1, matrixViewport->getHeight() - (scrollsH ? matrixViewport->getScrollBarThickness() : 0));
