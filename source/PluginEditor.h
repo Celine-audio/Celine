@@ -312,6 +312,9 @@ private:
     /** Asks for a preset folder the first time the plugin opens on this machine. */
     void offerPresetFolderOnFirstRun();
 
+    /** Warns once per machine that Bench is a SPICE simulation, not physical hardware proof. */
+    void showBenchDisclaimerOnFirstOpen();
+
     PluginProcessor& processorRef;
 
     /** Declared before the child components so it outlives them. */
@@ -595,6 +598,7 @@ private:
 
     /** Whether this window has considered the first-run preset question yet. */
     bool presetFolderChecked = false;
+    bool benchDisclaimerChecked = false;
 
     /** The preset question, while it is up. Null once answered. */
     juce::Component::SafePointer<juce::DocumentWindow> openPrompt;

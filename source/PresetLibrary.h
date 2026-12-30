@@ -37,6 +37,10 @@ public:
     bool hasBeenOffered() const;
     void markOffered();
 
+    /** Whether the Bench simulation disclaimer has been shown on this machine. Shown once. */
+    bool hasSeenBenchDisclaimer() const;
+    void markBenchDisclaimerShown();
+
     //==========================================================================
     /** The presets in the folder, in natural order. Not recursive. Empty when no folder
         is set. */

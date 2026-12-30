@@ -6157,7 +6157,7 @@ TEST_CASE ("SWEEP saves responses to draw over the next sweep, and shows, hides 
         CHECK (rowCount() == 2); // the latest run, and it saved
 
         REQUIRE (plugin.savedResponses.size() == 1);
-        CHECK (plugin.savedResponses[0].name == "Tone stack");
+        CHECK (plugin.savedResponses[0].name == "Tone stack T1");
 
         // Each row reads its phase beside its magnitude: the curve's, as the phase plot draws it.
         CHECK (std::isfinite (first->phaseAt (1000.0)));
@@ -6172,7 +6172,7 @@ TEST_CASE ("SWEEP saves responses to draw over the next sweep, and shows, hides 
         panel->setLive (measure (0.9f));
         CHECK (panel->save());
         REQUIRE (plugin.savedResponses.size() == 2);
-        CHECK (plugin.savedResponses[1].name == "Tone stack 2");
+        CHECK (plugin.savedResponses[1].name == "Tone stack T9");
         CHECK (plugin.savedResponses[1].colour != plugin.savedResponses[0].colour);
         CHECK (plots[0]->getOverlayCount() == 2);
 
@@ -6256,7 +6256,7 @@ TEST_CASE ("SWEEP saves responses to draw over the next sweep, and shows, hides 
 
         found.panel->remove (0);
         CHECK (plugin.savedResponses.size() == 1);
-        CHECK (plugin.savedResponses[0].name == "Tone stack 2");
+        CHECK (plugin.savedResponses[0].name == "Tone stack T9");
         CHECK (found.plots[0]->getOverlayCount() == 1);
 
         // Eight at most, one hue each.
@@ -6276,6 +6276,64 @@ TEST_CASE ("SWEEP saves responses to draw over the next sweep, and shows, hides 
     // Not in the document, nor the session.
     const auto document = plugin.createDocument().toXmlString();
     CHECK (! document.containsIgnoreCase ("response"));
+}
+
+TEST_CASE ("SWEEP control summary formats knob values like V5 T2 D7.3", "[bench]")
+{
+    using namespace SchematicModel;
+
+    SECTION ("unique initials format pots on a 0..10 scale")
+    {
+        Schematic s;
+        s.addElement (ElementType::Input, 0, 0);
+        const int v = s.addElement (ElementType::Potentiometer, 6, 0);
+        const int t = s.addElement (ElementType::Potentiometer, 14, 0);
+        const int d = s.addElement (ElementType::Potentiometer, 22, 0);
+        s.addElement (ElementType::Output, 28, 0);
+        s.addElement (ElementType::Ground, 6, 4);
+        s.addElement (ElementType::Ground, 14, 4);
+        s.addElement (ElementType::Ground, 22, 4);
+
+        s.findElement (v)->value = 10000.0; s.findElement (v)->label = "Volume"; s.findElement (v)->controlOrder = 1;
+        s.findElement (t)->value = 10000.0; s.findElement (t)->label = "Tone";   s.findElement (t)->controlOrder = 2;
+        s.findElement (d)->value = 10000.0; s.findElement (d)->label = "Drive";  s.findElement (d)->controlOrder = 3;
+
+        s.addWire ({ 2, 0 }, { 6, -2 });
+        s.addWire ({ 9, 0 }, { 14, -2 });
+        s.addWire ({ 17, 0 }, { 22, -2 });
+        s.addWire ({ 25, 0 }, { 26, 0 });
+
+        const auto built = buildCircuits (s, 48000.0, 1);
+        REQUIRE (built.isValid());
+        CHECK (Bench::formatControlSummary (built, s, { 0.5f, 0.2f, 0.73f }) == "V5 T2 D7.3");
+        CHECK (Bench::formatControlSummary (built, s, { 0.0f, 1.0f, 0.05f }) == "V0 T10 D0.5");
+    }
+
+    SECTION ("colliding initials lengthen only the clashing controls and handle switches")
+    {
+        Schematic s;
+        s.addElement (ElementType::Input, 0, 0);
+        const int p1 = s.addElement (ElementType::Potentiometer, 6, 0);
+        const int p2 = s.addElement (ElementType::Potentiometer, 14, 0);
+        const int sw = s.addElement (ElementType::Switch, 22, 0);
+        s.addElement (ElementType::Output, 28, 0);
+        s.addElement (ElementType::Ground, 6, 4);
+        s.addElement (ElementType::Ground, 14, 4);
+
+        s.findElement (p1)->value = 10000.0; s.findElement (p1)->label = "Tone";   s.findElement (p1)->controlOrder = 1;
+        s.findElement (p2)->value = 10000.0; s.findElement (p2)->label = "Treble"; s.findElement (p2)->controlOrder = 2;
+        s.findElement (sw)->label = "Bright"; s.findElement (sw)->controlOrder = 3;
+
+        s.addWire ({ 2, 0 }, { 6, -2 });
+        s.addWire ({ 9, 0 }, { 14, -2 });
+        s.addWire ({ 17, 0 }, { 22, -2 });
+        s.addWire ({ 22, 2 }, { 26, 0 });
+
+        const auto built = buildCircuits (s, 48000.0, 1);
+        REQUIRE (built.isValid());
+        CHECK (Bench::formatControlSummary (built, s, { 0.5f, 0.75f, 1.0f }) == "TO5 TR7.5 B:ON");
+        CHECK (Bench::formatControlSummary (built, s, { 0.5f, 0.75f, 0.0f }) == "TO5 TR7.5 B:OFF");
+    }
 }
 
 TEST_CASE ("BENCH's Live mode follows the knobs on WAVEFORM and OPERATING POINT, and off leaves them be", "[bench][ui]")

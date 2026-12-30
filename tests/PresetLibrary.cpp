@@ -140,6 +140,23 @@ TEST_CASE ("The first-run question is asked once, whatever the answer", "[preset
     CHECK (suggested.getFileName().contains (PresetLibrary::getProductName()));
 }
 
+TEST_CASE ("The Bench disclaimer is shown once per machine", "[presets]")
+{
+    TempFolder scratch;
+    const auto settings = settingsIn (scratch.folder);
+
+    {
+        PresetLibrary library (settings);
+        REQUIRE (! library.hasSeenBenchDisclaimer());
+
+        library.markBenchDisclaimerShown();
+        CHECK (library.hasSeenBenchDisclaimer());
+    }
+
+    PresetLibrary nextRun (settings);
+    CHECK (nextRun.hasSeenBenchDisclaimer());
+}
+
 TEST_CASE ("A preset picked off the menu loads through the ordinary document path", "[presets]")
 {
     TempFolder scratch;

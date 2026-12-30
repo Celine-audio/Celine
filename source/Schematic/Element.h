@@ -321,6 +321,7 @@ namespace SchematicModel
             {"LFO", 2, {{0, -2}, {0, 2}}, "V", "Amplitude", 0.0,
              "celine:lfo-sine|Sine|Starts at 0 V, rising;"
              "celine:lfo-triangle|Triangle|Starts at 0 V, rising;"
+             "celine:lfo-saw|Saw|Starts at 0 V, rising;"
              "celine:lfo-square|Square|Starts high",
              "Frequency", 0.0, false, "Hz"},
 

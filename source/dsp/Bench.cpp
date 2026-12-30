@@ -175,6 +175,112 @@ namespace Bench
         return curveAt(frequencies, phaseDegrees, hz);
     }
 
+    juce::String formatControlSummary(const SchematicModel::BuildResult& built,
+                                      const SchematicModel::Schematic& schematic,
+                                      const std::vector<float>& positions)
+    {
+        if (built.controls.empty())
+            return {};
+
+        // Split each control name into uppercase letters and an optional trailing number
+        // (e.g. "Knob 1" -> {"KNOB", "1"}, "Volume" -> {"VOLUME", ""}).
+        struct ParsedName
+        {
+            juce::String letters;
+            juce::String suffix;
+        };
+
+        std::vector<ParsedName> parsed;
+        parsed.reserve(built.controls.size());
+
+        for (const auto& control : built.controls)
+        {
+            const auto raw = control.name.trim();
+            int digitEnd = raw.length();
+            int digitStart = digitEnd;
+            while (digitStart > 0 && juce::CharacterFunctions::isDigit(raw[digitStart - 1]))
+                --digitStart;
+
+            const auto suffix = raw.substring(digitStart, digitEnd);
+            const auto head = raw.substring(0, digitStart);
+
+            juce::String letters;
+            for (int i = 0; i < head.length(); ++i)
+                if (juce::CharacterFunctions::isLetter(head[i]))
+                    letters << juce::String::charToString(juce::CharacterFunctions::toUpperCase(head[i]));
+
+            if (letters.isEmpty())
+                letters = control.kind == SchematicModel::LiveControl::Kind::Pot ? "K" : "S";
+
+            parsed.push_back({std::move(letters), std::move(suffix)});
+        }
+
+        // Start every label at 1 letter (+ trailing number if present) and lengthen only
+        // colliding labels until they separate (capped at 4 letters).
+        std::vector<int> prefixLen(parsed.size(), 1);
+        for (int len = 1; len < 4; ++len)
+        {
+            std::vector<bool> collides(parsed.size(), false);
+            bool any = false;
+
+            for (size_t i = 0; i < parsed.size(); ++i)
+            {
+                const auto tagI = parsed[i].letters.substring(0, prefixLen[i]) + parsed[i].suffix;
+                for (size_t j = i + 1; j < parsed.size(); ++j)
+                {
+                    const auto tagJ = parsed[j].letters.substring(0, prefixLen[j]) + parsed[j].suffix;
+                    if (tagI == tagJ)
+                    {
+                        collides[i] = true;
+                        collides[j] = true;
+                        any = true;
+                    }
+                }
+            }
+
+            if (! any)
+                break;
+
+            for (size_t i = 0; i < parsed.size(); ++i)
+                if (collides[i] && prefixLen[i] < parsed[i].letters.length())
+                    ++prefixLen[i];
+        }
+
+        juce::StringArray tokens;
+        for (size_t i = 0; i < built.controls.size(); ++i)
+        {
+            const auto& control = built.controls[i];
+            float pos = 0.5f;
+            if (i < positions.size())
+                pos = positions[i];
+            else if (const auto* part = schematic.findElement(control.primaryElementId()))
+                pos = part->getControlPosition();
+
+            const auto tag = parsed[i].letters.substring(0, prefixLen[i]) + parsed[i].suffix;
+
+            if (control.kind == SchematicModel::LiveControl::Kind::Switch)
+            {
+                const int stops = juce::jmax(2, control.positions);
+                const int stop = SchematicModel::Element::positionForValue(pos, stops);
+                const auto state = stops == 2 ? (stop == 1 ? juce::String("ON") : juce::String("OFF"))
+                                              : juce::String(stop + 1);
+                tokens.add(tag + ":" + state);
+            }
+            else
+            {
+                const int tenths = juce::roundToInt(juce::jlimit(0.0f, 1.0f, pos) * 100.0f);
+                const int whole = tenths / 10;
+                const int frac = tenths % 10;
+                const auto valueText = frac == 0 ? juce::String(whole)
+                                                 : juce::String(whole) + "." + juce::String(frac);
+                const bool needsSeparator = parsed[i].suffix.isNotEmpty();
+                tokens.add(tag + (needsSeparator ? ":" : "") + valueText);
+            }
+        }
+
+        return tokens.joinIntoString(" ");
+    }
+
     void setControls(const SchematicModel::BuildResult& built, Circuit& circuit,
                      const SchematicModel::Schematic& schematic, const std::vector<float>& positions)
     {
@@ -217,6 +323,7 @@ namespace Bench
         auto& circuit = *built.circuits.front();
 
         setControls(built, circuit, schematic, positions);
+        result.controlSummary = formatControlSummary(built, schematic, positions);
 
         // The synchronised sweep: L is chosen so that f1 L is whole, which is what makes every
         // harmonic of the sweep the sweep itself, shifted.

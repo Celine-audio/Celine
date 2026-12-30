@@ -34,7 +34,7 @@ namespace Celine
             Scope,
             MosfetN, MosfetP, PowerAmp,
             Probe,
-            LfoSine, LfoTriangle, LfoSquare, CurrentSource,
+            LfoSine, LfoTriangle, LfoSaw, LfoSquare, CurrentSource,
             Wire,
             count,
         };
@@ -52,7 +52,7 @@ namespace Celine
             "scope",
             "mosfet-n", "mosfet-p", "power-amp",
             "probe",
-            "lfo-sine", "lfo-triangle", "lfo-square", "current-source",
+            "lfo-sine", "lfo-triangle", "lfo-saw", "lfo-square", "current-source",
             "wire",
         };
 
@@ -464,6 +464,7 @@ namespace Celine
                 const auto id = getModelId(ElementType::LfoSource, model);
 
                 if (id == "celine:lfo-triangle") return (int) Asset::LfoTriangle;
+                if (id == "celine:lfo-saw")      return (int) Asset::LfoSaw;
                 if (id == "celine:lfo-square")   return (int) Asset::LfoSquare;
 
                 return (int) Asset::LfoSine;

@@ -60,9 +60,9 @@ namespace Celine
         /** CLEAR, or the latest run's cross: the page takes that run off the plots. */
         std::function<void()> onClear;
 
-        /** The name a saved response starts with (the preset's), and a short line saying how
-            it was measured (its level, in the bench's unit). */
-        std::function<juce::String()> suggestName;
+        /** The name a saved response starts with (the preset's plus its knob positions), and a
+            short line saying how it was measured (its level, in the bench's unit). */
+        std::function<juce::String (const Bench::Result&)> suggestName;
         std::function<juce::String (const Bench::Result&)> describe;
 
         /** The rows, rebuilt from the list. */

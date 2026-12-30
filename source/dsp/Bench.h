@@ -78,6 +78,9 @@ namespace Bench
             is suspect. */
         int heldSamples = 0;
 
+        /** Compact summary of the control positions this run was measured with, e.g. "V5 T2 D7.3". */
+        juce::String controlSummary;
+
         bool ok() const noexcept { return error.isEmpty() && ! frequencies.empty(); }
 
         /** Order n's level in dB at frequency f, interpolated on the log grid; NaN outside it. */
@@ -109,6 +112,12 @@ namespace Bench
 
     /** A phase to the whole degree: "-178°"; "--" when there is none. */
     juce::String formatDegrees(double degrees);
+
+    /** Formats the circuit's live controls and their positions into a compact label such as
+        "V5 T2 D7.3", for naming saved sweep responses. Empty when the sheet has no controls. */
+    juce::String formatControlSummary(const SchematicModel::BuildResult& built,
+                                      const SchematicModel::Schematic& schematic,
+                                      const std::vector<float>& positions);
 
     /** Sets each control of `built` to `positions[i]`, in the build's own order, or, past the
         end of `positions`, to where the control's first part stands on `schematic`. BENCH

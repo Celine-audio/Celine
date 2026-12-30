@@ -26,6 +26,8 @@ namespace
         {
             case Waveform::Triangle:
                 return turn < 0.25 ? 4.0 * turn : turn < 0.75 ? 2.0 - 4.0 * turn : 4.0 * turn - 4.0;
+            case Waveform::Saw:
+                return turn < 0.5 ? 2.0 * turn : 2.0 * turn - 2.0;
             case Waveform::Square:
                 return turn < 0.5 ? 1.0 : -1.0;
             case Waveform::Sine:
@@ -107,7 +109,7 @@ TEST_CASE("An LFO runs its waveform at its amplitude and frequency", "[sources][
     constexpr double amplitude = 1.5, frequency = 2.7;
 
     for (const double sampleRate : {44100.0, 2.0 * 96000.0, 4.0 * 48000.0})
-        for (const auto waveform : {Waveform::Sine, Waveform::Triangle, Waveform::Square})
+        for (const auto waveform : {Waveform::Sine, Waveform::Triangle, Waveform::Saw, Waveform::Square})
         {
             INFO("at " << sampleRate << " Hz, waveform " << static_cast<int>(waveform));
             auto circuit = lfoCircuit(amplitude, frequency, waveform, sampleRate);
@@ -124,10 +126,11 @@ TEST_CASE("An LFO runs its waveform at its amplitude and frequency", "[sources][
                 const double out = circuit->getNodeVoltage(circuit->getNodeIndex("lfo"));
                 const double turn = std::fmod(static_cast<double>(n) * frequency / sampleRate, 1.0);
 
-                // A square's edge falls between samples; on the sample at it, rounding may put
-                // the wave on either side.
-                const bool onAnEdge = waveform == Waveform::Square
-                                   && (std::abs(turn - 0.5) < 1.0e-6 || turn < 1.0e-6 || turn > 1.0 - 1.0e-6);
+                // A square's or saw's edge falls between samples; on the sample at it, rounding
+                // may put the wave on either side.
+                const bool onAnEdge = (waveform == Waveform::Square
+                                       && (std::abs(turn - 0.5) < 1.0e-6 || turn < 1.0e-6 || turn > 1.0 - 1.0e-6))
+                                   || (waveform == Waveform::Saw && std::abs(turn - 0.5) < 1.0e-6);
 
                 if (! onAnEdge)
                     worst = std::max(worst, std::abs(out - amplitude * expectedWave(waveform, turn)));
@@ -157,7 +160,7 @@ TEST_CASE("An LFO's samples are its waveform, sample for sample", "[sources][lfo
     constexpr double amplitude = 0.8, frequency = 7.3;
 
     for (const double sampleRate : {48000.0, 4.0 * 48000.0})
-        for (const auto waveform : {Waveform::Sine, Waveform::Triangle, Waveform::Square})
+        for (const auto waveform : {Waveform::Sine, Waveform::Triangle, Waveform::Saw, Waveform::Square})
         {
             INFO("at " << sampleRate << " Hz, waveform " << static_cast<int>(waveform));
             auto circuit = lfoCircuit(amplitude, frequency, waveform, sampleRate);
@@ -168,8 +171,9 @@ TEST_CASE("An LFO's samples are its waveform, sample for sample", "[sources][lfo
             {
                 const double out = circuit->process(0.0f);
                 const double turn = std::fmod(static_cast<double>(n) * frequency / sampleRate, 1.0);
-                const bool onAnEdge = waveform == Waveform::Square
-                                   && (std::abs(turn - 0.5) < 1.0e-6 || turn < 1.0e-6 || turn > 1.0 - 1.0e-6);
+                const bool onAnEdge = (waveform == Waveform::Square
+                                       && (std::abs(turn - 0.5) < 1.0e-6 || turn < 1.0e-6 || turn > 1.0 - 1.0e-6))
+                                   || (waveform == Waveform::Saw && std::abs(turn - 0.5) < 1.0e-6);
 
                 if (! onAnEdge)
                     worst = std::max(worst, std::abs(out - amplitude * expectedWave(waveform, turn)));
@@ -199,9 +203,9 @@ TEST_CASE("A varying source starts where its bias point was solved", "[sources][
         CHECK(circuit.process(0.0f) == Catch::Approx(2.0).margin(1.0e-6));
     }
 
-    SECTION("a sine or triangle LFO starts at 0 V, rising")
+    SECTION("a sine, triangle or saw LFO starts at 0 V, rising")
     {
-        for (const auto waveform : {Waveform::Sine, Waveform::Triangle})
+        for (const auto waveform : {Waveform::Sine, Waveform::Triangle, Waveform::Saw})
         {
             auto circuit = lfoCircuit(1.0, 10.0, waveform, sampleRate);
             CHECK(circuit->process(0.0f) == Catch::Approx(0.0).margin(1.0e-9));
@@ -361,9 +365,13 @@ TEST_CASE("Drawn sources build: the current source's arrow and every LFO wavefor
         CHECK_FALSE(buildCircuits(sheet, 48000.0, 1).isValid());
     }
 
-    SECTION("every LFO model reaches the engine as its own waveform")
+    SECTION("every LFO model reaches the engine as its own waveform in SINE TRI SAW SQUARE order")
     {
-        // An eighth of a turn in: the sine at 0.707, the triangle at 0.5, the square at 1.
+        // Order shown in the inspector: Sine, Triangle, Saw, Square.
+        const auto names = getModelChoices(ElementType::LfoSource);
+        REQUIRE(names == juce::StringArray{"Sine", "Triangle", "Saw", "Square"});
+
+        // An eighth of a turn in: the sine at 0.707, the triangle at 0.5, the saw at 0.25, the square at 1.
         constexpr double sampleRate = 48000.0, frequency = 6000.0;
         std::set<long> seen;
 
@@ -382,7 +390,10 @@ TEST_CASE("Drawn sources build: the current source's arrow and every LFO wavefor
             const double eighth = outputAfterSample(*built.circuits[0]);
 
             const auto id = getModelId(ElementType::LfoSource, m);
-            const auto expected = id == "celine:lfo-triangle" ? 0.5 : id == "celine:lfo-square" ? 1.0 : std::sqrt(0.5);
+            const auto expected = id == "celine:lfo-triangle" ? 0.5
+                                : id == "celine:lfo-saw"      ? 0.25
+                                : id == "celine:lfo-square"   ? 1.0
+                                                              : std::sqrt(0.5);
 
             INFO(id);
             CHECK(eighth == Catch::Approx(expected).margin(1.0e-6));
@@ -560,6 +571,30 @@ TEST_CASE("One Voltage source in the palette; the inspector makes it an LFO or a
             CHECK(part->type == ElementType::VoltageSource);
             CHECK(part->getPinPosition(1) == bottom);
         }
+
+        // LFO waveform dropdown keeps Sine, Triangle, Saw, Square order (not alphabetical).
+        kind->setSelectedId(2, juce::sendNotificationSync);
+        juce::ComboBox* waveformBox = nullptr;
+        std::function<void(juce::Component&)> findWaveform = [&](juce::Component& c)
+        {
+            if (auto* box = dynamic_cast<juce::ComboBox*>(&c);
+                box != nullptr && box != kind && box->isVisible())
+                waveformBox = box;
+
+            for (auto* child : c.getChildren())
+                findWaveform(*child);
+        };
+        findWaveform(*inspector);
+        REQUIRE(waveformBox != nullptr);
+        REQUIRE(waveformBox->getNumItems() == 4);
+        CHECK(waveformBox->getItemText(0) == "Sine");
+        CHECK(waveformBox->getItemText(1) == "Triangle");
+        CHECK(waveformBox->getItemText(2) == "Saw");
+        CHECK(waveformBox->getItemText(3) == "Square");
+
+        waveformBox->setSelectedItemIndex(2, juce::sendNotificationSync);
+        CHECK(getModelId(ElementType::LfoSource, sheet.findElement(sourceId)->modelIndex)
+              == "celine:lfo-saw");
     });
 }
 

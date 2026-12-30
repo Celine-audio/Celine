@@ -9,6 +9,7 @@ namespace
     // Keys in the settings file.
     const juce::String directoryKey { "presetDirectory" };
     const juce::String offeredKey { "presetDirectoryOffered" };
+    const juce::String benchDisclaimerKey { "benchDisclaimerShown" };
 
     /** Natural order, case-insensitive: "Bass 9" before "Bass 10". */
     struct PresetNameComparator
@@ -128,6 +129,19 @@ void PresetLibrary::markOffered()
 {
     juce::PropertiesFile file (settingsFile, makeSettingsOptions());
     file.setValue (offeredKey, true);
+    file.saveIfNeeded();
+}
+
+bool PresetLibrary::hasSeenBenchDisclaimer() const
+{
+    const juce::PropertiesFile file (settingsFile, makeSettingsOptions());
+    return file.getBoolValue (benchDisclaimerKey, false);
+}
+
+void PresetLibrary::markBenchDisclaimerShown()
+{
+    juce::PropertiesFile file (settingsFile, makeSettingsOptions());
+    file.setValue (benchDisclaimerKey, true);
     file.saveIfNeeded();
 }
 

@@ -88,6 +88,9 @@ namespace SchematicModel
             if (id == "celine:lfo-triangle")
                 return Circuit::Waveform::Triangle;
 
+            if (id == "celine:lfo-saw")
+                return Circuit::Waveform::Saw;
+
             if (id == "celine:lfo-square")
                 return Circuit::Waveform::Square;
 

@@ -971,6 +971,11 @@ void PluginEditor::timerCallback()
             presetFolderChecked = true;
             offerPresetFolderOnFirstRun();
         }
+        else if (workflow == Celine::Workflow::bench && ! benchDisclaimerChecked)
+        {
+            benchDisclaimerChecked = true;
+            showBenchDisclaimerOnFirstOpen();
+        }
         else
         {
             updates.poll();
@@ -1608,6 +1613,26 @@ void PluginEditor::offerPresetFolderOnFirstRun()
             if (choice == 0 && safe != nullptr)
                 safe->choosePresetFolder();
         });
+}
+
+void PluginEditor::showBenchDisclaimerOnFirstOpen()
+{
+    if (presets.hasSeenBenchDisclaimer())
+        return;
+
+    jassert (isShowing());
+
+    // Marked when shown: dismissing or pressing Escape counts as acknowledging it.
+    presets.markBenchDisclaimerShown();
+
+    openPrompt = Ui::showPrompt (
+        this, PresetLibrary::getProductName() + " bench", "Simulation disclaimer",
+        juce::String::fromUTF8 (
+            "C\xc3\xa9line is a SPICE simulator, not a physical test bench. Real circuits can behave "
+            "differently due to component tolerances, layout parasitics, and model limits.\n\n"
+            "Use Bench as a design aid, never as absolute proof. C\xc3\xa9line Audio assumes no liability "
+            "for any damage, injury, or loss resulting from circuits built or tested using this software."),
+        { "Understood" });
 }
 
 //==============================================================================
@@ -2273,39 +2298,15 @@ void PluginEditor::layOutToolbar (juce::Rectangle<int>& area)
 
 namespace
 {
-    /** What the masthead calls the plugin after the house mark. The mark already says
-        CÉLINE, and the product name is Celine, so LEAN's masthead would read "CÉLINE |
-        CELINE"; this one reads "CÉLINE | DESIGNER 2", the old wordmark's name and the version. */
-    const juce::String mastheadName { "DESIGNER 2" };
+    /** What the masthead calls the plugin after the house mark (see PluginHouseOverrides.h). */
+    const juce::String mastheadName { juce::String::fromUTF8 (CELINE_PLUGIN_MASTHEAD_TITLE) };
 
     juce::Font mastheadFont() { return Ui::spaced (Ui::heavy (15.0f), 3.0f); }
 }
 
 void PluginEditor::paintMasthead (juce::Graphics& g)
 {
-    // Ui::drawMasthead, line for line, with the name above rather than JucePlugin_Name:
-    // a rule under the band, the mark, a hairline, the name in heavy spaced capitals.
-    const auto width = (float) root.getWidth();
-    const auto height = (float) Celine::Theme::toolbarHeight;
-
-    g.setColour (Celine::Theme::phControl());
-    g.fillRect (0.0f, height - 1.0f, width, 1.0f);
-
-    auto x = 12.0f;
-
-    if (logo != nullptr)
-    {
-        logo->drawWithin (g, juce::Rectangle<float> (x, 0.0f, 78.0f, height).withSizeKeepingCentre (78.0f, 17.0f),
-                          juce::RectanglePlacement::centred, 1.0f);
-        x += 78.0f + 14.0f;
-    }
-
-    // The hairline between the mark and the name, matching Lean::drawMasthead.
-    g.setColour (Celine::Theme::phTrack());
-    g.fillRect (x, height * 0.5f - 9.0f, 1.0f, 18.0f);
-    x += 15.0f;
-
-    Ui::text (g, mastheadName, { x, 0.0f, width - x - 12.0f, height }, mastheadFont(), Celine::Theme::phInk());
+    Ui::drawMasthead (g, (float) root.getWidth(), (float) Celine::Theme::toolbarHeight, logo.get());
 }
 
 int PluginEditor::mastheadWidth()
@@ -2728,6 +2729,12 @@ void PluginEditor::showWorkflow (Celine::Workflow w)
 
     if (w == Workflow::design && ! benchOpen.isMoving() && canvas.isShowing())
         canvas.grabKeyboardFocus();
+
+    if (w == Workflow::bench && isShowing() && openPrompt == nullptr && ! benchDisclaimerChecked)
+    {
+        benchDisclaimerChecked = true;
+        showBenchDisclaimerOnFirstOpen();
+    }
 
     repaint();
 }

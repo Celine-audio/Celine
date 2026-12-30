@@ -1169,8 +1169,9 @@ namespace Celine
     }
 
     /** Fills the model dropdown, grouped as the table groups it and sorted naturally
-        (1N914 before 1N4148) within each group. Item ids stay `index + 1`. Group order is
-        the table's. */
+        (1N914 before 1N4148) within each group, except LFO waveforms which keep the
+        table's Sine / Triangle / Saw / Square order. Item ids stay `index + 1`. Group
+        order is the table's. */
     void ElementInspector::populateModelBox(const Element& part)
     {
         const auto choices = getModelChoices(part.type);
@@ -1182,7 +1183,8 @@ namespace Celine
 
         std::vector<int> order(static_cast<size_t>(choices.size()));
         std::iota(order.begin(), order.end(), 0);
-        std::sort(order.begin(), order.end(), byName);
+        if (part.type != ElementType::LfoSource)
+            std::sort(order.begin(), order.end(), byName);
 
         if (groups.isEmpty())
         {

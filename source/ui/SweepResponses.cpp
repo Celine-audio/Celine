@@ -316,8 +316,8 @@ namespace Celine
                 ++colour;
         }
 
-        // Named for the preset, numbered past any response of that name already.
-        const auto base = suggestName != nullptr ? suggestName() : juce::String ("Response");
+        // Named for the preset (and its knob values), numbered past any response of that name already.
+        const auto base = suggestName != nullptr ? suggestName (*live) : juce::String ("Response");
         auto name = base;
         for (int n = 2;; ++n)
         {

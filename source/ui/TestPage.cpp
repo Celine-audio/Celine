@@ -1210,10 +1210,13 @@ namespace Celine
             refreshReadouts();
         };
         responsesPanel.onClear = [this] { clearSweep(); };
-        responsesPanel.suggestName = [this]
+        responsesPanel.suggestName = [this] (const Bench::Result& r)
         {
             const auto name = processorRef.presetName.trim();
-            return name.isNotEmpty() ? name : juce::String ("Untitled sheet");
+            auto base = name.isNotEmpty() ? name : juce::String ("Untitled sheet");
+            if (r.controlSummary.isNotEmpty())
+                base << " " << r.controlSummary;
+            return base;
         };
         responsesPanel.describe = [this] (const Bench::Result& r)
         {
