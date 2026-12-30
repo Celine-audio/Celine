@@ -879,8 +879,7 @@ namespace SchematicModel
 
     //==========================================================================
 
-    BuildResult buildCircuits(const Schematic& schematic, double sampleRate, int channelCount,
-                              BuildOptions options)
+    BuildResult buildCircuits(const Schematic& schematic, double sampleRate, int channelCount)
     {
         BuildResult result;
 
@@ -911,7 +910,6 @@ namespace SchematicModel
         // Build and solve channel 0 once; additional channels are identical clones of the
         // prepared circuit (same topology, factorisation, DK matrices, and DC operating point).
         auto primary = std::make_unique<Circuit>();
-        primary->setFastMath(options.fastMath);
         std::vector<LiveControl> controls;
         int potOrdinal = 1, switchOrdinal = 1;
 

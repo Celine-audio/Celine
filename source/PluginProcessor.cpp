@@ -304,7 +304,7 @@ SchematicModel::BuildResult PluginProcessor::rebuildAt (int factor, PreparedOver
     // The expensive work (stamping, factorising, bias solve) happens here, off-lock, with
     // the old circuit still running. The circuit runs at the oversampled rate.
     const double rate = currentSampleRate * factor;
-    auto result = SchematicModel::buildCircuits (schematic, rate, channelCount, buildOptions);
+    auto result = SchematicModel::buildCircuits (schematic, rate, channelCount);
 
     // Model substitutions from the last load, put at the front of the build messages, and
     // what it has to say that is no problem (library models the sheet brought) after them.
@@ -1461,9 +1461,6 @@ juce::ValueTree PluginProcessor::createDocument()
     // Always written (unlike the build options, omitted at their defaults).
     document.setProperty (documentVersionProperty, getBuildVersion(), nullptr);
 
-    if (buildOptions.fastMath)
-        document.setProperty ("fastMath", true, nullptr);
-
     if (oversamplingFactor != 1)
         document.setProperty ("oversampling", oversamplingFactor, nullptr);
 
@@ -1485,8 +1482,7 @@ bool PluginProcessor::restoreDocument (const juce::ValueTree& document)
             return false;
 
         // Older sheets may carry removed options (capacitance, Early effect, Newton
-        // prediction switches); they are ignored.
-        buildOptions.fastMath = document.getProperty ("fastMath", false);
+        // prediction, fastMath switches); they are ignored.
 
         // Set before rebuilding, so the circuits are built at the right rate.
         const int documentFactor = normaliseOversamplingFactor (static_cast<int> (document.getProperty ("oversampling", 1)));

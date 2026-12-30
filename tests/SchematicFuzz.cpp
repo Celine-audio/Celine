@@ -184,7 +184,7 @@ TEST_CASE ("Any sheet either builds or says why", "[schematic][fuzz]")
 
         INFO ("trial " << trial << ", " << sheet.getElements().size() << " elements");
 
-        auto result = buildCircuits (sheet, 48000.0, 1, {});
+        auto result = buildCircuits (sheet, 48000.0, 1);
 
         if (result.isValid())
         {

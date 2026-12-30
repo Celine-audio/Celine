@@ -3410,26 +3410,3 @@ TEST_CASE("resetToOperatingPoint restores resting bias without allocating", "[ci
     CHECK(guard.allocations() == 0);
     CHECK(booster.getNodeVoltage("collector") == Catch::Approx(restingCollector).margin(1.0e-12));
 }
-
-TEST_CASE("Per-circuit FastMath does not clobber the global flag", "[circuit]")
-{
-    CircuitComponents::FastMath::setEnabled(false);
-
-    auto a = makeClipperWithDiode(Circuit::DiodeModel::silicon(), 1, 1);
-    auto b = makeClipperWithDiode(Circuit::DiodeModel::silicon(), 1, 1);
-    a.setFastMath(true);
-    b.setFastMath(false);
-
-    a.prepare(sampleRate);
-    b.prepare(sampleRate);
-
-    CHECK_FALSE(CircuitComponents::FastMath::isEnabled());
-
-    for (int i = 0; i < 64; ++i)
-    {
-        const float in = 0.5f * std::sin(0.1f * static_cast<float>(i));
-        CHECK(std::abs(a.process(in) - b.process(in)) < 1.0e-5f);
-    }
-
-    CHECK_FALSE(CircuitComponents::FastMath::isEnabled());
-}

@@ -1622,8 +1622,7 @@ void PluginEditor::showBenchDisclaimerOnFirstOpen()
 
     jassert (isShowing());
 
-    // Marked when shown: dismissing or pressing Escape counts as acknowledging it.
-    presets.markBenchDisclaimerShown();
+    const juce::Component::SafePointer<PluginEditor> safe (this);
 
     openPrompt = Ui::showPrompt (
         this, PresetLibrary::getProductName() + " bench", "Simulation disclaimer",
@@ -1632,7 +1631,12 @@ void PluginEditor::showBenchDisclaimerOnFirstOpen()
             "differently due to component tolerances, layout parasitics, and model limits.\n\n"
             "Use Bench as a design aid, never as absolute proof. C\xc3\xa9line Audio assumes no liability "
             "for any damage, injury, or loss resulting from circuits built or tested using this software."),
-        { "Understood" });
+        { "Understood", "Never show again" },
+        [safe] (int choice)
+        {
+            if (choice == 1 && safe != nullptr)
+                safe->presets.markBenchDisclaimerShown();
+        });
 }
 
 //==============================================================================
@@ -1866,27 +1870,6 @@ void PluginEditor::showSettingsMenu()
 
         menu.addItem (item);
     }
-
-    // --------------------------------------------------------------------------
-    // Fast maths: not an accuracy trade; whether it helps depends on the platform.
-    menu.addSeparator();
-    menu.addSectionHeader ("Performance");
-
-    juce::PopupMenu::Item fastMath ("Fast exp / log / pow");
-    fastMath.isTicked = processorRef.buildOptions.fastMath;
-    fastMath.setAction ([safe]
-    {
-        if (safe == nullptr)
-            return;
-
-        auto& option = safe->processorRef.buildOptions.fastMath;
-        option = ! option;
-
-        // Set at build time in the engine, so it needs a rebuild.
-        safe->rebuildCircuit();
-        safe->setStatus (option ? juce::String ("Fast exp / log / pow on.") : juce::String ("Fast exp / log / pow off."), false);
-    });
-    menu.addItem (fastMath);
 
     // --------------------------------------------------------------------------
     // Level display: gain, or dBu calibration levels.

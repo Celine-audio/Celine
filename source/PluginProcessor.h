@@ -116,9 +116,6 @@ public:
     /** Length of each half of the rebuild dip. */
     static constexpr double rebuildFadeSeconds = BypassFade::fadeSeconds;
 
-    /** Build settings, read at rebuild() time. Saved in the document. */
-    SchematicModel::BuildOptions buildOptions;
-
     /** See wasDocumentFromNewerBuild(). */
     bool documentFromNewerBuild = false;
 
@@ -375,7 +372,7 @@ private:
         restoreDocument(). */
     std::mutex schematicReplacedLock;
 
-    /** Guards `schematic`, `presetName`, `presetFile`, `buildOptions`, `oversamplingFactor`
+    /** Guards `schematic`, `presetName`, `presetFile`, `oversamplingFactor`
         and `messageControls` against concurrent host-thread getStateInformation /
         setStateInformation calls. Recursive because state entry points call createDocument
         / restoreDocument / rebuildAt. */

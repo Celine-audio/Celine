@@ -33,7 +33,6 @@
 #include "dsp/OperatingPoint.h"
 
 #include <CelineEngine/Circuits.h>
-#include <CelineEngine/Components/FastMath.h>
 #include <CelineEngine/Profiling.h>
 
 #include <catch2/catch_test_macros.hpp>
@@ -858,25 +857,19 @@ TEST_CASE ("Engine diagnostics: phase breakdown", "[.diagnostics]")
 
 TEST_CASE ("Engine diagnostics: circuit cost", "[.diagnostics]")
 {
-    for (const bool fast : { false, true })
+    std::printf ("\n--- exact libm ---\n");
+
+    for (const auto& subject : subjects())
     {
-        CircuitComponents::FastMath::setEnabled (fast);
-        std::printf ("\n--- %s ---\n", fast ? "fast exp / log / pow" : "exact libm");
+        auto made = subject.make (diagnosticsRate);
+        if (made.circuit == nullptr)
+            continue;
 
-        for (const auto& subject : subjects())
-        {
-            auto made = subject.make (diagnosticsRate);
-            if (made.circuit == nullptr)
-                continue;
-
-            const auto cost = measure (*made.circuit, subject.level);
-            std::printf ("%-44s %8.1f ticks %7.1f ns %5.2f it  (n %d, m %d, terms %d)\n", subject.name.c_str(),
-                         cost.ticksPerSample, cost.nanosecondsPerSample, cost.iterationsPerSample,
-                         made.circuit->getSystemSize(), made.circuit->getPortCount(), made.circuit->getLinearTermCount());
-        }
+        const auto cost = measure (*made.circuit, subject.level);
+        std::printf ("%-44s %8.1f ticks %7.1f ns %5.2f it  (n %d, m %d, terms %d)\n", subject.name.c_str(),
+                     cost.ticksPerSample, cost.nanosecondsPerSample, cost.iterationsPerSample,
+                     made.circuit->getSystemSize(), made.circuit->getPortCount(), made.circuit->getLinearTermCount());
     }
-
-    CircuitComponents::FastMath::setEnabled (false);
 }
 
 TEST_CASE ("Engine diagnostics: iteration counts", "[.diagnostics]")

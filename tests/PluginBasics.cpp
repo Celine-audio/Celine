@@ -1,7 +1,6 @@
 #include "helpers/test_helpers.h"
 #include <PluginEditor.h>
 #include <PluginProcessor.h>
-#include <CelineEngine/Components/FastMath.h>
 #include <Schematic/ExampleSchematics.h>
 #include <ui/ControlStrip.h>
 #include <ui/EditorPanels.h>
@@ -3034,69 +3033,25 @@ TEST_CASE ("An oversampling factor from a document is a power of two in range", 
     }
 }
 
-TEST_CASE ("Fast exp / log / pow does not change the output", "[plugin][schematic]")
-{
-    using namespace SchematicModel;
-
-    Schematic sheet;
-    const auto names = Examples::getNames();
-    REQUIRE (names.size() > 0);
-    Examples::load (sheet, 0);
-
-    auto render = [&sheet] (BuildOptions options)
-    {
-        auto built = buildCircuits (sheet, 48000.0, 1, options);
-        REQUIRE (built.isValid());
-
-        auto& circuit = *built.circuits[0];
-        std::vector<float> out;
-        double phase = 0.0;
-
-        for (int i = 0; i < 4000; ++i)
-        {
-            out.push_back (circuit.process (0.4f * (float) std::sin (phase)));
-            phase += 2.0 * juce::MathConstants<double>::pi * 440.0 / 48000.0;
-        }
-
-        return out;
-    };
-
-    const auto reference = render ({});
-
-    // Fast maths is accurate to 3e-10 relative, four orders inside the Newton tolerance.
-    BuildOptions fast;
-    fast.fastMath = true;
-    const auto withFastMath = render (fast);
-
-    REQUIRE (withFastMath.size() == reference.size());
-
-    for (size_t i = 0; i < reference.size(); ++i)
-        REQUIRE (std::abs (withFastMath[i] - reference[i]) < 1.0e-5f);
-
-    CircuitComponents::FastMath::setEnabled (false);
-}
-
 TEST_CASE ("Performance settings travel with the document", "[plugin]")
 {
     PluginProcessor plugin;
 
     CHECK (plugin.oversamplingFactor == 1);
-    CHECK (! plugin.buildOptions.fastMath);
 
     // An untouched sheet writes none of these properties.
     CHECK (! plugin.createDocument().hasProperty ("oversampling"));
 
-    plugin.buildOptions.fastMath = true;
     plugin.oversamplingFactor = 16;
 
-    const auto document = plugin.createDocument();
+    auto document = plugin.createDocument();
+    // Legacy fastMath flags from older sheets load cleanly and are dropped on the next save.
+    document.setProperty ("fastMath", true, nullptr);
 
     PluginProcessor loaded;
     REQUIRE (loaded.restoreDocument (document));
     CHECK (loaded.oversamplingFactor == 16);
-    CHECK (loaded.buildOptions.fastMath);
-
-    CircuitComponents::FastMath::setEnabled (false);
+    CHECK (! loaded.createDocument().hasProperty ("fastMath"));
 }
 
 TEST_CASE ("Changing oversampling while audio is running is safe", "[plugin]")

@@ -215,16 +215,6 @@ namespace SchematicModel
     };
 
     //==========================================================================
-    /** Build settings beyond the drawing. Changing one needs a rebuild. None may reduce
-        accuracy. */
-    struct BuildOptions
-    {
-        /** Use approximations of exp, log and pow (about 3e-10 relative error). Faster on
-            some platforms, slightly slower on Apple Silicon. */
-        bool fastMath = false;
-    };
-
-    //==========================================================================
     /** The engine's model for each diode, BJT, JFET and MOSFET of Element.h's table, by
         index: the other half of each of those model lists, extended with it. Anything else,
         a user model's index included, falls back to model 0's. What a part builds with, its
@@ -238,6 +228,5 @@ namespace SchematicModel
     //==========================================================================
     /** Turns a drawing into circuits. Pin meanings come from Element.h's table. Message
         thread: allocates and solves a DC operating point per channel. */
-    BuildResult buildCircuits(const Schematic& schematic, double sampleRate, int channelCount,
-                              BuildOptions options = {});
+    BuildResult buildCircuits(const Schematic& schematic, double sampleRate, int channelCount);
 } // namespace SchematicModel

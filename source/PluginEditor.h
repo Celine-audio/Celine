@@ -312,7 +312,8 @@ private:
     /** Asks for a preset folder the first time the plugin opens on this machine. */
     void offerPresetFolderOnFirstRun();
 
-    /** Warns once per machine that Bench is a SPICE simulation, not physical hardware proof. */
+    /** Warns that Bench is a SPICE simulation, not physical hardware proof, until the user
+        chooses "Never show again". */
     void showBenchDisclaimerOnFirstOpen();
 
     PluginProcessor& processorRef;
