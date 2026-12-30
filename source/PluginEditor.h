@@ -146,18 +146,17 @@ private:
         as far as tracesOpen has got. */
     void placeTraces();
 
-    /** Shows DESIGN, BENCH or PLAY: the sheet and its panels, the sheet in a pane beside
-        the bench, or the amp. DESIGN and BENCH slide into each other (benchOpen); PLAY
-        comes and goes at once. */
+    /** Shows DESIGN, BENCH, RENDER or PLAY: the sheet and its panels, the sheet in a pane beside
+        the bench, or a full-page workflow (RENDER / PLAY). DESIGN and BENCH slide into each other
+        (benchOpen); RENDER and PLAY cover the page at once. */
     void showWorkflow (Celine::Workflow);
 
-    /** The sheet, DESIGN's panels, BENCH and RENDER, as far as benchOpen / renderOpen
-        have got. DESIGN <-> BENCH/RENDER slides smoothly from the right edge while the
-        drawing glides into the left pane; BENCH <-> RENDER cross-fades cleanly in place. */
+    /** The sheet, DESIGN's panels and BENCH, as far as benchOpen has got. DESIGN <-> BENCH
+        slides smoothly from the right edge while the drawing glides into the left pane. */
     void placeSheetAndBench();
 
-    /** Compact build-warning console shown at the bottom-right on BENCH and RENDER when
-        the schematic has unbuilt edits or the last build failed. */
+    /** Compact build-warning console shown at the top of BENCH's schematic pane when the
+        schematic has unbuilt edits or the last build failed. */
     void placeSidePaneNotice();
     void refreshSidePaneNotice();
 
@@ -529,17 +528,17 @@ private:
     Celine::ControlStrip controlStrip;
 
     /** DESIGN | BENCH | RENDER | PLAY beside the masthead, and the pages besides the sheet.
-        PLAY covers the page while it is in front; BENCH and RENDER share it with the sheet's pane. */
+        RENDER and PLAY cover the page while in front; BENCH shares it with the sheet's pane. */
     Celine::WorkflowTabs workflowTabs;
     Celine::PlayPage playPage;
     Celine::TestPage testPage;
     Celine::RenderPage renderPage;
 
-    /** The edge between BENCH/RENDER's sheet and the side panel, dragged to give either more room. */
+    /** The edge between BENCH's sheet and the side panel, dragged to give either more room. */
     Celine::PaneDivider benchDivider;
 
-    /** Bottom-right console pill on BENCH and RENDER warning when the circuit has unbuilt
-        changes or the last build failed. */
+    /** Top-of-pane console card on BENCH warning when the circuit has unbuilt changes or
+        the last build failed. */
     class SidePaneBuildNotice : public juce::Component
     {
        public:
@@ -583,25 +582,12 @@ private:
     // follows what it shows, the trace window opening, and the floating actions.
     Celine::Motion::Tween inspectorHeight { -1.0f }, tracesOpen { 1.0f }, actionsOpen;
 
-    /** 0 on DESIGN, 1 when that side-pane page (BENCH or RENDER) is open. */
-    Celine::Motion::Tween benchOpen, renderOpen;
+    /** 0 on DESIGN, 1 on BENCH: how far BENCH's side panel has slid in. */
+    Celine::Motion::Tween benchOpen;
 
-    /** True while directly cross-fading between BENCH and RENDER (no horizontal slide). */
-    bool sidePaneCrossFade = false;
-
-    static constexpr bool isSidePaneWorkflow (Celine::Workflow w) noexcept
+    static constexpr bool isFullPageWorkflow (Celine::Workflow w) noexcept
     {
-        return w == Celine::Workflow::bench || w == Celine::Workflow::render;
-    }
-
-    float sidePaneAmount() const noexcept
-    {
-        return juce::jlimit (0.0f, 1.0f, benchOpen.get() + renderOpen.get());
-    }
-
-    bool isSidePaneMoving() const noexcept
-    {
-        return benchOpen.isMoving() || renderOpen.isMoving();
+        return w == Celine::Workflow::play || w == Celine::Workflow::render;
     }
 
     /** 0 closed, 1 open: how far the model library has slid in. */

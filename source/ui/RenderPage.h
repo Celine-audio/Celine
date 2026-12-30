@@ -6,19 +6,23 @@
 #include "Motion.h"
 
 #include <atomic>
+#include <functional>
 #include <memory>
+#include <vector>
 
 namespace Celine
 {
     //==========================================================================
-    /** RENDER: offline audio file renderer in LEAN grammar, matching BENCH's visual
-        language and slide-in behaviour beside the schematic pane.
+    /** RENDER: full-page offline audio renderer in LEAN grammar (matching PLAY's full-window
+        footprint).
 
-        Loads any supported audio file (via button or drag-and-drop), shows its waveform
-        with channel-selection awareness, lets the user configure output format, sample
-        rate, oversampling, channel layout (L, R, L+R sum, or Stereo), tail length, gain
-        staging, and cabinet IR, and renders asynchronously with live progress and waveform
-        reveal animations. */
+        Everything lives on a single page with no sub-tabs:
+        - Left rail: audio file source, output format / sample rate / oversampling / channel
+          routing, signal options (tail, IN / OUT unit, cabinet IR), and an inline build-status
+          warning card whenever the circuit has unbuilt changes or failed to build.
+        - Right column: 4-cell KPI strip over an editable parameter matrix (supporting single
+          values, comma lists, and stepped ranges such as "5-9-.5" across knobs, switches, and
+          gains) directly above the live Input / Rendered Output waveform visualiser. */
     class RenderPage : public juce::Component,
                        public juce::FileDragAndDropTarget,
                        private juce::Timer
@@ -27,27 +31,64 @@ namespace Celine
         explicit RenderPage (PluginProcessor&);
         ~RenderPage() override;
 
-        /** Cancels and joins any running background inspect or render worker. */
+        /** Cancels and joins any running background inspect, single-render, or batch worker. */
         void stop();
 
-        /** The schematic was rebuilt or replaced: refresh cabinet availability and staleness. */
-        void sheetChanged();
+        /** The schematic was rebuilt or replaced: refresh cabinet availability and matrix
+            columns. When `newSheet` is true (a different preset or blank sheet loaded), resets
+            the parameter matrix to one row matching the new circuit's live controls. */
+        void sheetChanged (bool newSheet = false);
 
-        /** Triggers the subtle entrance settle animation when the RENDER tab is opened. */
+        /** Synchronises the matrix columns and initial row with the live circuit when entering
+            the RENDER page. */
+        void refreshFromCircuit();
+
+        /** Updates the inline build-status warning card at the bottom of the left rail. */
+        void setBuildNotice (bool failed, bool pending, const juce::String& detail);
+
+        /** Triggers the subtle entrance settle animation when the RENDER page opens. */
         void triggerLaunchAnimation();
 
         /** Loads an audio file asynchronously (also used by tests and drag-and-drop). */
         void loadAudioFile (const juce::File& file);
 
-        /** Starts rendering to `outputFile` directly without opening a dialog (also for tests). */
-        void startRenderToFile (const juce::File& outputFile);
+        /** Matrix editing API (used by UI buttons and tests). */
+        void addLiveRow (const juce::String& customLabel = {});
+        void duplicateRow (size_t rowIndex);
+        void removeRow (size_t rowIndex);
+        void resetTableToLive();
 
-        bool isRendering() const noexcept { return renderWorker != nullptr; }
+        /** Programmatically sets one cell's text: col -1 = label, 0..N-1 = live control index,
+            N = input gain, N+1 = output gain (in the active LevelUnit). */
+        void setCellText (size_t rowIndex, int columnIndex, const juce::String& text);
+
+        /** Switches the IN/OUT calibration unit (dBFS or dBu) and converts existing table cells. */
+        void setLevelUnit (OfflineRender::LevelUnit unit);
+
+        /** Selects which expanded output item (0..N-1) is displayed in the waveform visualiser. */
+        void selectOutput (int outputIndex, bool scrollIntoView = false);
+
+        /** Jumps to and selects the next rendered output that exceeded 0 dBFS. */
+        void selectNextClippedOutput();
+
+        /** Selects the first rendered output belonging to `rowIndex` (and optional `runIndex`). */
+        void selectPreview (int rowIndex, int runIndex = 0);
+
+        /** Starts a single-file render directly without opening a dialog (also for tests). */
+        void startSingleRenderToFile (const juce::File& outputFile);
+
+        /** Starts a multi-run render directly into `directory` without opening a dialog. */
+        void startBatchRenderToDirectory (const juce::File& directory);
+
+        bool isRendering() const noexcept { return renderWorker != nullptr || batchWorker != nullptr; }
         bool isLoadingFile() const noexcept { return inspectWorker != nullptr; }
+        int getTotalPlannedRuns() const noexcept { return totalPlannedRuns; }
+        int getOutputsCount() const noexcept { return static_cast<int> (plannedEntries.size()); }
+        int getSelectedOutputIndex() const noexcept { return processorRef.renderState.selectedOutputIndex; }
+        int getClippedOutputsCount() const noexcept;
+        bool hasInvalidRows() const noexcept { return ! firstValidationError.isEmpty(); }
 
         const OfflineRender::Settings& getSettings() const noexcept { return processorRef.renderState.settings; }
-
-        /** What the top-bar status line currently reads. */
         const juce::String& getStatusText() const noexcept { return status; }
 
         void paint (juce::Graphics&) override;
@@ -55,34 +96,63 @@ namespace Celine
         void resized() override;
         void visibilityChanged() override;
         void lookAndFeelChanged() override;
+        void mouseDown (const juce::MouseEvent&) override;
+        void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
         // FileDragAndDropTarget
         bool isInterestedInFileDrag (const juce::StringArray& files) override;
         void fileDragEnter (const juce::StringArray& files, int x, int y) override;
-        void fileDragExit (const juce::StringArray& files) override;
+        void fileDragExit (const juce::StringArray&) override;
         void filesDropped (const juce::StringArray& files, int x, int y) override;
 
        private:
         struct InspectWorker;
         struct RenderWorker;
+        struct BatchWorker;
+        struct MatrixLayout;
+        class SyncViewport;
+        class MatrixHeader;
+        class MatrixRow;
+        class MatrixContent;
+        class OutputsListContent;
+        class SyntaxHelpContent;
 
         void timerCallback() override;
         void browseForInputFile();
-        void browseAndRender();
+        void triggerPrimaryRender();
+        void browseAndRenderSingle (const OfflineRender::BatchEntry& entry);
+        void browseAndRenderBatch();
         void cancelRender();
-        void inspectFinished (std::shared_ptr<const OfflineRender::SourceInfo>, uint64_t generation);
-        void renderFinished (std::shared_ptr<const OfflineRender::Result>, uint64_t generation);
 
+        void inspectFinished (std::shared_ptr<const OfflineRender::SourceInfo>, uint64_t generation);
+        void singleRenderFinished (size_t rowIndex, std::shared_ptr<const OfflineRender::Result>, uint64_t generation);
+        void batchItemFinished (size_t runIndex, std::shared_ptr<const OfflineRender::Result>, uint64_t generation);
+        void batchFinished (std::shared_ptr<const OfflineRender::BatchResult>, uint64_t generation);
+
+        OfflineRender::TableRow makeLiveRow (const juce::String& customLabel = {}) const;
+        void ensureAtLeastOneRow();
+        void recomputeExpansions();
+        void clearMatrixFocus();
+        void rebuildMatrix();
+        void refreshMatrixColumnWidths();
+        void syncOutputsList();
+        void showSyntaxHelp();
         void syncControlsFromState();
         void refreshCabinetToggle();
-        void refreshStatus();
+        void refreshPreviewButtons();
         void refreshActionStates();
+        void refreshStatus();
+        void moveFocusFromCell (size_t rowIndex, int colIndex, bool backwards);
+        void setActiveCellPreview (const juce::String& text);
 
         bool hasActiveCabinet (juce::String* filenameOut = nullptr) const;
         juce::String channelRoutingSummary() const;
         juce::String outputSpecSummary() const;
+        std::shared_ptr<const OfflineRender::Result> currentPreviewResult() const;
+        juce::String currentPreviewLabel() const;
 
         void drawKpiBar (juce::Graphics&, juce::Rectangle<int> area) const;
+        void drawBuildNoticeCard (juce::Graphics&, juce::Rectangle<int> area) const;
         void drawEmptyDropZone (juce::Graphics&, juce::Rectangle<int> area) const;
         void drawWaveformPane (juce::Graphics&,
                                juce::Rectangle<int> area,
@@ -94,32 +164,68 @@ namespace Celine
 
         PluginProcessor& processorRef;
 
-        // Top-bar actions
+        // Top-bar primary RENDER / CANCEL button
         juce::TextButton renderButton { "RENDER" };
-        juce::TextButton revealButton { "REVEAL" };
 
-        // Source controls
+        // Left-rail source controls
         juce::TextButton loadButton { "LOAD AUDIO FILE" };
         juce::TextButton dropChooseButton { "CHOOSE AUDIO FILE" };
 
-        // Output & signal controls
+        // Matrix toolbar controls
+        juce::TextButton addRowButton { "+ ROW" };
+        juce::TextButton resetRowsButton { "RESET" };
+        juce::TextButton batchRevealButton { "OPEN FOLDER" };
+        juce::TextButton syntaxHelpButton { "?" };
+
+        // Waveform output reveal + right-side outputs list panel
+        juce::TextButton revealButton { "REVEAL" };
+        juce::TextButton jumpClippedButton;
+        juce::Viewport outputsViewport;
+        std::unique_ptr<OutputsListContent> outputsList;
+
+        // Matrix sticky header + scrollable table body
+        std::unique_ptr<MatrixHeader> matrixHeader;
+        std::unique_ptr<MatrixContent> matrixContent;
+        std::unique_ptr<SyncViewport> matrixViewport;
+
+        // Output & signal controls (left rail)
         juce::ComboBox formatBox;
         juce::ComboBox sampleRateBox;
         Ui::Segments oversamplingSegments;
         Ui::Segments channelSegments;
         Ui::NumberBox tailBox;
-        Ui::Toggle gainsToggle { "Apply plugin gains" };
+        Ui::Segments levelUnitSegments;
         Ui::Toggle cabinetToggle { "Include cabinet IR" };
 
         std::unique_ptr<juce::FileChooser> fileChooser;
 
+        // Cached control list & row expansions
+        std::vector<SchematicModel::LiveControl> cachedControls;
+        std::vector<OfflineRender::RowExpansion> rowExpansions;
+        std::vector<OfflineRender::BatchEntry> plannedEntries;
+        int totalPlannedRuns = 0;
+        juce::String firstValidationError;
+        juce::String activeCellHint;
+
+        // Build warning notice (bottom of left rail when pending or failed)
+        bool buildFailed = false;
+        bool buildPending = false;
+        juce::String buildNoticeDetail;
+        std::unique_ptr<juce::Drawable> noticeIcon;
+
         // Background workers
         std::unique_ptr<InspectWorker> inspectWorker;
         std::unique_ptr<RenderWorker> renderWorker;
+        std::unique_ptr<BatchWorker> batchWorker;
         uint64_t inspectGeneration = 0;
         uint64_t renderGeneration = 0;
+        uint64_t batchGeneration = 0;
 
         std::atomic<float> renderProgress { 0.0f };
+        std::atomic<int> batchActiveIndex { -1 };
+        std::atomic<float> batchItemProgress { 0.0f };
+        std::vector<size_t> activeRunToRow;
+        std::vector<juce::String> activeRunNames;
         OfflineRender::LiveOverview liveOverview;
         OfflineRender::WaveformOverview cachedLiveOverview;
 
@@ -129,6 +235,7 @@ namespace Celine
         Motion::Tween outputRevealTween { 1.0f };
         Motion::Tween dropHoverTween { 0.0f };
         float displayProgress = 0.0f;
+        float displayBatchItemProgress = 0.0f;
         bool draggingFiles = false;
         double renderStartMs = 0.0;
 
@@ -141,11 +248,13 @@ namespace Celine
 
         // Layout geometry
         juce::Rectangle<int> topBar, titleArea, statusArea;
-        juce::Rectangle<int> leftRail, kpiBar, mainWell;
+        juce::Rectangle<int> leftRail, kpiBar, matrixCard, waveformWell;
         juce::Rectangle<int> sourceHeader, fileMetaArea;
         juce::Rectangle<int> outputHeader, formatRow, rateRow, osLabelRow, osRow, channelLabelRow, channelRow, channelNoteRow;
-        juce::Rectangle<int> signalHeader, tailRow, gainsRow, gainsNoteRow, cabinetRow;
+        juce::Rectangle<int> signalHeader, tailRow, levelUnitLabelRow, levelUnitRow, cabinetRow, buildNoticeArea;
+        juce::Rectangle<int> matrixToolbar, matrixHeaderArea, matrixBodyArea, matrixFooter;
         juce::Rectangle<int> inputHeader, inputPlotArea, outputHeaderBar, outputPlotArea;
+        juce::Rectangle<int> outputsPanel, outputsHeader, outputsBodyArea;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RenderPage)
     };

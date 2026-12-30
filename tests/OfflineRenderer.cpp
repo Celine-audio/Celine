@@ -514,23 +514,27 @@ TEST_CASE ("RENDER tab integrates into PluginEditor beside the schematic pane", 
         CHECK (formatBox->getItemText (6) == "WAV 24-bit");
         CHECK (formatBox->getItemText (7) == "WAV 32-bit float");
 
-        // Switch to RENDER: RenderPage visible beside canvas, TestPage hidden.
+        // Switch to RENDER: full-page workflow (covers page like PLAY; hides canvas, TestPage, ControlStrip).
         tabs->setWorkflow (Celine::Workflow::render, juce::sendNotificationSync);
         CHECK (plugin.workflow == static_cast<int> (Celine::Workflow::render));
         CHECK (renderPage->isVisible());
         CHECK_FALSE (testPage->isVisible());
-        CHECK (canvas->isVisible());
-        CHECK (renderPage->getWidth() >= 600);
-        CHECK (renderPage->getHeight() >= 400);
+        CHECK_FALSE (canvas->isVisible());
+        if (strip != nullptr)
+            CHECK_FALSE (strip->isVisible());
+        CHECK (renderPage->getWidth() >= 1100);
+        CHECK (renderPage->getHeight() >= 650);
 
         // Switch directly RENDER -> BENCH -> RENDER -> PLAY -> DESIGN.
         tabs->setWorkflow (Celine::Workflow::bench, juce::sendNotificationSync);
         CHECK (testPage->isVisible());
         CHECK_FALSE (renderPage->isVisible());
+        CHECK (canvas->isVisible());
 
         tabs->setWorkflow (Celine::Workflow::render, juce::sendNotificationSync);
         CHECK (renderPage->isVisible());
         CHECK_FALSE (testPage->isVisible());
+        CHECK_FALSE (canvas->isVisible());
 
         tabs->setWorkflow (Celine::Workflow::play, juce::sendNotificationSync);
         CHECK_FALSE (renderPage->isVisible());
@@ -580,6 +584,705 @@ TEST_CASE ("RENDER tab integrates into PluginEditor beside the schematic pane", 
 }
 
 //==============================================================================
+TEST_CASE ("OfflineRender batch naming, deduplication, and multi-setting rendering", "[render]")
+{
+    ScopedTempDir tmp;
+
+    // 1. formatControlSnapshot disambiguates colliding initials and formats pots & switches.
+    {
+        auto makeCtrl = [] (SchematicModel::LiveControl::Kind kind, const char* name, int id, int positions)
+        {
+            SchematicModel::LiveControl c;
+            c.kind = kind;
+            c.name = name;
+            c.elementIds = { id };
+            c.positions = positions;
+            return c;
+        };
+
+        std::vector<SchematicModel::LiveControl> controls {
+            makeCtrl (SchematicModel::LiveControl::Kind::Pot, "Drive", 1, 2),
+            makeCtrl (SchematicModel::LiveControl::Kind::Pot, "Depth", 2, 2),
+            makeCtrl (SchematicModel::LiveControl::Kind::Pot, "Volume", 3, 2),
+            makeCtrl (SchematicModel::LiveControl::Kind::Switch, "Boost", 4, 2),
+            makeCtrl (SchematicModel::LiveControl::Kind::Switch, "Mode", 5, 3)
+        };
+
+        const auto snap = OfflineRender::formatControlSnapshot (controls, { 0.73f, 0.5f, 1.0f, 1.0f, 0.5f });
+        CHECK (snap == "DR7.3 DE5 V10 B:ON M:2");
+    }
+
+    // 2. uniqueBatchOutputFile keeps decimal dots and deduplicates case-insensitively.
+    {
+        std::set<juce::String> used;
+        const auto in = tmp.dir.getChildFile ("riff.wav");
+        const auto f1 = OfflineRender::uniqueBatchOutputFile (in, tmp.dir, "V5 T2 D7.3", OfflineRender::OutputFormat::wav24, used);
+        const auto f2 = OfflineRender::uniqueBatchOutputFile (in, tmp.dir, "v5 t2 d7.3", OfflineRender::OutputFormat::wav24, used);
+        const auto f3 = OfflineRender::uniqueBatchOutputFile (in, tmp.dir, "V5 T2 D7.3", OfflineRender::OutputFormat::wav24, used);
+        CHECK (f1.getFileName() == "riff_V5_T2_D7.3.wav");
+        CHECK (f2.getFileName() == "riff_v5_t2_d7.3_2.wav");
+        CHECK (f3.getFileName() == "riff_V5_T2_D7.3_3.wav");
+    }
+
+    // 3. End-to-end batch rendering on a potentiometer divider: 3 distinct positions + duplicate name + >0 dBFS.
+    SchematicModel::Schematic sheet;
+    {
+        using namespace SchematicModel;
+        const int inId = sheet.addElement (ElementType::Input, 0, 2);
+        const int potId = sheet.addElement (ElementType::Potentiometer, 8, 4);
+        const int outId = sheet.addElement (ElementType::Output, 18, 4);
+        const int gndId = sheet.addElement (ElementType::Ground, 8, 10);
+
+        auto* pot = sheet.findElement (potId);
+        REQUIRE (pot != nullptr);
+        pot->label = "Level";
+        pot->value = 10000.0;
+        pot->setControlPosition (0.5f);
+
+        // Pot pins: 0 = pin 1 (top, {0,-2}), 1 = wiper ({3,0}), 2 = pin 3 (bottom, {0,2}).
+        sheet.addWire (sheet.findElement (inId)->getPinPosition (0), pot->getPinPosition (0));
+        sheet.addWire (pot->getPinPosition (1), sheet.findElement (outId)->getPinPosition (0));
+        sheet.addWire (pot->getPinPosition (2), sheet.findElement (gndId)->getPinPosition (0));
+    }
+
+    const int potId = [&]
+    {
+        for (const auto& el : sheet.getElements())
+            if (el.type == SchematicModel::ElementType::Potentiometer)
+                return el.id;
+        return -1;
+    }();
+    REQUIRE (potId >= 0);
+
+    constexpr double rate = 48000.0;
+    constexpr int frames = 2400;
+    juce::AudioBuffer<float> sine (1, frames);
+    for (int i = 0; i < frames; ++i)
+        sine.setSample (0, i, static_cast<float> (0.5 * std::sin (2.0 * std::numbers::pi * 440.0 * static_cast<double> (i) / rate)));
+    const auto inFile = writeWav (tmp.dir.getChildFile ("take.wav"), sine, rate);
+
+    const auto outDir = tmp.dir.getChildFile ("batch-out");
+
+    OfflineRender::Settings baseSettings;
+    baseSettings.format = OfflineRender::OutputFormat::wav32f;
+    baseSettings.channelLayout = OfflineRender::ChannelLayout::left;
+    baseSettings.oversamplingFactor = 1;
+    baseSettings.tailSeconds = 0.0;
+    baseSettings.applyGains = true;
+    baseSettings.includeCabinet = false;
+
+    std::vector<OfflineRender::BatchEntry> entries (4);
+    entries[0].name = "Low";
+    entries[0].controlValues = { { potId, 0.2f } };
+    entries[1].name = "Mid";
+    entries[1].controlValues = { { potId, 0.6f } };
+    entries[2].name = "Mid"; // deliberate duplicate name -> must not overwrite entries[1]
+    entries[2].controlValues = { { potId, 1.0f } };
+    entries[3].name = "Hot";
+    entries[3].controlValues = { { potId, 1.0f } };
+    entries[3].outputGainDb = 12.0; // 0.5 * 4.0 = 2.0 linear -> > 0 dBFS
+
+    std::atomic<int> activeIdx { -1 };
+    std::atomic<float> itemProg { 0.0f };
+    int callbackCount = 0;
+
+    const auto batch = OfflineRender::renderBatch (
+        sheet, inFile, outDir, baseSettings, entries, &activeIdx, &itemProg,
+        [&] (size_t idx, const OfflineRender::Result& r)
+        {
+            CHECK (idx == static_cast<size_t> (callbackCount));
+            CHECK (r.ok());
+            ++callbackCount;
+        });
+
+    INFO ("batch error: " << batch.error);
+    REQUIRE (batch.ok());
+    CHECK (callbackCount == 4);
+    CHECK (batch.succeeded == 4);
+    CHECK (batch.failed == 0);
+    CHECK (batch.overZeroCount == 1);
+    CHECK (activeIdx.load() == -1);
+    REQUIRE (batch.itemResults.size() == 4);
+
+    // Every entry got a distinct file and monotonically increasing RMS matching pot & gain.
+    CHECK (batch.itemResults[0].outputFile.getFileName() == "take_Low.wav");
+    CHECK (batch.itemResults[1].outputFile.getFileName() == "take_Mid.wav");
+    CHECK (batch.itemResults[2].outputFile.getFileName() == "take_Mid_2.wav");
+    CHECK (batch.itemResults[3].outputFile.getFileName() == "take_Hot.wav");
+    CHECK (batch.itemResults[3].peakOverZero);
+
+    std::array<float, 4> rms {};
+    for (size_t i = 0; i < 4; ++i)
+    {
+        REQUIRE (batch.itemResults[i].outputFile.existsAsFile());
+        double r = 0.0;
+        int bits = 0;
+        const auto decoded = readAudio (batch.itemResults[i].outputFile, r, bits);
+        REQUIRE (decoded.getNumSamples() == frames);
+        rms[i] = rmsOf (decoded, 0, 0, frames);
+    }
+
+    CHECK (rms[0] < rms[1]);
+    CHECK (rms[1] < rms[2]);
+    CHECK (rms[2] < rms[3]);
+    CHECK (rms[1] / rms[0] == Catch::Approx (3.0f).margin (0.08f));
+    CHECK (rms[2] / rms[0] == Catch::Approx (5.0f).margin (0.12f));
+
+    // 4. Cancellation after the first item stops early without rendering remaining entries.
+    const auto cancelDir = tmp.dir.getChildFile ("batch-cancel");
+    int doneBeforeCancel = 0;
+    const auto cancelled = OfflineRender::renderBatch (
+        sheet, inFile, cancelDir, baseSettings, entries, nullptr, nullptr,
+        [&] (size_t, const OfflineRender::Result& r)
+        {
+            if (r.ok())
+                ++doneBeforeCancel;
+        },
+        [&] { return doneBeforeCancel >= 1; });
+
+    CHECK (cancelled.cancelled);
+    CHECK_FALSE (cancelled.ok());
+    CHECK (cancelled.succeeded == 1);
+}
+
+//==============================================================================
+TEST_CASE ("OfflineRender parses numeric ranges, switch specs, and matrix Cartesian products", "[render]")
+{
+    // 1. User's canonical stepped range syntax: 5-9-.5 -> 5, 5.5, 6, ..., 9
+    {
+        const auto r = OfflineRender::parseNumericRangeSpec ("5-9-.5", 0.0, 10.0, 5.0, 1.0, true);
+        REQUIRE (r.ok());
+        REQUIRE (r.values.size() == 9);
+        for (size_t i = 0; i < 9; ++i)
+            CHECK (r.values[i] == Catch::Approx (5.0 + 0.5 * static_cast<double> (i)));
+    }
+
+    // 2. Default step, descending ranges, non-exact end, mixed list + range, percentages, empty default.
+    {
+        const auto defStep = OfflineRender::parseNumericRangeSpec ("5-9", 0.0, 10.0, 5.0);
+        REQUIRE (defStep.ok());
+        CHECK (defStep.values == std::vector<double> { 5, 6, 7, 8, 9 });
+
+        const auto desc = OfflineRender::parseNumericRangeSpec ("9-5-2", 0.0, 10.0, 5.0);
+        REQUIRE (desc.ok());
+        CHECK (desc.values == std::vector<double> { 9, 7, 5 });
+
+        const auto nonExact = OfflineRender::parseNumericRangeSpec ("5-9-1.5", 0.0, 10.0, 5.0);
+        REQUIRE (nonExact.ok());
+        CHECK (nonExact.values == std::vector<double> { 5.0, 6.5, 8.0 });
+
+        const auto mixed = OfflineRender::parseNumericRangeSpec ("0, 5-7-1, 10", 0.0, 10.0, 5.0);
+        REQUIRE (mixed.ok());
+        CHECK (mixed.values == std::vector<double> { 0, 5, 6, 7, 10 });
+
+        const auto pct = OfflineRender::parseNumericRangeSpec ("50%-100%-25%", 0.0, 10.0, 5.0, 1.0, true);
+        REQUIRE (pct.ok());
+        CHECK (pct.values == std::vector<double> { 5.0, 7.5, 10.0 });
+
+        const auto wordForm = OfflineRender::parseNumericRangeSpec ("2 to 6 step 2", 0.0, 10.0, 5.0);
+        REQUIRE (wordForm.ok());
+        CHECK (wordForm.values == std::vector<double> { 2, 4, 6 });
+
+        const auto emptyDefault = OfflineRender::parseNumericRangeSpec ("   ", 0.0, 10.0, 7.3);
+        REQUIRE (emptyDefault.ok());
+        CHECK (emptyDefault.values == std::vector<double> { 7.3 });
+    }
+
+    // 3. Negative dB gain ranges (-12-12-6, -12--6-3, -12..12:6, single -6).
+    {
+        const auto g1 = OfflineRender::parseNumericRangeSpec ("-12-12-6", -40.0, 40.0, 0.0, 3.0);
+        REQUIRE (g1.ok());
+        CHECK (g1.values == std::vector<double> { -12, -6, 0, 6, 12 });
+
+        const auto g2 = OfflineRender::parseNumericRangeSpec ("-12--6-3", -40.0, 40.0, 0.0, 3.0);
+        REQUIRE (g2.ok());
+        CHECK (g2.values == std::vector<double> { -12, -9, -6 });
+
+        const auto g3 = OfflineRender::parseNumericRangeSpec ("-12..12:6", -40.0, 40.0, 0.0, 3.0);
+        REQUIRE (g3.ok());
+        CHECK (g3.values == std::vector<double> { -12, -6, 0, 6, 12 });
+
+        const auto g4 = OfflineRender::parseNumericRangeSpec ("-6", -40.0, 40.0, 0.0, 3.0);
+        REQUIRE (g4.ok());
+        CHECK (g4.values == std::vector<double> { -6 });
+    }
+
+    // 4. Error handling: zero/negative step, out of bounds, garbage, >101 steps.
+    {
+        CHECK_FALSE (OfflineRender::parseNumericRangeSpec ("5-9-0", 0.0, 10.0, 5.0).ok());
+        CHECK_FALSE (OfflineRender::parseNumericRangeSpec ("5-9--1", 0.0, 10.0, 5.0).ok());
+        CHECK_FALSE (OfflineRender::parseNumericRangeSpec ("5-12", 0.0, 10.0, 5.0).ok());
+        CHECK_FALSE (OfflineRender::parseNumericRangeSpec ("abc", 0.0, 10.0, 5.0).ok());
+        CHECK_FALSE (OfflineRender::parseNumericRangeSpec ("5-9-", 0.0, 10.0, 5.0).ok());
+        CHECK_FALSE (OfflineRender::parseNumericRangeSpec ("0-10-.01", 0.0, 10.0, 5.0).ok());
+    }
+
+    // 5. Switch spec parsing (2-position and 3-position).
+    {
+        const auto s2 = OfflineRender::parseSwitchSpec ("OFF, ON", 2, 0);
+        REQUIRE (s2.ok());
+        CHECK (s2.values == std::vector<double> { 0, 1 });
+
+        const auto sAll = OfflineRender::parseSwitchSpec ("ALL", 2, 0);
+        REQUIRE (sAll.ok());
+        CHECK (sAll.values == std::vector<double> { 0, 1 });
+
+        const auto s3 = OfflineRender::parseSwitchSpec ("1-3", 3, 0);
+        REQUIRE (s3.ok());
+        CHECK (s3.values == std::vector<double> { 0, 1, 2 });
+
+        const auto s3Off = OfflineRender::parseSwitchSpec ("OFF", 3, 0, 1);
+        REQUIRE (s3Off.ok());
+        CHECK (s3Off.values == std::vector<double> { 1 });
+
+        CHECK_FALSE (OfflineRender::parseSwitchSpec ("4", 3, 0).ok());
+        CHECK_FALSE (OfflineRender::parseSwitchSpec ("MAYBE", 2, 0).ok());
+    }
+
+    // 6. TableRow Cartesian expansion & smart naming.
+    {
+        auto makeCtrl = [] (SchematicModel::LiveControl::Kind kind, const char* name, int id, int positions)
+        {
+            SchematicModel::LiveControl c;
+            c.kind = kind;
+            c.name = name;
+            c.elementIds = { id };
+            c.positions = positions;
+            return c;
+        };
+
+        std::vector<SchematicModel::LiveControl> controls {
+            makeCtrl (SchematicModel::LiveControl::Kind::Pot, "Volume", 10, 2),
+            makeCtrl (SchematicModel::LiveControl::Kind::Pot, "Tone", 20, 2),
+            makeCtrl (SchematicModel::LiveControl::Kind::Switch, "Boost", 30, 2)
+        };
+
+        OfflineRender::TableRow row;
+        row.label = "Lead";
+        row.controlSpecs[10] = "7";
+        row.controlSpecs[20] = "5-9-2"; // 5, 7, 9 (3)
+        row.controlSpecs[30] = "ALL";   // OFF, ON (2)
+        row.inputGainSpec = "0";
+        row.outputGainSpec = "-6";
+
+        const auto exp = OfflineRender::expandTableRow (
+            row, 0, controls, { 0.5f, 0.5f, 0.0f }, 0.0, 0.0, true, 256,
+            OfflineRender::LevelUnit::dbfs, "Diode Clipper");
+        REQUIRE (exp.ok());
+        REQUIRE (exp.entries.size() == 6);
+        CHECK (exp.entries[0].name == "Lead T5 B:OFF");
+        CHECK (exp.entries[0].fileStem == "Lead - V7 T5 B_OFF - IN0dBFS OUT-6dBFS");
+        CHECK (exp.entries[5].fileStem == "Lead - V7 T9 B_ON - IN0dBFS OUT-6dBFS");
+        CHECK (exp.entries[0].sourceRowIndex == 0);
+
+        // Blank label defaults to schematic name: "<Schematic> - <All knobs> - <IN/OUT>" always.
+        OfflineRender::TableRow defaultLabelRow;
+        defaultLabelRow.controlSpecs[10] = "7";
+        defaultLabelRow.controlSpecs[20] = "5";
+        defaultLabelRow.controlSpecs[30] = "OFF";
+        defaultLabelRow.inputGainSpec = "0";
+        defaultLabelRow.outputGainSpec = "-6";
+        const auto expDef = OfflineRender::expandTableRow (
+            defaultLabelRow, 0, controls, { 0.5f, 0.5f, 0.0f }, 0.0, 0.0, true, 256,
+            OfflineRender::LevelUnit::dbfs, "EVH 5150 III");
+        REQUIRE (expDef.ok());
+        REQUIRE (expDef.entries.size() == 1);
+        CHECK (expDef.entries[0].fileStem == "EVH 5150 III - V7 T5 B_OFF - IN0dBFS OUT-6dBFS");
+
+        // dBu conversions match PluginProcessor's calibration and appear at the end of filenames.
+        CHECK (OfflineRender::gainDbToUnit (0.0, true, OfflineRender::LevelUnit::dbu) == Catch::Approx (PluginProcessor::inputGainToDbu (0.0)));
+        CHECK (OfflineRender::gainDbToUnit (-6.0, false, OfflineRender::LevelUnit::dbu) == Catch::Approx (PluginProcessor::outputGainToDbu (-6.0)));
+        CHECK (OfflineRender::unitToGainDb (12.0, true, OfflineRender::LevelUnit::dbu) == Catch::Approx (12.0 - PluginProcessor::fullScaleSineDbu()));
+        CHECK (OfflineRender::unitToGainDb (12.0, false, OfflineRender::LevelUnit::dbu) == Catch::Approx (PluginProcessor::fullScaleSineDbu() - 12.0));
+
+        OfflineRender::TableRow dbuRow = defaultLabelRow;
+        dbuRow.label = "Clean";
+        dbuRow.inputGainSpec = "+12";
+        dbuRow.outputGainSpec = "+6";
+        const auto expDbu = OfflineRender::expandTableRow (
+            dbuRow, 0, controls, { 0.5f, 0.5f, 0.0f }, 0.0, 0.0, true, 256,
+            OfflineRender::LevelUnit::dbu, "EVH 5150 III");
+        REQUIRE (expDbu.ok());
+        CHECK (expDbu.entries[0].fileStem == "Clean - V7 T5 B_OFF - IN+12dBu OUT+6dBu");
+
+        // appendSettingsToFile always appends " - <Knobs> - <IN/OUT>" without duplicating.
+        const auto customOut = juce::File ("/tmp/My Custom Take.wav");
+        const auto withTag = OfflineRender::appendSettingsToFile (customOut, expDbu.entries[0].settingsTag, OfflineRender::OutputFormat::wav24);
+        CHECK (withTag.getFileName() == "My Custom Take - V7 T5 B_OFF - IN+12dBu OUT+6dBu.wav");
+        const auto noDup = OfflineRender::appendSettingsToFile (withTag, expDbu.entries[0].settingsTag, OfflineRender::OutputFormat::wav24);
+        CHECK (noDup.getFileName() == "My Custom Take - V7 T5 B_OFF - IN+12dBu OUT+6dBu.wav");
+
+        // Guard against combinatorial blow-up.
+        OfflineRender::TableRow huge;
+        huge.controlSpecs[10] = "0-10-.5"; // 21
+        huge.controlSpecs[20] = "0-10-.5"; // 21 -> 441 > 256 cap
+        const auto capped = OfflineRender::expandTableRow (huge, 0, controls, { 0.5f, 0.5f, 0.0f }, 0.0, 0.0, true, 256);
+        CHECK_FALSE (capped.ok());
+    }
+}
+
+//==============================================================================
+TEST_CASE ("RenderPage parameter matrix edits, expands ranges, validates, and resets on sheet load", "[render][plugin][ui]")
+{
+    runWithinPluginEditor ([] (PluginProcessor& plugin)
+    {
+        auto* editor = plugin.getActiveEditor();
+        REQUIRE (editor != nullptr);
+        editor->setSize (1280, 840);
+
+        Celine::WorkflowTabs* tabs = nullptr;
+        Celine::RenderPage* renderPage = nullptr;
+        std::function<void (juce::Component&)> walk = [&] (juce::Component& c)
+        {
+            if (auto* t = dynamic_cast<Celine::WorkflowTabs*> (&c)) tabs = t;
+            if (auto* r = dynamic_cast<Celine::RenderPage*> (&c)) renderPage = r;
+            for (auto* child : c.getChildren()) walk (*child);
+        };
+        walk (*editor);
+        REQUIRE (tabs != nullptr);
+        REQUIRE (renderPage != nullptr);
+
+        // Dial sheet INPUT = +12 dB and OUTPUT = -6 dB BEFORE opening RENDER -> Row 01 defaults to sheet values!
+        if (auto* inP = plugin.apvts.getParameter ("input"))
+            inP->setValueNotifyingHost (inP->convertTo0to1 (12.0f));
+        if (auto* outP = plugin.apvts.getParameter ("output"))
+            outP->setValueNotifyingHost (outP->convertTo0to1 (-6.0f));
+
+        tabs->setWorkflow (Celine::Workflow::render, juce::sendNotificationSync);
+        REQUIRE (plugin.renderState.tableRows.size() == 1);
+        CHECK (plugin.renderState.tableRows[0].inputGainSpec == "+12");
+        CHECK (plugin.renderState.tableRows[0].outputGainSpec == "-6");
+        CHECK (renderPage->getTotalPlannedRuns() == 1);
+        CHECK_FALSE (renderPage->hasInvalidRows());
+
+        // Switching IN/OUT unit between dBFS and dBu converts existing row values cleanly.
+        renderPage->setLevelUnit (OfflineRender::LevelUnit::dbu);
+        CHECK (plugin.renderState.settings.levelUnit == OfflineRender::LevelUnit::dbu);
+        CHECK (plugin.renderState.tableRows[0].inputGainSpec == "+11.2");
+        CHECK (plugin.renderState.tableRows[0].outputGainSpec == "+5.2");
+
+        renderPage->setLevelUnit (OfflineRender::LevelUnit::dbfs);
+        CHECK (plugin.renderState.settings.levelUnit == OfflineRender::LevelUnit::dbfs);
+        CHECK (plugin.renderState.tableRows[0].inputGainSpec == "+12");
+        CHECK (plugin.renderState.tableRows[0].outputGainSpec == "-6");
+
+        // Once the user edits Row 0's IN/OUT, changing the sheet's INPUT knob does not overwrite it.
+        renderPage->setCellText (0, static_cast<int> (plugin.getLiveControls().size()), "+3");
+        if (auto* inP = plugin.apvts.getParameter ("input"))
+            inP->setValueNotifyingHost (inP->convertTo0to1 (-9.0f));
+        renderPage->refreshFromCircuit();
+        CHECK (plugin.renderState.tableRows[0].inputGainSpec == "+3");
+
+        // Reset restores live sheet values (-9 dB / -6 dB).
+        renderPage->resetTableToLive();
+        CHECK (plugin.renderState.tableRows[0].inputGainSpec == "-9");
+        CHECK (plugin.renderState.tableRows[0].outputGainSpec == "-6");
+        if (auto* inP = plugin.apvts.getParameter ("input"))
+            inP->setValueNotifyingHost (inP->convertTo0to1 (0.0f));
+        if (auto* outP = plugin.apvts.getParameter ("output"))
+            outP->setValueNotifyingHost (outP->convertTo0to1 (0.0f));
+        renderPage->resetTableToLive();
+
+        const auto controls = plugin.getLiveControls();
+        REQUIRE (! controls.empty());
+
+        // Type "5-9-.5" into row 0's first control -> immediately expands to 9 planned outputs.
+        renderPage->setCellText (0, -1, "Sweep");
+        renderPage->setCellText (0, 0, "5-9-.5");
+        CHECK (renderPage->getTotalPlannedRuns() == 9);
+        CHECK (renderPage->getOutputsCount() == 9);
+        CHECK_FALSE (renderPage->hasInvalidRows());
+
+        // Test user's 5-10-.8 example: 5, 5.8, 6.6, 7.4, 8.2, 9, 9.8 -> 7 outputs.
+        renderPage->setCellText (0, 0, "5-10-.8");
+        CHECK (renderPage->getTotalPlannedRuns() == 7);
+        CHECK (renderPage->getOutputsCount() == 7);
+
+        // Add a second row -> 8 total outputs.
+        renderPage->addLiveRow ("Clean");
+        REQUIRE (plugin.renderState.tableRows.size() == 2);
+        CHECK (renderPage->getTotalPlannedRuns() == 8);
+        CHECK (renderPage->getOutputsCount() == 8);
+
+        // Selecting output 7 (row 1) updates both selectedOutputIndex and selectedRowIndex.
+        renderPage->selectOutput (7);
+        CHECK (renderPage->getSelectedOutputIndex() == 7);
+        CHECK (plugin.renderState.selectedRowIndex == 1);
+
+        // Duplicate row 1 -> 3 rows, 9 outputs.
+        renderPage->duplicateRow (1);
+        REQUIRE (plugin.renderState.tableRows.size() == 3);
+        CHECK (renderPage->getTotalPlannedRuns() == 9);
+
+        // Invalid syntax in row 2 flags hasInvalidRows().
+        renderPage->setCellText (2, 0, "5-9-0");
+        CHECK (renderPage->hasInvalidRows());
+
+        // Removing the invalid row restores valid state (8 outputs).
+        renderPage->removeRow (2);
+        CHECK_FALSE (renderPage->hasInvalidRows());
+        CHECK (renderPage->getTotalPlannedRuns() == 8);
+
+        // Rebuild (sheetChanged(false)) preserves rows and expressions.
+        renderPage->sheetChanged (false);
+        CHECK (plugin.renderState.tableRows.size() == 2);
+        CHECK (renderPage->getTotalPlannedRuns() == 8);
+
+        // Loading a new sheet (sheetChanged(true)) resets matrix to 1 fresh row.
+        renderPage->sheetChanged (true);
+        CHECK (plugin.renderState.tableRows.size() == 1);
+        CHECK (renderPage->getTotalPlannedRuns() == 1);
+        CHECK (renderPage->getOutputsCount() == 1);
+
+        // Scrolling anywhere inside the parameter matrix or outputs subwindow (not just on a row)
+        // must scroll the corresponding viewport.
+        for (int i = 0; i < 12; ++i)
+            renderPage->addLiveRow ("Row " + juce::String (i + 2));
+        renderPage->setCellText (0, 0, "0-10-1"); // 11 outputs -> outputs panel also overflows
+        editor->resized();
+
+        std::vector<juce::Viewport*> viewports;
+        for (auto* child : renderPage->getChildren())
+            if (auto* vp = dynamic_cast<juce::Viewport*> (child))
+                viewports.push_back (vp);
+        REQUIRE (viewports.size() == 2);
+
+        juce::MouseWheelDetails downWheel {};
+        downWheel.deltaY = -0.5f;
+        const auto fakeSource = juce::Desktop::getInstance().getMainMouseSource();
+
+        // Scroll while hovering the header bar just above each viewport AND directly over a
+        // TextEditor cell inside the matrix (dispatched via getComponentAt, matching real mouse routing).
+        for (auto* vp : viewports)
+        {
+            REQUIRE (vp->getViewedComponent() != nullptr);
+            CHECK (vp->getViewedComponent()->getHeight() > vp->getHeight());
+
+            for (const auto pt : {
+                     juce::Point<int> (vp->getBounds().getCentreX(), vp->getY() - 10),
+                     juce::Point<int> (vp->getBounds().getX() + 120, vp->getBounds().getY() + 16) })
+            {
+                vp->setViewPosition (0, 0);
+                auto* hit = renderPage->getComponentAt (pt);
+                REQUIRE (hit != nullptr);
+                const auto localPt = hit->getLocalPoint (renderPage, pt).toFloat();
+                const juce::MouseEvent wheelEvent (
+                    fakeSource, localPt, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                    hit, hit, juce::Time::getCurrentTime(), localPt,
+                    juce::Time::getCurrentTime(), 0, false);
+
+                hit->mouseWheelMove (wheelEvent, downWheel);
+                CHECK (vp->getViewPositionY() > 0);
+            }
+        }
+    });
+}
+
+//==============================================================================
+TEST_CASE ("RenderPage matrix focus survives DBU switch without crashing and unfocuses on click-away", "[render][plugin][ui]")
+{
+    PluginProcessor plugin;
+    Celine::RenderPage page (plugin);
+    page.setSize (1280, 800);
+    page.addToDesktop (juce::ComponentPeer::windowIsTemporary);
+    page.setVisible (true);
+    page.toFront (true);
+
+    struct DesktopCleanup
+    {
+        juce::Component* comp;
+        ~DesktopCleanup()
+        {
+            juce::Component::unfocusAllComponents();
+            if (comp != nullptr)
+                comp->removeFromDesktop();
+        }
+    } cleanup { &page };
+
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (30);
+
+    // Tail defaults to 0.0 s.
+    CHECK (page.getSettings().tailSeconds == Catch::Approx (0.0));
+
+    // Add a second row so multiple CellEditors exist (reproducing sibling focus transfer
+    // during MatrixContent::rebuild when clicking DBU while editing a cell).
+    page.addLiveRow ("Row 2");
+    page.resized();
+
+    auto collectTextEditors = [] (juce::Component& root)
+    {
+        std::vector<juce::TextEditor*> found;
+        std::function<void (juce::Component&)> find = [&] (juce::Component& c)
+        {
+            if (auto* te = dynamic_cast<juce::TextEditor*> (&c))
+                found.push_back (te);
+            for (auto* child : c.getChildren())
+                find (*child);
+        };
+        find (root);
+        return found;
+    };
+
+    const auto fakeSource = juce::Desktop::getInstance().getMainMouseSource();
+    const auto clickAt = [&] (juce::Component& target, juce::Point<int> localPos)
+    {
+        const juce::MouseEvent ev (
+            fakeSource, localPos.toFloat(), juce::ModifierKeys::leftButtonModifier,
+            0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &target, &target,
+            juce::Time::getCurrentTime(), localPos.toFloat(),
+            juce::Time::getCurrentTime(), 1, false);
+        target.mouseDown (ev);
+    };
+
+    // Verify DBFS / DBU option tooltips are clean and free of ugly range dumps.
+    std::vector<Ui::Segments*> segments;
+    for (auto* child : page.getChildren())
+        if (auto* seg = dynamic_cast<Ui::Segments*> (child))
+            segments.push_back (seg);
+    REQUIRE (segments.size() == 3);
+
+    std::sort (segments.begin(), segments.end(), [] (const Ui::Segments* a, const Ui::Segments* b)
+    {
+        return a->getY() < b->getY();
+    });
+    Ui::Segments* unitSeg = segments.back();
+    REQUIRE (unitSeg != nullptr);
+
+    const auto hoverAt = [&] (Ui::Segments& seg, float fracX)
+    {
+        const juce::Point<float> pt (static_cast<float> (seg.getWidth()) * fracX,
+                                     static_cast<float> (seg.getHeight()) * 0.5f);
+        const juce::MouseEvent mv (
+            fakeSource, pt, juce::ModifierKeys(),
+            0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &seg, &seg,
+            juce::Time::getCurrentTime(), pt, juce::Time::getCurrentTime(), 0, false);
+        seg.mouseMove (mv);
+        return seg.getTooltip();
+    };
+
+    const auto dbfsTip = hoverAt (*unitSeg, 0.25f);
+    const auto dbuTip = hoverAt (*unitSeg, 0.75f);
+    CHECK (dbfsTip.containsIgnoreCase ("dBFS"));
+    CHECK (dbuTip.containsIgnoreCase ("dBu"));
+    CHECK_FALSE (dbfsTip.contains ("-40"));
+    CHECK_FALSE (dbuTip.contains ("-0.8"));
+
+    // Focus-dependent assertions require a desktop peer that accepts focus (always true on
+    // macOS/Windows desktop; gracefully skipped on headless CI without a display manager).
+    auto editors = collectTextEditors (page);
+    REQUIRE (editors.size() >= 4);
+    editors[0]->grabKeyboardFocus();
+    if (! editors[0]->hasKeyboardFocus (true))
+        return;
+
+    // 1. Regression test for EXC_BAD_ACCESS in RenderPage::selectOutput when switching DBFS -> DBU
+    //    while a matrix CellEditor holds keyboard focus.
+    page.setLevelUnit (OfflineRender::LevelUnit::dbu);
+    CHECK (plugin.renderState.settings.levelUnit == OfflineRender::LevelUnit::dbu);
+    CHECK_FALSE (page.hasKeyboardFocus (true));
+
+    // Switch back DBU -> DBFS while another cell holds keyboard focus, plus duplicate/remove/reset.
+    editors = collectTextEditors (page);
+    REQUIRE (editors.size() >= 4);
+    editors[1]->grabKeyboardFocus();
+    REQUIRE (editors[1]->hasKeyboardFocus (true));
+    page.setLevelUnit (OfflineRender::LevelUnit::dbfs);
+    CHECK (plugin.renderState.settings.levelUnit == OfflineRender::LevelUnit::dbfs);
+    CHECK_FALSE (page.hasKeyboardFocus (true));
+
+    editors = collectTextEditors (page);
+    editors.back()->grabKeyboardFocus();
+    page.duplicateRow (0);
+    CHECK_FALSE (page.hasKeyboardFocus (true));
+
+    editors = collectTextEditors (page);
+    editors.front()->grabKeyboardFocus();
+    page.removeRow (0);
+    CHECK_FALSE (page.hasKeyboardFocus (true));
+
+    editors = collectTextEditors (page);
+    editors.front()->grabKeyboardFocus();
+    page.resetTableToLive();
+    CHECK_FALSE (page.hasKeyboardFocus (true));
+
+    // 2. Clicking empty space inside MatrixContent, on MatrixHeader, in OutputsListContent, or
+    //    on RenderPage background must unfocus the active CellEditor.
+    std::vector<juce::Viewport*> viewports;
+    for (auto* child : page.getChildren())
+        if (auto* vp = dynamic_cast<juce::Viewport*> (child))
+            viewports.push_back (vp);
+    REQUIRE (viewports.size() == 2);
+
+    juce::Viewport* matrixVp = viewports[0]->getWidth() > viewports[1]->getWidth() ? viewports[0] : viewports[1];
+    juce::Viewport* outputsVp = matrixVp == viewports[0] ? viewports[1] : viewports[0];
+    REQUIRE (matrixVp->getViewedComponent() != nullptr);
+    REQUIRE (outputsVp->getViewedComponent() != nullptr);
+
+    editors = collectTextEditors (page);
+    REQUIRE (! editors.empty());
+    editors[0]->grabKeyboardFocus();
+    REQUIRE (editors[0]->hasKeyboardFocus (true));
+
+    auto* matrixContent = matrixVp->getViewedComponent();
+    const int emptyY = matrixContent->getHeight() - 10;
+    REQUIRE (emptyY > 40);
+    clickAt (*matrixContent, { 40, emptyY });
+    CHECK_FALSE (editors[0]->hasKeyboardFocus (true));
+
+    editors[0]->grabKeyboardFocus();
+    REQUIRE (editors[0]->hasKeyboardFocus (true));
+    auto* headerHit = page.getComponentAt (matrixVp->getBounds().getCentreX(), matrixVp->getY() - 10);
+    REQUIRE (headerHit != nullptr);
+    clickAt (*headerHit, { 20, 10 });
+    CHECK_FALSE (editors[0]->hasKeyboardFocus (true));
+
+    editors[0]->grabKeyboardFocus();
+    REQUIRE (editors[0]->hasKeyboardFocus (true));
+    auto* outputsContent = outputsVp->getViewedComponent();
+    clickAt (*outputsContent, { 20, outputsContent->getHeight() - 10 });
+    CHECK_FALSE (editors[0]->hasKeyboardFocus (true));
+
+    editors[0]->grabKeyboardFocus();
+    REQUIRE (editors[0]->hasKeyboardFocus (true));
+    clickAt (page, { 8, 8 });
+    CHECK_FALSE (editors[0]->hasKeyboardFocus (true));
+
+    // 3. Real mouse click on the DBU segment while a CellEditor holds focus (exact crash repro).
+    page.addLiveRow ("Second");
+    page.resized();
+    editors = collectTextEditors (page);
+    REQUIRE (editors.size() >= 4);
+    editors[0]->grabKeyboardFocus();
+    REQUIRE (editors[0]->hasKeyboardFocus (true));
+
+    const auto dbuPos = juce::Point<float> (static_cast<float> (unitSeg->getWidth()) * 0.75f,
+                                            static_cast<float> (unitSeg->getHeight()) * 0.5f);
+    const juce::MouseEvent dbuDown (
+        fakeSource, dbuPos, juce::ModifierKeys::leftButtonModifier,
+        0.0f, 0.0f, 0.0f, 0.0f, 0.0f, unitSeg, unitSeg,
+        juce::Time::getCurrentTime(), dbuPos, juce::Time::getCurrentTime(), 1, false);
+    const juce::MouseEvent dbuUp (
+        fakeSource, dbuPos, juce::ModifierKeys(),
+        0.0f, 0.0f, 0.0f, 0.0f, 0.0f, unitSeg, unitSeg,
+        juce::Time::getCurrentTime(), dbuPos, juce::Time::getCurrentTime(), 1, false);
+    unitSeg->mouseDown (dbuDown);
+    unitSeg->mouseUp (dbuUp);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+    CHECK (plugin.renderState.settings.levelUnit == OfflineRender::LevelUnit::dbu);
+    CHECK_FALSE (page.hasKeyboardFocus (true));
+
+    // 4. Moving focus directly from one CellEditor to another keeps focus on the second cell.
+    editors = collectTextEditors (page);
+    REQUIRE (editors.size() >= 2);
+    editors[0]->grabKeyboardFocus();
+    REQUIRE (editors[0]->hasKeyboardFocus (true));
+    editors[1]->grabKeyboardFocus();
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+    CHECK_FALSE (editors[0]->hasKeyboardFocus (true));
+    CHECK (editors[1]->hasKeyboardFocus (true));
+}
+
+//==============================================================================
 TEST_CASE ("RENDER tab visual snapshot", "[.renderpicture]")
 {
     ScopedTempDir tmp;
@@ -617,9 +1320,52 @@ TEST_CASE ("RENDER tab visual snapshot", "[.renderpicture]")
             }
         };
 
-        snap ("render-tab-empty.png");
+        // Build a 3-control diode clipper (Volume pot, Tone pot, Clip switch) so the matrix
+        // showcases multiple control columns, stepped ranges (5-9-2), switch sweeps (ALL),
+        // clean purple output, hot red >0 dBFS output, and the < > output stepper!
+        {
+            using namespace SchematicModel;
+            auto& s = plugin.getSchematic();
+            Examples::load (s, 0); // Diode clipper with Volume pot
+            // Rename Volume to a longer realistic label ("Master Volume") to verify zero column header cut-off.
+            for (auto& el : s.getElements())
+                if (el.type == ElementType::Potentiometer)
+                    el.label = "Master Volume";
 
-        // Load a dynamic guitar-like decaying stereo audio file and render it through the circuit.
+            const int driveId = s.addElement (ElementType::Potentiometer, 14, -8);
+            auto* drive = s.findElement (driveId);
+            drive->label = "Overdrive";
+            drive->value = 50000.0;
+            drive->setControlPosition (0.6f);
+            const int dGnd = s.addElement (ElementType::Ground, 14, -2);
+            s.addWire ({ 10, 0 }, { 10, -10 });
+            s.addWire ({ 10, -10 }, drive->getPinPosition (0));
+            s.addWire (drive->getPinPosition (1), drive->getPinPosition (2));
+            s.addWire (drive->getPinPosition (2), s.findElement (dGnd)->getPinPosition (0));
+
+            const int swId = s.addElement (ElementType::Switch, 22, 6);
+            auto* sw = s.findElement (swId);
+            sw->label = "Boost";
+            sw->setControlPosition (1.0f);
+            const int rBoostId = s.addElement (ElementType::Resistor, 22, 12);
+            auto* rBoost = s.findElement (rBoostId);
+            rBoost->value = 47000.0;
+            const int swGnd = s.addElement (ElementType::Ground, 22, 18);
+            s.addWire ({ 22, 0 }, sw->getPinPosition (0));
+            s.addWire (sw->getPinPosition (1), rBoost->getPinPosition (0));
+            s.addWire (rBoost->getPinPosition (1), s.findElement (swGnd)->getPinPosition (0));
+
+            plugin.presetName = "Diode Clipper";
+            plugin.rebuild();
+        }
+        renderPage->sheetChanged (true);
+        tabs->setWorkflow (Celine::Workflow::render, juce::sendNotificationSync);
+        editor->resized();
+
+        snap ("render-full-empty.png");
+
+        // Load a dynamic guitar-like decaying stereo audio file and render a 3-row matrix
+        // (clean fixed row, stepped 5-9-.5 range row, and hot >0 dBFS row).
         constexpr double rate = 48000.0;
         constexpr int frames = 48000; // 1 s
         juce::AudioBuffer<float> buf (2, frames);
@@ -634,36 +1380,87 @@ TEST_CASE ("RENDER tab visual snapshot", "[.renderpicture]")
                                                              + 0.3 * std::sin (2.0 * std::numbers::pi * 495.0 * t))));
         }
         const auto inFile = writeWav (tmp.dir.getChildFile ("riff_take04.wav"), buf, rate);
-        const auto outFile = tmp.dir.getChildFile ("riff_take04_celine.wav");
 
         plugin.renderState.source = std::make_shared<const OfflineRender::SourceInfo> (
             OfflineRender::inspectAudioFile (inFile));
-        auto hotSettings = plugin.renderState.settings;
-        hotSettings.format = OfflineRender::OutputFormat::wav32f;
-        hotSettings.applyGains = true;
-        hotSettings.outputGainDb = 18.0;
-        plugin.renderState.settings = hotSettings;
-        plugin.renderState.lastResult = std::make_shared<const OfflineRender::Result> (
-            OfflineRender::render (plugin.getSchematic(), {}, inFile, outFile, hotSettings));
+        auto renderSettings = plugin.renderState.settings;
+        renderSettings.format = OfflineRender::OutputFormat::wav32f;
+        renderSettings.applyGains = true;
+        plugin.renderState.settings = renderSettings;
 
-        // Modify the circuit without rebuilding so the bottom-right warning console appears.
-        plugin.getSchematic().addElement (SchematicModel::ElementType::Resistor, 20, 20);
-        if (auto* canvas = [&]() -> Celine::SchematicCanvas* {
-                Celine::SchematicCanvas* found = nullptr;
-                std::function<void (juce::Component&)> findC = [&] (juce::Component& c) {
-                    if (auto* sc = dynamic_cast<Celine::SchematicCanvas*> (&c)) found = sc;
-                    for (auto* child : c.getChildren()) findC (*child);
-                };
-                findC (*editor);
-                return found;
-            }(); canvas != nullptr && canvas->onSchematicChanged)
-            canvas->onSchematicChanged();
+        const auto controls = plugin.getLiveControls();
+        const int numCtrl = static_cast<int> (controls.size());
+        REQUIRE (numCtrl == 3);
 
-        renderPage->sheetChanged();
-        renderPage->resized();
-        tabs->setWorkflow (Celine::Workflow::design, juce::sendNotificationSync);
-        tabs->setWorkflow (Celine::Workflow::render, juce::sendNotificationSync);
-        snap ("render-tab-rendered.png");
+        // Row 0: Clean baseline
+        renderPage->setCellText (0, -1, "Clean");
+        renderPage->setCellText (0, 0, "5");
+        renderPage->setCellText (0, 1, "6");
+        renderPage->setCellText (0, 2, "OFF");
+
+        // Row 1: User's 5-10-.8 Volume sweep with +14 dB output so the highest steps clip (>0 dBFS)
+        // while the lower steps stay clean — demonstrating instant per-capture clip visibility!
+        renderPage->addLiveRow ("Sweep");
+        renderPage->setCellText (1, 0, "5-10-.8");
+        renderPage->setCellText (1, 1, "7.5");
+        renderPage->setCellText (1, 2, "ON");
+        renderPage->setCellText (1, numCtrl + 1, "+14");
+
+        // Row 2: Hot > 0 dBFS single row (+18 dB output)
+        renderPage->addLiveRow ("Hot");
+        renderPage->setCellText (2, 0, "10");
+        renderPage->setCellText (2, 1, "8");
+        renderPage->setCellText (2, 2, "ON");
+        renderPage->setCellText (2, numCtrl + 1, "+18");
+
+        // Switch to dBu to visually inspect dBu headers, converted cells, and dBu filenames!
+        renderPage->setLevelUnit (OfflineRender::LevelUnit::dbu);
+        renderSettings.levelUnit = OfflineRender::LevelUnit::dbu;
+
+        // Expand and render all runs into batchDir.
+        std::vector<OfflineRender::BatchEntry> allEntries;
+        const std::vector<float> livePos (controls.size(), 0.5f);
+        for (size_t r = 0; r < plugin.renderState.tableRows.size(); ++r)
+        {
+            const auto exp = OfflineRender::expandTableRow (
+                plugin.renderState.tableRows[r], r, controls, livePos, 0.0, 0.0, true, 256,
+                OfflineRender::LevelUnit::dbu, plugin.presetName);
+            REQUIRE (exp.ok());
+            for (const auto& e : exp.entries)
+                allEntries.push_back (e);
+        }
+
+        const auto batchDir = tmp.dir.getChildFile ("render-full-out");
+        const auto summary = OfflineRender::renderBatch (plugin.getSchematic(), inFile, batchDir, renderSettings, allEntries);
+        REQUIRE (summary.ok());
+        plugin.renderState.batchOutputDirectory = batchDir;
+        plugin.renderState.lastBatchResult = std::make_shared<const OfflineRender::BatchResult> (summary);
+        for (size_t i = 0; i < allEntries.size() && i < summary.itemResults.size(); ++i)
+        {
+            const auto rowIdx = allEntries[i].sourceRowIndex;
+            plugin.renderState.tableRows[rowIdx].runResults.push_back (
+                std::make_shared<const OfflineRender::Result> (summary.itemResults[i]));
+        }
+
+        // Verify clipped detection and jump-to-clipped navigation.
+        renderPage->setBuildNotice (false, true, "Click Rebuild to apply edits before rendering.");
+        renderPage->refreshFromCircuit();
+        CHECK (renderPage->getOutputsCount() == 9);
+        CHECK (renderPage->getClippedOutputsCount() >= 2);
+
+        // Select a clean step in the sweep first, then jump to the first clipped capture in the sweep!
+        renderPage->selectOutput (2, true);
+        snap ("render-full-populated.png");
+
+        renderPage->selectNextClippedOutput();
+        snap ("render-full-hot.png");
+
+        // Verify minimum window width (1180x796) with clipped output selected.
+        editor->setSize (1180, 796);
+        editor->resized();
+        snap ("render-full-minwidth.png");
+        editor->setSize (1280, 840);
+        editor->resized();
 
         // Trigger a build failure (remove Output terminal) and capture BENCH's red warning console.
         for (const auto& el : plugin.getSchematic().getElements())

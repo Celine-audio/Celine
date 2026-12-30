@@ -51,7 +51,7 @@ PluginEditor::PluginEditor (PluginProcessor& p)
     buildPanels();
     buildBottomBand();
 
-    // PLAY over the page while it is in front, BENCH and RENDER beside the sheet's pane (see showWorkflow).
+    // PLAY and RENDER cover the page while in front; BENCH slides beside the sheet's pane (see showWorkflow).
     root.addChildComponent (playPage);
     root.addChildComponent (testPage);
     root.addChildComponent (renderPage);
@@ -608,7 +608,7 @@ void PluginEditor::schematicChangedExternally()
 
     // What the bench measured is another sheet's; the cabinet may be another file.
     testPage.sheetChanged();
-    renderPage.sheetChanged();
+    renderPage.sheetChanged (true);
     playPage.refreshCabinet();
     libraryPanel.dismissPrompt();
     if (isLibraryOpen())
@@ -863,7 +863,7 @@ void PluginEditor::rebuildCircuit()
 
     // The console is DESIGN's and hidden on BENCH and RENDER: what a build pressed there
     // has to say waits for DESIGN if it is a problem (the console holds those up), and otherwise goes.
-    const bool consoleHidden = isSidePaneWorkflow (workflow) && ! console.isVisible();
+    const bool consoleHidden = workflow != Celine::Workflow::design && ! console.isVisible();
     const auto keepConsoleForDesign = [this, consoleHidden]
     {
         if (! consoleHidden)
@@ -1480,7 +1480,7 @@ void PluginEditor::startNewSheet()
     rebuildCircuit();
     playPage.refreshCabinet();
     testPage.sheetChanged();
-    renderPage.sheetChanged();
+    renderPage.sheetChanged (true);
     libraryPanel.dismissPrompt();
     if (isLibraryOpen())
         libraryPanel.refresh();
@@ -1504,7 +1504,7 @@ void PluginEditor::loadFactoryPreset (int index)
     rebuildCircuit();
     playPage.refreshCabinet();
     testPage.sheetChanged();
-    renderPage.sheetChanged();
+    renderPage.sheetChanged (true);
     libraryPanel.dismissPrompt();
     if (isLibraryOpen())
         libraryPanel.refresh();
@@ -2018,17 +2018,15 @@ void PluginEditor::animationFrame()
     if (regrew || folded)
         layOutFloatingPanels();
 
-    // The sheet sliding into BENCH/RENDER's pane or back: the layout and the view move
+    // The sheet sliding into BENCH's pane or back: the layout and the view move
     // together, so the drawing glides rather than being cut off by a narrowing window onto it.
-    const bool benchMoved = benchOpen.tick();
-    const bool renderMoved = renderOpen.tick();
-    if (benchMoved || renderMoved)
+    if (benchOpen.tick())
     {
         placeSheetAndBench();
         placeTraces();
-        canvas.setView (designView.interpolated (benchView, sidePaneAmount()));
+        canvas.setView (designView.interpolated (benchView, benchOpen.get()));
 
-        if (! isSidePaneMoving() && workflow == Celine::Workflow::design && canvas.isShowing())
+        if (! benchOpen.isMoving() && workflow == Celine::Workflow::design && canvas.isShowing())
             canvas.grabKeyboardFocus();
     }
 
@@ -2042,19 +2040,19 @@ void PluginEditor::animationFrame()
     }
 
     // The sheet gliding to what was clicked in the operating point.
-    if (viewGlide.tick() && workflow == Celine::Workflow::bench && ! isSidePaneMoving())
+    if (viewGlide.tick() && workflow == Celine::Workflow::bench && ! benchOpen.isMoving())
         canvas.setView (glideFrom.interpolated (glideTo, viewGlide.get()));
 }
 
 void PluginEditor::frameDrawing()
 {
-    // On BENCH or RENDER the pane is framed, and DESIGN's view is framed too, for the way back.
-    if (isSidePaneWorkflow (workflow))
+    // On BENCH the pane is framed, and DESIGN's view is framed too, for the way back.
+    if (workflow == Celine::Workflow::bench)
         designView = canvas.fitView (designFraming.subtractedFrom (page.withZeroOrigin()));
 
     canvas.zoomToFit();
 
-    if (isSidePaneWorkflow (workflow))
+    if (workflow == Celine::Workflow::bench)
         benchView = canvas.getView();
 }
 
@@ -2120,8 +2118,8 @@ void PluginEditor::refreshTraces()
 
 void PluginEditor::placeTraces()
 {
-    // DESIGN's, fading with the sheet's other panels as it goes into BENCH/RENDER's pane.
-    const float shown = workflow == Celine::Workflow::play ? 0.0f : 1.0f - sidePaneAmount();
+    // DESIGN's, fading with the sheet's other panels as it goes into BENCH's pane.
+    const float shown = isFullPageWorkflow (workflow) ? 0.0f : 1.0f - benchOpen.get();
 
     if (shown <= 0.0f || traceWindow.isEmpty() || traceHome.isEmpty())
     {
@@ -2230,7 +2228,7 @@ void PluginEditor::layOutToolbar (juce::Rectangle<int>& area)
 
     // Rebuild on BENCH and RENDER too: both operate on the circuit as last built, what is
     // heard, so an edit made on DESIGN reaches them with Rebuild, which is lit while one is waiting.
-    const bool rebuilding = designing || isSidePaneWorkflow (workflow);
+    const bool rebuilding = designing || workflow == Celine::Workflow::bench || workflow == Celine::Workflow::render;
 
     // Right end: [AUDIO] [REBUILD]   [BYPASS] [SETTINGS]
     settingsButton->setBounds (toolbar.getRight() - 12 - barH, barY, barH, barH);
@@ -2414,7 +2412,7 @@ void PluginEditor::layOutBand()
 void PluginEditor::placeStrip()
 {
     controlStrip.setBounds (stripOnDesign);
-    controlStrip.setVisible (workflow != Celine::Workflow::play && ! controlStrip.isEmpty() && stripOnDesign.getWidth() > 0);
+    controlStrip.setVisible (! isFullPageWorkflow (workflow) && ! controlStrip.isEmpty() && stripOnDesign.getWidth() > 0);
 }
 
 void PluginEditor::layOutFloatingPanels()
@@ -2603,8 +2601,9 @@ void PluginEditor::resized()
     layOutToolbar (area);
     layOutPanels (area);
 
-    // PLAY fills LEAN's page, as the sheet does; BENCH was placed beside the sheet's pane.
+    // PLAY and RENDER fill LEAN's page, as the sheet does; BENCH was placed beside the sheet's pane.
     playPage.setBounds (page);
+    renderPage.setBounds (page);
 
     // Kept under the field.
     if (isPresetLibraryShowing())
@@ -2636,11 +2635,9 @@ void PluginEditor::showWorkflow (Celine::Workflow w)
     const bool leavingDesign = was == Workflow::design && w != Workflow::design;
     const bool returning = was != Workflow::design && w == Workflow::design;
 
-    // DESIGN <-> BENCH/RENDER slide horizontally from the right edge while the sheet glides
-    // into its pane; BENCH <-> RENDER cross-fades cleanly in place; PLAY swaps at once.
-    const bool betweenSidePanes = isSidePaneWorkflow (was) && isSidePaneWorkflow (w) && was != w;
-    const bool animate = isShowing() && was != Workflow::play && w != Workflow::play && was != w;
-    sidePaneCrossFade = animate && betweenSidePanes;
+    // DESIGN <-> BENCH slides horizontally from the right edge while the sheet glides into
+    // its pane; full-page workflows (RENDER and PLAY) swap in over the page at once.
+    const bool animate = isShowing() && ! isFullPageWorkflow (was) && ! isFullPageWorkflow (w) && was != w;
 
     workflow = w;
     processorRef.workflow = static_cast<int> (w);
@@ -2673,20 +2670,17 @@ void PluginEditor::showWorkflow (Celine::Workflow w)
         console.setVisible (consoleWasShowing);
     }
 
-    // BENCH and RENDER show the sheet read-only; only BENCH highlights/picks on it.
-    canvas.setViewOnly (isSidePaneWorkflow (w));
+    // BENCH shows the sheet read-only and lets clicks pick parts in the operating point.
+    canvas.setViewOnly (w == Workflow::bench);
 
     if (w != Workflow::bench)
         canvas.setHighlighted ({});
 
-    // The two ends of the sheet's move. DESIGN's view is taken as it is left (not mid-way
-    // back, where it is still the one being headed for); the side-pane view is the drawing
-    // framed in its pane, or wherever it was panned to there.
-    const float currentSplit = sidePaneAmount();
-    const bool atDesign = ! isSidePaneMoving() && currentSplit <= 0.0f;
-    const bool atSidePane = ! isSidePaneMoving() && currentSplit >= 1.0f;
+    // The two ends of the sheet's move between DESIGN and BENCH.
+    const bool atDesign = ! benchOpen.isMoving() && benchOpen.get() <= 0.0f;
+    const bool atBench = ! benchOpen.isMoving() && benchOpen.get() >= 1.0f;
 
-    if (isSidePaneWorkflow (w) && atDesign)
+    if (w == Workflow::bench && atDesign)
     {
         designView = canvas.getView();
 
@@ -2694,29 +2688,24 @@ void PluginEditor::showWorkflow (Celine::Workflow w)
         benchView = canvas.fitView (benchFraming().subtractedFrom (page.withZeroOrigin()));
         benchFramedFor = { pane.getWidth(), pane.getHeight() };
     }
-    else if (w == Workflow::design && atSidePane && isSidePaneWorkflow (was))
+    else if (w == Workflow::design && atBench && was == Workflow::bench)
     {
         benchView = canvas.getView();
     }
 
-    const float before = sidePaneAmount();
+    const float before = benchOpen.get();
 
-    if (w == Workflow::play)
-    {
+    if (isFullPageWorkflow (w))
         benchOpen.setTarget (benchOpen.target(), false);
-        renderOpen.setTarget (renderOpen.target(), false);
-    }
     else
-    {
         benchOpen.setTarget (w == Workflow::bench ? 1.0f : 0.0f, animate);
-        renderOpen.setTarget (w == Workflow::render ? 1.0f : 0.0f, animate);
-    }
 
     // Arrived at once: looked at from the end it arrived at.
-    if (w != Workflow::play && ! isSidePaneMoving() && ! juce::exactlyEqual (before, sidePaneAmount()))
-        canvas.setView (isSidePaneWorkflow (w) ? benchView : designView);
+    if (! isFullPageWorkflow (w) && ! benchOpen.isMoving() && ! juce::exactlyEqual (before, benchOpen.get()))
+        canvas.setView (w == Workflow::bench ? benchView : designView);
 
     playPage.setVisible (w == Workflow::play);
+    renderPage.setVisible (w == Workflow::render);
 
     if (w == Workflow::play)
     {
@@ -2726,12 +2715,14 @@ void PluginEditor::showWorkflow (Celine::Workflow w)
     }
     else if (w == Workflow::render)
     {
+        refreshSidePaneNotice();
+        renderPage.refreshFromCircuit();
         renderPage.toFront (false);
         renderPage.triggerLaunchAnimation();
     }
     else if (w == Workflow::bench)
     {
-        // In front of DESIGN's panels, which fade under it, and over RENDER during cross-slide.
+        // In front of DESIGN's panels, which fade under it.
         testPage.toFront (false);
     }
 
@@ -2740,7 +2731,7 @@ void PluginEditor::showWorkflow (Celine::Workflow w)
     placeTraces();
     refreshPicking();
 
-    if (w == Workflow::design && ! isSidePaneMoving() && canvas.isShowing())
+    if (w == Workflow::design && ! benchOpen.isMoving() && canvas.isShowing())
         canvas.grabKeyboardFocus();
 
     if (w == Workflow::bench && isShowing() && openPrompt == nullptr && ! benchDisclaimerChecked)
@@ -2928,18 +2919,14 @@ void PluginEditor::placeSheetAndBench()
     if (page.isEmpty())
         return;
 
-    const bool playing = workflow == Workflow::play;
+    const bool fullPage = isFullPageWorkflow (workflow);
     const float bench = benchOpen.get();
-    const float render = renderOpen.get();
-    const float split = sidePaneAmount();
-    const float design = 1.0f - split;
+    const float design = 1.0f - bench;
 
-    // The sheet: the whole page on DESIGN, BENCH and RENDER alike. On BENCH/RENDER the
-    // side panel lies over its right-hand side and the drawing is framed in the pane left
-    // of it, while the sheet runs on under the knob strip, as it does on DESIGN.
+    // The sheet: the whole page on DESIGN and BENCH; hidden behind full-page RENDER/PLAY.
     const auto pane = benchSheetArea();
     canvas.setBounds (page);
-    canvas.setVisible (! playing);
+    canvas.setVisible (! fullPage);
 
     // DESIGN's panels and the band's level boxes fade with what is left of DESIGN.
     for (auto* c : std::initializer_list<juce::Component*> { &undoBar, &palette, &zoomStrip, &inputBar, &channelsBar, &outputBar,
@@ -2950,71 +2937,43 @@ void PluginEditor::placeSheetAndBench()
             continue;
 
         c->setAlpha (design);
-        c->setVisible (! playing && design > 0.0f);
+        c->setVisible (! fullPage && design > 0.0f);
     }
 
     // Put away once the sheet is in its pane; on the way back it is already up (showWorkflow
     // put it back), at nothing, and fades in.
     inspector.setAlpha (design);
-    if (playing || (isSidePaneWorkflow (workflow) && design <= 0.0f))
+    if (fullPage || (workflow == Workflow::bench && design <= 0.0f))
         inspector.setVisible (false);
 
-    // Side panels: laid out where they end so nothing inside them reflows on the way.
-    // DESIGN <-> BENCH/RENDER slides smoothly from the right edge (opaque all the way so
-    // fading DESIGN panels never bleed through). BENCH <-> RENDER dissolves cleanly in place
-    // with the outgoing panel anchored opaque underneath and the incoming panel fading 0 -> 1
-    // in front — a bleed-free cross-fade with zero sideways sliding.
     placeStrip();
 
-    if (! isSidePaneMoving())
-        sidePaneCrossFade = false;
-
     const auto panelArea = benchPageArea();
-    const auto slideTransform = [&] (float open) -> juce::AffineTransform
-    {
-        if (open >= 1.0f)
-            return {};
-        const float edge = static_cast<float> (panelArea.getRight())
-                         + static_cast<float> (panelArea.getX() - panelArea.getRight()) * open;
-        return juce::AffineTransform::translation (std::round (edge) - static_cast<float> (panelArea.getX()), 0.0f);
-    };
-
     testPage.setBounds (panelArea);
-    renderPage.setBounds (panelArea);
-
-    if (sidePaneCrossFade)
+    testPage.setVisible (! fullPage && bench > 0.0f);
+    testPage.setAlpha (1.0f);
+    if (bench >= 1.0f)
     {
-        const bool toRender = workflow == Workflow::render;
-        testPage.setVisible (! playing && bench > 0.0f);
         testPage.setTransform ({});
-        testPage.setAlpha (toRender ? 1.0f : bench);
-
-        renderPage.setVisible (! playing && render > 0.0f);
-        renderPage.setTransform ({});
-        renderPage.setAlpha (toRender ? render : 1.0f);
     }
     else
     {
-        testPage.setVisible (! playing && bench > 0.0f);
-        testPage.setAlpha (1.0f);
-        testPage.setTransform (slideTransform (bench));
-
-        renderPage.setVisible (! playing && render > 0.0f);
-        renderPage.setAlpha (1.0f);
-        renderPage.setTransform (slideTransform (render));
+        const float edge = static_cast<float> (panelArea.getRight())
+                         + static_cast<float> (panelArea.getX() - panelArea.getRight()) * bench;
+        testPage.setTransform (juce::AffineTransform::translation (std::round (edge) - static_cast<float> (panelArea.getX()), 0.0f));
     }
 
-    // The divider on the side panel's left edge, once it has arrived.
+    // The divider on BENCH's left edge, once it has arrived.
     constexpr int dividerWidth = 9;
     benchDivider.setBounds (panelArea.getX() - dividerWidth / 2, panelArea.getY(), dividerWidth, panelArea.getHeight());
-    benchDivider.setVisible (isSidePaneWorkflow (workflow) && ! isSidePaneMoving() && split >= 1.0f);
+    benchDivider.setVisible (workflow == Workflow::bench && ! benchOpen.isMoving() && bench >= 1.0f);
     if (benchDivider.isVisible())
         benchDivider.toFront (false);
 
     placeSidePaneNotice();
 
-    // At rest on BENCH or RENDER: framed in the pane, and framed again when the window resizes it.
-    if (isSidePaneWorkflow (workflow) && ! isSidePaneMoving())
+    // At rest on BENCH: framed in the pane, and framed again when the window resizes it.
+    if (workflow == Workflow::bench && ! benchOpen.isMoving())
     {
         canvas.setFramingInsets (benchFraming());
 
@@ -3137,6 +3096,7 @@ void PluginEditor::refreshSidePaneNotice()
         : juce::String ("Click Rebuild to apply changes here.");
 
     sidePaneNotice.setState (failed, pendingRebuild, detail);
+    renderPage.setBuildNotice (failed, pendingRebuild, detail);
     placeSidePaneNotice();
 }
 
@@ -3145,8 +3105,8 @@ void PluginEditor::placeSidePaneNotice()
     if (page.isEmpty())
         return;
 
-    const float split = sidePaneAmount();
-    const bool show = isSidePaneWorkflow (workflow) && sidePaneNotice.hasNotice() && split > 0.0f;
+    const float split = benchOpen.get();
+    const bool show = workflow == Celine::Workflow::bench && sidePaneNotice.hasNotice() && split > 0.0f;
     sidePaneNotice.setVisible (show);
 
     if (! show)
