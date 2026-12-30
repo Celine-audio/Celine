@@ -1409,7 +1409,7 @@ namespace Celine
             if (rowIndex < page.rowExpansions.size() && ! page.rowExpansions[rowIndex].ok())
                 setTooltip (page.rowExpansions[rowIndex].error);
             else
-                setTooltip ("Click a cell to edit values or ranges (e.g. 5-9-.5); click the row to inspect its rendered output");
+                setTooltip ({});
             repaint();
         }
 
