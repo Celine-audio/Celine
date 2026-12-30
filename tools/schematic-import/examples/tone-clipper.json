@@ -1,0 +1,37 @@
+{
+  "name": "Op-amp drive with diode clipping (generic, not a real product)",
+  "supplies": {"+9V": 9, "VREF": 4.5},
+  "parts": [
+    {"ref": "IN", "type": "input", "at": [40, 200], "pins": {"1": "in"}},
+    {"ref": "R1", "type": "resistor", "value": "1M", "at": [110, 270], "pins": {"1": "in", "2": "gnd"}},
+    {"ref": "C1", "type": "capacitor", "value": "22nF", "at": [170, 200], "pins": {"1": "in", "2": "q1b"}},
+    {"ref": "R2", "type": "resistor", "value": "510k", "at": [230, 270], "pins": {"1": "q1b", "2": "VREF"}},
+    {"ref": "Q1", "type": "bjt", "model": "2N3904", "at": [310, 200], "pins": {"b": "q1b", "c": "+9V", "e": "q1e"}},
+    {"ref": "R3", "type": "resistor", "value": "10k", "at": [330, 310], "pins": {"1": "q1e", "2": "gnd"}},
+    {"ref": "C2", "type": "capacitor", "value": "1uF", "polarised": false, "at": [410, 230], "pins": {"1": "q1e", "2": "u1p"}},
+    {"ref": "R4", "type": "resistor", "value": "10k", "at": [470, 310], "pins": {"1": "u1p", "2": "VREF"}},
+    {"ref": "U1A", "type": "opamp", "model": "JRC4558D", "v+": 9, "v-": 0, "at": [580, 250], "pins": {"in+": "u1p", "in-": "u1n", "out": "u1o"}},
+    {"ref": "R5", "type": "resistor", "value": "4k7", "at": [520, 400], "pins": {"1": "u1n", "2": "r5c3"}},
+    {"ref": "C3", "type": "capacitor", "value": "47n", "at": [520, 480], "pins": {"1": "r5c3", "2": "gnd"}},
+    {"ref": "D1", "type": "diode", "model": "1N914", "at": [580, 60], "pins": {"a": "u1n", "k": "u1o"}},
+    {"ref": "D2", "type": "diode", "model": "1N914", "at": [580, 110], "pins": {"a": "u1o", "k": "u1n"}},
+    {"ref": "C4", "type": "capacitor", "value": "51pF", "at": [580, 10], "pins": {"1": "u1n", "2": "u1o"}},
+    {"ref": "R6", "type": "resistor", "value": "51k", "at": [540, 160], "pins": {"1": "u1n", "2": "drv"}},
+    {"ref": "P1", "type": "pot", "label": "Drive", "value": "500k", "taper": "A", "at": [640, 160], "pins": {"cw": "u1o", "w": "u1o", "ccw": "drv"}},
+    {"ref": "R7", "type": "resistor", "value": "1k", "at": [720, 250], "pins": {"1": "u1o", "2": "tone"}},
+    {"ref": "C5", "type": "capacitor", "value": "0.22uF", "at": [770, 330], "pins": {"1": "tone", "2": "gnd"}},
+    {"ref": "C6", "type": "capacitor", "value": "10uF", "polarised": true, "at": [840, 250], "pins": {"+": "tone", "-": "vol"}},
+    {"ref": "P2", "type": "pot", "label": "Volume", "value": "100k", "taper": "A", "at": [920, 320], "pins": {"cw": "vol", "w": "out", "ccw": "gnd"}},
+    {"ref": "OUT", "type": "output", "at": [1000, 320], "pins": {"1": "out"}}
+  ],
+  "second_reading": {
+    "values": {"R1": "1M", "C1": "22nF", "R2": "510k", "Q1": "2N3904", "R3": "10k", "C2": "1uF", "R4": "10k", "U1A": "JRC4558D", "R5": "4.7k", "C3": "47nF", "D1": "1N914", "D2": "1N914", "C4": "51pF", "R6": "51k", "P1": "500k", "R7": "1k", "C5": "220nF", "C6": "10uF", "P2": "100k"},
+    "nets": [
+      ["IN", "R1", "C1"], ["C1", "R2", "Q1.b"], ["R2", "R4"], ["Q1.c"], ["Q1.e", "R3", "C2"], ["C2", "R4", "U1A.in+"],
+      ["U1A.in-", "R5", "D1.a", "D2.k", "C4", "R6"], ["R5", "C3"], ["R6", "P1.ccw"],
+      ["U1A.out", "D1.k", "D2.a", "C4", "P1.w", "P1.cw", "R7"], ["R7", "C5", "C6.+"], ["C6.-", "P2.cw"], ["P2.w", "OUT"],
+      ["R1", "R3", "C3", "C5", "P2.ccw"]
+    ]
+  },
+  "voltages": {"VREF": "4.5V", "u1o": "4.5V"}
+}

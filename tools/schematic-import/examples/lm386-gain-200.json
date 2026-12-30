@@ -1,0 +1,24 @@
+{
+  "name": "LM386, amplifier with gain = 200",
+  "source": "docs/specs/LM386N.PDF, page 6 of the file, top right",
+  "assumptions": ["Vs is not printed: 9 V", "The speaker is an 8 ohm resistor", "The dashed bypass capacitor on pin 7 is left out: Celine's LM386 has no pin 7"],
+  "supplies": {"VS": 9},
+  "parts": [
+    {"ref": "IN", "type": "input", "at": [591, 253], "pins": {"1": "vin"}},
+    {"ref": "P1", "type": "pot", "label": "Volume", "value": "10k", "taper": "A", "at": [613, 279], "pins": {"cw": "vin", "w": "in+", "ccw": "gnd"}, "uncertain": "the taper is not printed; audio assumed"},
+    {"ref": "U1", "type": "lm386", "model": "LM386", "supply": 9, "at": [702, 245], "pins": {"in+": "in+", "in-": "gnd", "out": "out5", "1": "p1", "8": "p8"}},
+    {"ref": "C1", "type": "capacitor", "value": "10uF", "polarised": true, "at": [719, 181], "pins": {"+": "p1", "-": "p8"}},
+    {"ref": "C2", "type": "capacitor", "value": "0.05uF", "at": [775, 283], "pins": {"1": "out5", "2": "zob"}},
+    {"ref": "R1", "type": "resistor", "value": "10", "at": [775, 314], "pins": {"1": "zob", "2": "gnd"}},
+    {"ref": "C3", "type": "capacitor", "value": "250uF", "polarised": true, "at": [803, 245], "pins": {"+": "out5", "-": "spk"}},
+    {"ref": "SPK", "type": "resistor", "value": "8", "at": [832, 298], "pins": {"1": "spk", "2": "gnd"}},
+    {"ref": "OUT", "type": "output", "at": [880, 245], "pins": {"1": "spk"}}
+  ],
+  "second_reading": {
+    "values": {"P1": "10k", "U1": "LM386", "C1": "10uF", "C2": "0.05uF", "R1": "10", "C3": "250uF", "SPK": "8"},
+    "nets": [
+      ["IN", "P1.cw"], ["P1.w", "U1.in+"], ["P1.ccw", "U1.in-", "R1", "SPK"],
+      ["U1.1", "C1.+"], ["U1.8", "C1.-"], ["U1.out", "C2", "C3.+"], ["C2", "R1"], ["C3.-", "SPK", "OUT"]
+    ]
+  }
+}
