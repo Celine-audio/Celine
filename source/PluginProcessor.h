@@ -3,6 +3,7 @@
 #include "dsp/Bench.h"
 #include "dsp/BypassFade.h"
 #include "dsp/InputFilePlayer.h"
+#include "dsp/OfflineRenderer.h"
 #include "dsp/PartitionedConvolver.h"
 #include "Schematic/SchematicBuilder.h"
 
@@ -236,8 +237,8 @@ public:
 
     /** The editor's last size. Saved in the plugin state, not in documents. Atomic: hosts
         may save from any thread. */
-    std::atomic<int> editorWidth { 1060 };
-    std::atomic<int> editorHeight { 700 };
+    std::atomic<int> editorWidth { 1280 };
+    std::atomic<int> editorHeight { 840 };
 
     /** Whether the palette is folded. Kept across editor rebuilds, not saved. Message
         thread. */
@@ -265,6 +266,10 @@ public:
         plugin lives, through a closed window and a change of sheet (comparing two sheets is
         what they are for), not in the document or the session. Message thread. */
     std::vector<Bench::SavedResponse> savedResponses;
+
+    /** RENDER's loaded audio file, settings, and last result: kept while the plugin lives so
+        returning from DESIGN or closing/reopening the editor preserves the render setup. */
+    OfflineRender::SessionState renderState;
 
     /** Whether the probes' and scopes' window is folded to its button, and how each kind is
         shown (AC, triggered: probes first). Kept across editor rebuilds, not saved. Message

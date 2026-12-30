@@ -469,6 +469,10 @@ namespace Celine
         int measureRows(int width);
         void layOutRows();
 
+        /** Highest severity colour currently shown: error, warning, or accent. */
+        juce::Colour severityColour() const;
+        void refreshPromptIcon(bool force = false);
+
         juce::String status;
         bool statusIsError = false;
         bool statusIsWarning = false;
@@ -477,8 +481,9 @@ namespace Celine
 
         juce::Viewport viewport;
 
-        /** The prompt icon in the left gutter. */
+        /** The prompt icon in the left gutter, cached in the active severity colour. */
         std::unique_ptr<juce::Drawable> promptIcon;
+        juce::Colour promptIconColour;
 
         /** Draws the rows inside the viewport; the console draws the gutter. */
         struct Rows : juce::Component

@@ -453,26 +453,35 @@ namespace Celine
 
     std::vector<juce::Rectangle<int>> TraceWindow::legendSlots (Kind which, int width) const
     {
-        // Each entry as wide as its name and a reading at its widest, so a swing that
-        // changes from frame to frame never moves the entries after it.
-        // The widest either reading gets: a swing, or (in AC) a DC level, which can be negative.
+        // Uniform column grid across all entries of `which` (probes or scopes) so columns stay
+        // vertically aligned from row to row even when proportional digits or custom labels have
+        // different widths, and a live reading changing frame to frame never shifts neighbours.
         static const int readingWidth = std::max (widthOf (readingFont(), "-000.0 mV p-p"), widthOf (readingFont(), "-000.0 mV DC"));
         constexpr int gapAfter = 16;
 
+        const auto& list = listFor (which);
+        if (list.empty())
+            return {};
+
+        int widestName = 0;
+        for (const auto& trace : list)
+            widestName = juce::jmax (widestName, nameWidth (trace.name));
+
+        const int safeWidth = juce::jmax (1, width);
+        const int cellWidth = juce::jmin (safeWidth, 8 + 6 + widestName + 6 + readingWidth);
+        const int columns = juce::jmax (1, (safeWidth + gapAfter) / (cellWidth + gapAfter));
+        const int stride = cellWidth + gapAfter;
+
         std::vector<juce::Rectangle<int>> slots;
-        int x = 0, y = 0;
+        slots.reserve (list.size());
 
-        for (const auto& trace : listFor (which))
+        for (size_t i = 0; i < list.size(); ++i)
         {
-            const int w = 8 + 6 + nameWidth (trace.name) + 6 + readingWidth;
-            if (x > 0 && x + w > width)
-            {
-                x = 0;
-                y += legendHeight;
-            }
-
-            slots.push_back ({ x, y, w, legendHeight });
-            x += w + gapAfter;
+            const int col = static_cast<int> (i) % columns;
+            const int row = static_cast<int> (i) / columns;
+            const int x = col * stride;
+            const int w = juce::jmin (cellWidth, juce::jmax (1, safeWidth - x));
+            slots.push_back ({ x, row * legendHeight, w, legendHeight });
         }
 
         return slots;
@@ -754,7 +763,8 @@ namespace Celine
                     g.drawRect (mark, 1.0f);
 
                 item.removeFromLeft (6);
-                Ui::text (g, list[i].name, item.removeFromLeft (nameWidth (list[i].name)).toFloat(), nameFont(),
+                const int drawnNameW = juce::jmin (nameWidth (list[i].name), item.getWidth());
+                Ui::text (g, list[i].name, item.removeFromLeft (drawnNameW).toFloat(), nameFont(),
                           on ? ink : Theme::phFaint());
 
                 const auto reading = ! on    ? juce::String ("off")

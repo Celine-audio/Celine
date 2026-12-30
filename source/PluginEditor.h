@@ -22,6 +22,7 @@
 #include "ui/WorkflowTabs.h"
 #include "ui/PlayPage.h"
 #include "ui/TestPage.h"
+#include "ui/RenderPage.h"
 #include "ui/PaneDivider.h"
 #include "ui/ModelLibraryPanel.h"
 
@@ -150,12 +151,15 @@ private:
         comes and goes at once. */
     void showWorkflow (Celine::Workflow);
 
-    /** The sheet, DESIGN's panels and the bench, as far as benchOpen has got: the sheet
-        stays the whole page, the bench slides in over its right-hand side, the drawing
-        glides into the pane left of it, and the palette, the inspector, the zoom card, the
-        traces and the band's level boxes fade. The knob strip stays where it is, centred
-        in the band on the sheet: it is BENCH's as much as DESIGN's. */
+    /** The sheet, DESIGN's panels, BENCH and RENDER, as far as benchOpen / renderOpen
+        have got. DESIGN <-> BENCH/RENDER slides smoothly from the right edge while the
+        drawing glides into the left pane; BENCH <-> RENDER cross-fades cleanly in place. */
     void placeSheetAndBench();
+
+    /** Compact build-warning console shown at the bottom-right on BENCH and RENDER when
+        the schematic has unbuilt edits or the last build failed. */
+    void placeSidePaneNotice();
+    void refreshSidePaneNotice();
 
     /** Lets a click on the sheet pick while BENCH's operating point is shown. */
     void refreshPicking();
@@ -208,22 +212,23 @@ private:
         level when the dBu setting is on (see PluginProcessor::inputGainToDbu). */
     void applyLevelReadouts();
 
-    /** The smallest window size. resized() won't store a size below it. 1024 x 796 fits
-        the whole palette, its Library row included, and the zoom card under it without
-        scrolling (a palette row more needs 35 px more, Theme::paletteRowHeight); the width
-        may grow, see narrowestWindow(). */
+    /** The smallest window size. resized() won't store a size below it. 1180 x 796 fits
+        all four workflow tabs cleanly beside the preset field and actions, plus the full
+        palette, its Library row and zoom card without scrolling (a palette row more needs
+        35 px more, Theme::paletteRowHeight); the width may grow, see narrowestWindow(). */
     int minimumWidth = 0;
-    static constexpr int smallestWidth = 1024;
+    static constexpr int smallestWidth = 1180;
     static constexpr int minimumHeight = 796;
 
     /** The zoom card's gap under the palette. */
     static constexpr int zoomGap = 8;
 
-    /** BENCH's sheet pane: the processor's share of the page (this to start with, and on a
-        double-click of the divider), never narrower than the first nor so wide that the
-        bench has less than the second. */
+    /** BENCH/RENDER's sheet pane: the processor's share of the page (this to start with, and
+        on a double-click of the divider), never narrower than the first (leaving room for the
+        top build-status console to display full error messages) nor so wide that the side
+        panel has less than the second. */
     static constexpr float defaultBenchSheetShare = 0.36f;
-    static constexpr int benchSheetMinimum = 300, benchPageMinimum = 600;
+    static constexpr int benchSheetMinimum = 440, benchPageMinimum = 600;
 
     /** Gives the sheet pane this x, as the divider is dragged: kept within the limits, and
         the view left as it is, so a wider pane shows more of the circuit. */
@@ -523,14 +528,43 @@ private:
     /** The circuit's controls (see ControlStrip). */
     Celine::ControlStrip controlStrip;
 
-    /** DESIGN | BENCH | PLAY beside the masthead, and the two pages besides the sheet. PLAY
-        covers the page while it is in front; BENCH shares it with the sheet's pane. */
+    /** DESIGN | BENCH | RENDER | PLAY beside the masthead, and the pages besides the sheet.
+        PLAY covers the page while it is in front; BENCH and RENDER share it with the sheet's pane. */
     Celine::WorkflowTabs workflowTabs;
     Celine::PlayPage playPage;
     Celine::TestPage testPage;
+    Celine::RenderPage renderPage;
 
-    /** The edge between BENCH's sheet and the bench, dragged to give either more room. */
+    /** The edge between BENCH/RENDER's sheet and the side panel, dragged to give either more room. */
     Celine::PaneDivider benchDivider;
+
+    /** Bottom-right console pill on BENCH and RENDER warning when the circuit has unbuilt
+        changes or the last build failed. */
+    class SidePaneBuildNotice : public juce::Component
+    {
+       public:
+        SidePaneBuildNotice();
+
+        void setState (bool failed, bool pending, const juce::String& detail);
+        void applyColours();
+        bool hasNotice() const noexcept { return failed || pending; }
+        bool isError() const noexcept { return failed; }
+        const juce::String& getHeadline() const noexcept { return headline; }
+        int getPreferredHeight (int width) const;
+
+        void paint (juce::Graphics&) override;
+
+        static constexpr int height = 46;
+
+       private:
+        bool failed = false;
+        bool pending = false;
+        juce::String headline, detail;
+        std::unique_ptr<juce::Drawable> promptIcon;
+    };
+
+    SidePaneBuildNotice sidePaneNotice;
+    juce::String lastBuildError;
 
     /** The model library, opened from the palette's Library entry (see setLibraryOpen). */
     Celine::ModelLibraryPanel libraryPanel;
@@ -549,8 +583,26 @@ private:
     // follows what it shows, the trace window opening, and the floating actions.
     Celine::Motion::Tween inspectorHeight { -1.0f }, tracesOpen { 1.0f }, actionsOpen;
 
-    /** 0 on DESIGN, 1 on BENCH: how far the bench has slid in and the drawing into its pane. */
-    Celine::Motion::Tween benchOpen;
+    /** 0 on DESIGN, 1 when that side-pane page (BENCH or RENDER) is open. */
+    Celine::Motion::Tween benchOpen, renderOpen;
+
+    /** True while directly cross-fading between BENCH and RENDER (no horizontal slide). */
+    bool sidePaneCrossFade = false;
+
+    static constexpr bool isSidePaneWorkflow (Celine::Workflow w) noexcept
+    {
+        return w == Celine::Workflow::bench || w == Celine::Workflow::render;
+    }
+
+    float sidePaneAmount() const noexcept
+    {
+        return juce::jlimit (0.0f, 1.0f, benchOpen.get() + renderOpen.get());
+    }
+
+    bool isSidePaneMoving() const noexcept
+    {
+        return benchOpen.isMoving() || renderOpen.isMoving();
+    }
 
     /** 0 closed, 1 open: how far the model library has slid in. */
     Celine::Motion::Tween libraryOpen;

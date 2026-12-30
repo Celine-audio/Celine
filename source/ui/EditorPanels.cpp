@@ -2363,13 +2363,41 @@ namespace Celine
         return {textWidth + chrome, listTop + listHeight + listBottom};
     }
 
-    void MessageConsole::applyColours()
+    juce::Colour MessageConsole::severityColour() const
     {
+        if (statusIsError)
+            return Theme::error();
+
+        for (const auto& message : messages)
+            if (message.severity == SchematicModel::Diagnostic::Severity::Error)
+                return Theme::error();
+
+        if (statusIsWarning)
+            return Theme::warning();
+
+        for (const auto& message : messages)
+            if (message.severity == SchematicModel::Diagnostic::Severity::Warning)
+                return Theme::warning();
+
+        return Theme::accent();
+    }
+
+    void MessageConsole::refreshPromptIcon(bool force)
+    {
+        const auto target = severityColour();
+        if (! force && promptIcon != nullptr && promptIconColour == target)
+            return;
+
         promptIcon = Assets::drawable("terminal-solid-full.svg");
+        promptIconColour = target;
 
         if (promptIcon != nullptr)
-            Assets::tint(*promptIcon, Theme::accent());
+            Assets::tint(*promptIcon, target);
+    }
 
+    void MessageConsole::applyColours()
+    {
+        refreshPromptIcon(true);
         layOutRows();
         repaint();
     }
@@ -2382,6 +2410,7 @@ namespace Celine
         statusIsWarning = false;
         messages = newMessages;
 
+        refreshPromptIcon();
         layOutRows();
         repaint();
         announce();
@@ -2392,6 +2421,7 @@ namespace Celine
         status = std::move(text);
         statusIsError = isError;
         statusIsWarning = false;
+        refreshPromptIcon();
         layOutRows();
         repaint();
         announce();
@@ -2402,6 +2432,7 @@ namespace Celine
         status = std::move(text);
         statusIsError = false;
         statusIsWarning = true;
+        refreshPromptIcon();
         layOutRows();
         repaint();
         announce();
@@ -2500,9 +2531,20 @@ namespace Celine
 
     void MessageConsole::paint(juce::Graphics& g)
     {
-        // The darkest ground at 80% opacity.
-        g.setColour(Theme::consoleBackground().withMultipliedAlpha(0.8f));
-        g.fillRoundedRectangle(getLocalBounds().toFloat(), Theme::consoleCornerRadius);
+        const auto bounds = getLocalBounds().toFloat();
+        const auto statusCol = severityColour();
+        const float radius = Theme::consoleCornerRadius;
+
+        // Same console frame grammar as Bench/Render: dark translucent ground, severity-tinted
+        // hairline border, crisp 2 px left status stripe, and matching tinted prompt glyph.
+        g.setColour(Theme::consoleBackground().withMultipliedAlpha(0.90f));
+        g.fillRoundedRectangle(bounds, radius);
+
+        g.setColour(statusCol.withAlpha(0.55f));
+        g.drawRoundedRectangle(bounds.reduced(0.5f), radius, 1.0f);
+
+        g.setColour(statusCol);
+        g.fillRect(bounds.getX() + 1.0f, bounds.getY() + 1.0f, 2.0f, bounds.getHeight() - 2.0f);
 
         if (promptIcon != nullptr)
             promptIcon->drawWithin(g,

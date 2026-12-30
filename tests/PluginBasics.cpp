@@ -303,12 +303,12 @@ TEST_CASE ("Editor size rides with the session, not with a preset", "[plugin]")
 }
 
 
-TEST_CASE ("The window is never smaller than 1024 x 796", "[plugin]")
+TEST_CASE ("The window is never smaller than 1180 x 796", "[plugin]")
 {
     runWithinPluginEditor ([] (PluginProcessor& plugin) {
         auto* limits = plugin.getActiveEditor()->getConstrainer();
         REQUIRE (limits != nullptr);
-        CHECK (limits->getMinimumWidth() == 1024);
+        CHECK (limits->getMinimumWidth() == 1180);
         CHECK (limits->getMinimumHeight() == 796);
     });
 
@@ -318,7 +318,7 @@ TEST_CASE ("The window is never smaller than 1024 x 796", "[plugin]")
     plugin.editorHeight = 500;
 
     std::unique_ptr<juce::AudioProcessorEditor> editor (plugin.createEditor());
-    CHECK (editor->getWidth() == 1024);
+    CHECK (editor->getWidth() == 1180);
     CHECK (editor->getHeight() == 796);
 }
 
@@ -4960,18 +4960,18 @@ TEST_CASE ("The editor opens at the size it was left at", "[ui]")
     // overwrites it with the minimum.
     juce::ScopedJuceInitialiser_GUI gui;
 
-    // Above the 1024 minimum and inside what a 1280 x 1024 screen allows (the editor keeps
-    // a window to 94% of the display's width and 92% of its height), the CI display.
+    // Above the 1180 x 820 minimum and inside what a 1280 x 1024 screen allows (the editor
+    // keeps a window to 94% of the display's width and 92% of its height), the CI display.
     PluginProcessor plugin;
-    plugin.editorWidth = 1100;
-    plugin.editorHeight = 820;
+    plugin.editorWidth = 1190;
+    plugin.editorHeight = 840;
 
     std::unique_ptr<juce::AudioProcessorEditor> editor (plugin.createEditor());
     REQUIRE (editor != nullptr);
 
     auto& content = Celine::UiScale::contentOf (*editor);
-    CHECK (content.getWidth() == 1100);
-    CHECK (content.getHeight() == 820);
+    CHECK (content.getWidth() == 1190);
+    CHECK (content.getHeight() == 840);
 }
 
 TEST_CASE ("Host setStateInformation preserves preset metadata while an editor is open", "[plugin][ui]")
@@ -5103,36 +5103,40 @@ TEST_CASE ("Resizing on PLAY or BENCH never resurfaces DESIGN's own panels", "[p
     });
 }
 
-TEST_CASE ("The workflow tabs read DESIGN then BENCH then PLAY", "[plugin][ui]")
+TEST_CASE ("The workflow tabs read DESIGN then BENCH then RENDER then PLAY", "[plugin][ui]")
 {
     Celine::WorkflowTabs tabs;
 
     const auto& items = tabs.getItems();
-    REQUIRE (items.size() == 3);
+    REQUIRE (items.size() == 4);
     CHECK (items[0].label == "DESIGN");
     CHECK (items[1].label == "BENCH");
-    CHECK (items[2].label == "PLAY");
+    CHECK (items[2].label == "RENDER");
+    CHECK (items[3].label == "PLAY");
 
     // Each tab names its page, whatever number the page has.
     std::vector<Celine::Workflow> chosen;
     tabs.onChange = [&chosen] (Celine::Workflow w) { chosen.push_back (w); };
 
-    for (int i : { 1, 2, 0 })
+    for (int i : { 1, 2, 3, 0 })
         tabs.setSelected (i, juce::sendNotificationSync);
 
-    CHECK (chosen == std::vector<Celine::Workflow> { Celine::Workflow::bench, Celine::Workflow::play, Celine::Workflow::design });
+    CHECK (chosen == std::vector<Celine::Workflow> {
+        Celine::Workflow::bench, Celine::Workflow::render, Celine::Workflow::play, Celine::Workflow::design });
 
-    // The processor's numbers are the ones TEST and PLAY always had, so an editor reopened
-    // in the same session still lands on the page it showed; anything else is DESIGN.
+    // The processor's numbers stay stable so an editor reopened in the same session still
+    // lands on the page it showed; anything else is DESIGN.
     CHECK (static_cast<int> (Celine::Workflow::design) == 0);
     CHECK (static_cast<int> (Celine::Workflow::play) == 1);
     CHECK (static_cast<int> (Celine::Workflow::bench) == 2);
+    CHECK (static_cast<int> (Celine::Workflow::render) == 3);
     CHECK (Celine::WorkflowTabs::fromStored (2) == Celine::Workflow::bench);
+    CHECK (Celine::WorkflowTabs::fromStored (3) == Celine::Workflow::render);
     CHECK (Celine::WorkflowTabs::fromStored (7) == Celine::Workflow::design);
 
-    tabs.setWorkflow (Celine::Workflow::bench, juce::dontSendNotification);
-    CHECK (tabs.getSelected() == 1);
-    CHECK (tabs.getWorkflow() == Celine::Workflow::bench);
+    tabs.setWorkflow (Celine::Workflow::render, juce::dontSendNotification);
+    CHECK (tabs.getSelected() == 2);
+    CHECK (tabs.getWorkflow() == Celine::Workflow::render);
 }
 
 TEST_CASE ("BENCH shows the circuit and its knobs beside the measurement", "[plugin][ui]")
@@ -5231,7 +5235,7 @@ TEST_CASE ("BENCH shows the circuit and its knobs beside the measurement", "[plu
                 const auto framed = canvas->getFramingInsets().subtractedFrom (canvas->getBounds());
                 CHECK (framed.getX() > canvas->getX());
                 CHECK (framed.getRight() < bench->getX());
-                CHECK (bench->getX() - canvas->getX() >= 300);
+                CHECK (bench->getX() - canvas->getX() >= 440);
                 CHECK (bench->getX() - canvas->getX() < content.getWidth() / 2);
 
                 // The bench over the sheet's right-hand side, the whole of it on the window,
@@ -5383,11 +5387,11 @@ TEST_CASE ("BENCH's divider gives the sheet more or less room", "[plugin][ui]")
         CHECK (canvas->getView().origin.getDistanceFrom (view.origin) < 0.5f);
         CHECK (std::abs (divider->getBounds().getCentreX() - bench->getX()) <= 1);
 
-        // Never past the limits: the bench keeps 600, the pane 300.
+        // Never past the limits: the bench keeps 600, the pane 440.
         drag (content.getWidth() + 400);
         CHECK (bench->getWidth() >= 600);
         drag (-400);
-        CHECK (bench->getX() - canvas->getX() >= 300);
+        CHECK (bench->getX() - canvas->getX() >= 440);
 
         // Back from a limit at once, not after the distance dragged past it.
         const int atLimit = bench->getX();

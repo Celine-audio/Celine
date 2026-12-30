@@ -2009,7 +2009,7 @@ TEST_CASE ("The model library over the sheet (pictures)", "[.librarypictures]")
         auto* editor = plugin.getActiveEditor();
         REQUIRE (editor != nullptr);
 
-        for (const auto& size : { juce::Point<int> (1400, 900), juce::Point<int> (1024, 796), juce::Point<int> (1900, 1000) })
+        for (const auto& size : { juce::Point<int> (1400, 900), juce::Point<int> (1180, 796), juce::Point<int> (1900, 1000) })
         {
             editor->setSize (size.x, size.y);
 

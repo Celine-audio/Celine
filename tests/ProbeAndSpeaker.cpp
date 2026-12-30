@@ -181,6 +181,41 @@ TEST_CASE ("Every probe gets a legend entry and a colour of its own", "[probe]")
         }
 }
 
+TEST_CASE ("Probe and Scope legend rows stay strictly aligned in uniform columns", "[probe]")
+{
+    std::vector<Celine::TraceWindow::Trace> probes, scopes;
+    const juce::StringArray probeNames { "In", "V1 Plate", "Grid", "Cathode", "Out", "Tone", "Bias", "Stage 2" };
+    for (int i = 0; i < 8; ++i)
+    {
+        probes.push_back ({ i + 1, probeNames[i] });
+        scopes.push_back ({ i + 101, "Scope " + juce::String (i + 1) });
+    }
+
+    Celine::TraceWindow window;
+    window.setTraces (probes, scopes);
+
+    const int legendWidth = 760;
+    for (const auto kind : { Celine::TraceWindow::Kind::probes, Celine::TraceWindow::Kind::scopes })
+    {
+        const auto slots = window.legendSlots (kind, legendWidth);
+        REQUIRE (slots.size() == 8);
+
+        // Find number of columns on row 0.
+        size_t cols = 0;
+        while (cols < slots.size() && slots[cols].getY() == slots[0].getY())
+            ++cols;
+        REQUIRE (cols >= 2);
+        REQUIRE (cols < slots.size());
+
+        // Every subsequent row's column k starts at the exact same x as row 0's column k.
+        for (size_t i = cols; i < slots.size(); ++i)
+        {
+            CHECK (slots[i].getX() == slots[i % cols].getX());
+            CHECK (slots[i].getWidth() == slots[i % cols].getWidth());
+        }
+    }
+}
+
 TEST_CASE ("The traces' range holds still while a wave's peaks vary", "[probe]")
 {
     using Celine::SteadyRange;

@@ -166,6 +166,10 @@ namespace Celine
         /** Its height at this width, the legend wrapped to hold every entry. */
         int getPreferredHeight (int width) const;
 
+        /** Every legend entry of `which`, aligned in uniform columns across `width`, from the
+            legend's top left. */
+        std::vector<juce::Rectangle<int>> legendSlots (Kind which, int width) const;
+
         void paint (juce::Graphics&) override;
         void resized() override;
         void lookAndFeelChanged() override;
@@ -273,10 +277,6 @@ namespace Celine
 
         static constexpr int legendHeight = 18;
         static int nameWidth (const juce::String& name);
-
-        /** Every legend entry of the kind shown, flowed into rows across this width, from the
-            legend's top left. */
-        std::vector<juce::Rectangle<int>> legendSlots (Kind which, int width) const;
 
         /** The display's frames, and when the traces were last read: each read lands on a
             frame, every third at 60 Hz, rather than wherever a timer happens to fire. */

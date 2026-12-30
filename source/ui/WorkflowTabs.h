@@ -18,18 +18,21 @@ namespace Celine
     {
         design = 0,
         play = 1,
-        bench = 2
+        bench = 2,
+        render = 3
     };
 
     //==========================================================================
-    /** DESIGN | BENCH | PLAY switcher built directly on `Celine::TabBar` in Masthead style.
-        DESIGN and BENCH sit side by side because the bench is the drawing measured: moving
-        between them slides the sheet into a pane rather than swapping pages. */
+    /** DESIGN | BENCH | RENDER | PLAY switcher built directly on `Celine::TabBar` in Masthead
+        style. DESIGN, BENCH and RENDER sit side by side because both BENCH and RENDER work
+        beside the drawing in its pane; PLAY is a standalone amp-head page. */
     class WorkflowTabs : public TabBar
     {
        public:
         /** The pages in the order their tabs read. */
-        static constexpr std::array<Workflow, 3> order { Workflow::design, Workflow::bench, Workflow::play };
+        static constexpr std::array<Workflow, 4> order {
+            Workflow::design, Workflow::bench, Workflow::render, Workflow::play
+        };
 
         static int indexOf (Workflow w) noexcept
         {
@@ -61,6 +64,7 @@ namespace Celine
             setItems ({
                 { "DESIGN", "Schematic editor" },
                 { "BENCH",  "Schematic analysis" },
+                { "RENDER", "Offline audio file renderer" },
                 { "PLAY",   "Schematic player" }
             });
             setSelected (0, juce::dontSendNotification);
