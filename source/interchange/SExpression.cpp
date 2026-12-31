@@ -1,12 +1,14 @@
 #include "SExpression.h"
 
+#include <CelineEngine/Components/Finite.h>
+
 #include <cmath>
 
 namespace Interchange
 {
     SExpr SExpr::number(double v)
     {
-        if (! std::isfinite(v))
+        if (! CircuitComponents::Finite::isFinite(v))
             return symbol("0");
 
         // Four decimals is a ten-thousandth of a millimetre, finer than KiCad's own grid.
@@ -65,8 +67,13 @@ namespace Interchange
 
     double SExpr::numberAt(size_t index, double fallback) const
     {
-        const auto t = textAt(index);
-        return t.isEmpty() ? fallback : t.getDoubleValue();
+        const auto t = textAt(index).trim();
+        if (t.isEmpty())
+            return fallback;
+
+        auto ptr = t.getCharPointer();
+        const double parsed = juce::CharacterFunctions::readDoubleValue(ptr);
+        return (ptr.isEmpty() && CircuitComponents::Finite::isFinite(parsed)) ? parsed : fallback;
     }
 
     namespace
@@ -178,35 +185,61 @@ namespace Interchange
                     return std::nullopt;
 
                 ++p;
-                juce::MemoryOutputStream bytes;
+                const auto start = p;
+                bool hasEscape = false;
 
                 while (! p.isEmpty() && *p != '"')
                 {
-                    auto ch = *p;
-
-                    if (ch == '\\')
+                    if (*p == '\\')
                     {
-                        ++p;
-                        if (p.isEmpty())
-                            return std::nullopt;
-                        ch = *p == 'n' ? '\n'
-                           : *p == 'r' ? '\r'
-                           : *p == 't' ? '\t'
-                                       : *p;
+                        hasEscape = true;
+                        break;
                     }
-
-                    char utf8[8];
-                    juce::CharPointer_UTF8 dst(utf8);
-                    dst.write(ch);
-                    bytes.write(utf8, static_cast<size_t>(dst.getAddress() - utf8));
                     ++p;
                 }
 
-                if (p.isEmpty())
-                    return std::nullopt;
+                if (! hasEscape)
+                {
+                    if (p.isEmpty())
+                        return std::nullopt;
 
-                ++p;
-                stack.back().items.push_back(string(bytes.toUTF8()));
+                    stack.back().items.push_back(string(juce::String(start, p)));
+                    ++p;
+                }
+                else
+                {
+                    juce::MemoryOutputStream bytes;
+                    if (p != start)
+                        bytes.write(start.getAddress(), static_cast<size_t>(p.getAddress() - start.getAddress()));
+
+                    while (! p.isEmpty() && *p != '"')
+                    {
+                        auto ch = *p;
+
+                        if (ch == '\\')
+                        {
+                            ++p;
+                            if (p.isEmpty())
+                                return std::nullopt;
+                            ch = *p == 'n' ? '\n'
+                               : *p == 'r' ? '\r'
+                               : *p == 't' ? '\t'
+                                           : *p;
+                        }
+
+                        char utf8[8];
+                        juce::CharPointer_UTF8 dst(utf8);
+                        dst.write(ch);
+                        bytes.write(utf8, static_cast<size_t>(dst.getAddress() - utf8));
+                        ++p;
+                    }
+
+                    if (p.isEmpty())
+                        return std::nullopt;
+
+                    ++p;
+                    stack.back().items.push_back(string(bytes.toUTF8()));
+                }
             }
             else
             {

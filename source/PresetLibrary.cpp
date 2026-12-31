@@ -31,6 +31,12 @@ namespace
         return override;
     }
 
+    juce::InterProcessLock& settingsProcessLock()
+    {
+        static juce::InterProcessLock lock ("CelineSettingsLock");
+        return lock;
+    }
+
     juce::PropertiesFile::Options makeSettingsOptions()
     {
         juce::PropertiesFile::Options options;
@@ -40,6 +46,7 @@ namespace
         // The company folder, shared by all the house plugins.
         options.folderName = juce::String (juce::CharPointer_UTF8 (ProductInfo::companyName));
         options.osxLibrarySubFolder = "Application Support";
+        options.processLock = &settingsProcessLock();
 
         return options;
     }
@@ -53,6 +60,19 @@ namespace
         return options.getDefaultFile();
     }
 
+    bool readBoolSetting (const juce::File& file, const juce::String& key)
+    {
+        const juce::PropertiesFile props (file, makeSettingsOptions());
+        return props.getBoolValue (key, false);
+    }
+
+    void writeBoolSetting (const juce::File& file, const juce::String& key, bool value)
+    {
+        juce::PropertiesFile props (file, makeSettingsOptions());
+        props.setValue (key, value);
+        props.saveIfNeeded();
+    }
+
     juce::File defaultSettingsFile()
     {
         const auto file = makeSettingsOptions().getDefaultFile();
@@ -60,8 +80,14 @@ namespace
         if (! file.existsAsFile())
             if (const auto legacy = legacySettingsFile(); legacy.existsAsFile())
             {
-                file.getParentDirectory().createDirectory();
-                legacy.copyFileTo (file);
+                const juce::InterProcessLock::ScopedLockType guard (settingsProcessLock());
+                if (! file.existsAsFile())
+                {
+                    file.getParentDirectory().createDirectory();
+                    juce::TemporaryFile temp (file);
+                    if (legacy.copyFileTo (temp.getFile()))
+                        temp.overwriteTargetFileWithTemporary();
+                }
             }
 
         return file;
@@ -98,9 +124,9 @@ PresetLibrary::PresetLibrary (const juce::File& file)
 juce::File PresetLibrary::getDirectory() const
 {
     const juce::PropertiesFile file (settingsFile, makeSettingsOptions());
-    const auto path = file.getValue (directoryKey);
+    const auto path = file.getValue (directoryKey).trim();
 
-    return path.isEmpty() ? juce::File{} : juce::File (path);
+    return juce::File::isAbsolutePath (path) ? juce::File (path) : juce::File{};
 }
 
 bool PresetLibrary::hasDirectory() const
@@ -121,28 +147,22 @@ bool PresetLibrary::setDirectory (const juce::File& folder)
 //==============================================================================
 bool PresetLibrary::hasBeenOffered() const
 {
-    const juce::PropertiesFile file (settingsFile, makeSettingsOptions());
-    return file.getBoolValue (offeredKey, false);
+    return readBoolSetting (settingsFile, offeredKey);
 }
 
 void PresetLibrary::markOffered()
 {
-    juce::PropertiesFile file (settingsFile, makeSettingsOptions());
-    file.setValue (offeredKey, true);
-    file.saveIfNeeded();
+    writeBoolSetting (settingsFile, offeredKey, true);
 }
 
 bool PresetLibrary::hasSeenBenchDisclaimer() const
 {
-    const juce::PropertiesFile file (settingsFile, makeSettingsOptions());
-    return file.getBoolValue (benchDisclaimerKey, false);
+    return readBoolSetting (settingsFile, benchDisclaimerKey);
 }
 
 void PresetLibrary::markBenchDisclaimerShown()
 {
-    juce::PropertiesFile file (settingsFile, makeSettingsOptions());
-    file.setValue (benchDisclaimerKey, true);
-    file.saveIfNeeded();
+    writeBoolSetting (settingsFile, benchDisclaimerKey, true);
 }
 
 //==============================================================================

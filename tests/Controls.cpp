@@ -483,3 +483,31 @@ TEST_CASE ("Twelve probes and scopes at most: the palette greys them and the she
     CHECK (std::any_of (built.diagnostics.begin(), built.diagnostics.end(),
                         [] (const Diagnostic& d) { return d.text.contains ("not read"); }));
 }
+
+TEST_CASE ("Audit UI regressions: parseValue units, Shift-click wire no drag, ControlStrip empty width", "[controls][ui]")
+{
+    double v = 0.0;
+    REQUIRE (Celine::SymbolPainter::parseValue ("100OHM", v));
+    CHECK (v == Catch::Approx (100.0));
+    REQUIRE (Celine::SymbolPainter::parseValue ("4.7 k", v));
+    CHECK (v == Catch::Approx (4700.0));
+    CHECK_FALSE (Celine::SymbolPainter::parseValue ("1.2.3", v));
+    CHECK_FALSE (Celine::SymbolPainter::parseValue ("4.7k5", v));
+
+    // Shift-clicking a wire toggles selection without starting a drag gesture.
+    Sheet s;
+    REQUIRE (s.sheet.getWires().size() == 1);
+    s.canvas.mouseDown (s.event (s.at ({ 25, 30 }), juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::shiftModifier));
+    CHECK_FALSE (s.canvas.isMidGesture());
+    s.canvas.mouseUp (s.event (s.at ({ 25, 30 }), juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::shiftModifier));
+    CHECK (s.canvas.getSelectedWires().size() == 1);
+
+    // An empty ControlStrip reports preferred width 0 (not negative or padding-only).
+    PluginProcessor proc;
+    proc.getSchematic().clear();
+    proc.rebuild();
+    Celine::ControlStrip bandStrip (proc, Celine::ControlStrip::Style::band);
+    Celine::ControlStrip headStrip (proc, Celine::ControlStrip::Style::ampHead);
+    CHECK (bandStrip.getPreferredWidth() == 0);
+    CHECK (headStrip.getPreferredWidth() == 0);
+}

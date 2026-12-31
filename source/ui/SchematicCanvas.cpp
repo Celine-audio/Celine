@@ -40,6 +40,18 @@ namespace Celine
         addAndMakeVisible(leftRuler);
     }
 
+    SchematicCanvas::~SchematicCanvas()
+    {
+        if (inlineEditor != nullptr)
+        {
+            inlineEditor->onFocusLost = nullptr;
+            inlineEditor->onReturnKey = nullptr;
+            inlineEditor->onEscapeKey = nullptr;
+            removeChildComponent(inlineEditor.get());
+            inlineEditor.reset();
+        }
+    }
+
     void SchematicCanvas::setTool(Tool newTool)
     {
         closeInlineEdit();
@@ -396,6 +408,7 @@ namespace Celine
         if (! view.isValid())
             return;
 
+        closeInlineEdit();
         painter.gridSize = juce::jlimit(minGrid(), maxGrid(), view.gridSize);
         painter.origin = view.origin;
         repaint();
@@ -423,6 +436,27 @@ namespace Celine
         setView(view);
     }
 
+    void SchematicCanvas::abortActiveGestures()
+    {
+        const bool hadGesture = panning || draggingWire || boxSelecting || draggingElement
+                             || resizingElement || resizingWireEnd >= 0 || pendingClick != PendingClick::none;
+        closeInlineEdit();
+        panning = draggingWire = boxSelecting = false;
+        draggingElement = resizingElement = false;
+        resizingWireEnd = -1;
+        pendingClick = PendingClick::none;
+        pickPressed = false;
+
+        if (hadGesture && onGestureEnd)
+            onGestureEnd();
+    }
+
+    void SchematicCanvas::visibilityChanged()
+    {
+        if (! isVisible())
+            abortActiveGestures();
+    }
+
     void SchematicCanvas::setViewOnly(bool shouldBeViewOnly)
     {
         if (viewOnly == shouldBeViewOnly)
@@ -432,11 +466,7 @@ namespace Celine
 
         // Whatever was in hand is put down: nothing half-done waits under a sheet nobody
         // can finish it on.
-        closeInlineEdit();
-        panning = draggingWire = boxSelecting = false;
-        draggingElement = resizingElement = false;
-        resizingWireEnd = -1;
-        pendingClick = PendingClick::none;
+        abortActiveGestures();
 
         setWantsKeyboardFocus(! viewOnly);
         if (viewOnly && hasKeyboardFocus(true))
@@ -856,8 +886,14 @@ namespace Celine
         inlineEditor->selectAll();
         inlineEditor->setJustification(juce::Justification::centred);
         inlineEditor->setFont(Fonts::light(juce::jlimit(12.0f, 20.0f, painter.gridSize * 0.9f)));
-        // No outline; the bright fill separates it from the drawing.
+        // No outline; the bright fill separates it from the drawing, styled for the active theme.
         inlineEditor->setColour(juce::TextEditor::backgroundColourId, Theme::surfaceBright());
+        inlineEditor->setColour(juce::TextEditor::textColourId, Theme::text());
+        inlineEditor->setColour(juce::TextEditor::highlightColourId, Theme::accent().withAlpha(0.35f));
+        inlineEditor->setColour(juce::TextEditor::highlightedTextColourId, Theme::text());
+        inlineEditor->setColour(juce::TextEditor::outlineColourId, juce::Colours::transparentBlack);
+        inlineEditor->setColour(juce::TextEditor::focusedOutlineColourId, Theme::accent());
+        inlineEditor->setColour(juce::CaretComponent::caretColourId, Theme::text());
 
         inlineEditor->onReturnKey = [this] { commitInlineEdit(); };
         inlineEditor->onEscapeKey = [this] { closeInlineEdit(); };
@@ -953,14 +989,16 @@ namespace Celine
         if (inlineEditor == nullptr)
             return;
 
-        // Clear the callbacks first, or removal fires onFocusLost into a half-destroyed
-        // object.
+        // Clear the callbacks first and defer destruction out of TextEditor's own
+        // onReturnKey / onFocusLost callback stack frame.
         inlineEditor->onFocusLost = nullptr;
         inlineEditor->onReturnKey = nullptr;
         inlineEditor->onEscapeKey = nullptr;
+        inlineEditor->setVisible(false);
 
         removeChildComponent(inlineEditor.get());
-        inlineEditor.reset();
+        auto doomed = std::shared_ptr<juce::TextEditor>(inlineEditor.release());
+        juce::MessageManager::callAsync([doomed] {});
         inlineEditId = -1;
 
         if (isShowing())
@@ -1255,8 +1293,12 @@ namespace Celine
         if (const int wire = wireAt(event.position); wire >= 0)
         {
             if (additive)
+            {
                 toggleWireInSelection(wire);
-            else if (! isWireSelected(wire))
+                return;
+            }
+
+            if (! isWireSelected(wire))
                 setSelection(std::vector<int>{}, std::vector<int>{wire});   // same rule as the parts
 
             beginDrag(grid);
@@ -1366,6 +1408,14 @@ namespace Celine
 
     void SchematicCanvas::mouseUp(const juce::MouseEvent& event)
     {
+        // Ignore releasing a secondary mouse button while another button is still held down
+        // (JUCE includes the button being released in `event.mods`).
+        const int buttonsDown = (event.mods.isLeftButtonDown() ? 1 : 0)
+                              + (event.mods.isRightButtonDown() ? 1 : 0)
+                              + (event.mods.isMiddleButtonDown() ? 1 : 0);
+        if (buttonsDown > 1)
+            return;
+
         if (viewOnly)
         {
             panning = false;
@@ -1721,19 +1771,8 @@ namespace Celine
         return area;
     }
 
-    float SchematicCanvas::minGrid() const noexcept { return minGridSize / uiScale; }
-    float SchematicCanvas::maxGrid() const noexcept { return maxGridSize / uiScale; }
-
-    void SchematicCanvas::setUiScale(float scale)
-    {
-        if (scale <= 0.0f || juce::approximatelyEqual(scale, uiScale))
-            return;
-
-        // The same drawn size at the new scale.
-        painter.gridSize *= uiScale / scale;
-        uiScale = scale;
-        repaint();
-    }
+    float SchematicCanvas::minGrid() const noexcept { return minGridSize; }
+    float SchematicCanvas::maxGrid() const noexcept { return maxGridSize; }
 
     float SchematicCanvas::getZoomProportion() const noexcept
     {
@@ -1924,6 +1963,25 @@ namespace Celine
         return false;
     }
 
+    template <typename Transform>
+    void SchematicCanvas::transformTurnableSelection(Transform&& transform)
+    {
+        if (selectedIds.empty())
+            return;
+
+        // Pinless items (group boxes and text notes) never rotate or mirror.
+        bool changed = false;
+        for (const int id : selectedIds)
+            if (auto* element = schematic.findElement(id); element != nullptr && element->getPinCount() > 0)
+            {
+                transform(*element);
+                changed = true;
+            }
+
+        if (changed)
+            notifyChanged();
+    }
+
     void SchematicCanvas::rotate()
     {
         // While placing, act on the part being placed.
@@ -1934,21 +1992,8 @@ namespace Celine
             return;
         }
 
-        if (selectedIds.empty())
-            return;
-
         // Each part turns about its own centre, so it stays on its wires' grid positions.
-        // Pinless items (group boxes and text notes) never rotate.
-        bool changed = false;
-        for (const int id : selectedIds)
-            if (auto* element = schematic.findElement(id); element != nullptr && element->getPinCount() > 0)
-            {
-                element->orientation = (element->orientation + 1) & 3;
-                changed = true;
-            }
-
-        if (changed)
-            notifyChanged();
+        transformTurnableSelection([](Element& e) { e.orientation = (e.orientation + 1) & 3; });
     }
 
     void SchematicCanvas::flip()
@@ -1960,20 +2005,8 @@ namespace Celine
             return;
         }
 
-        if (selectedIds.empty())
-            return;
-
-        // Mirroring moves the pins, so it can change connections. Pinless items never flip.
-        bool changed = false;
-        for (const int id : selectedIds)
-            if (auto* element = schematic.findElement(id); element != nullptr && element->getPinCount() > 0)
-            {
-                element->mirrored = ! element->mirrored;
-                changed = true;
-            }
-
-        if (changed)
-            notifyChanged();
+        // Mirroring moves the pins, so it can change connections.
+        transformTurnableSelection([](Element& e) { e.mirrored = ! e.mirrored; });
     }
 
     void SchematicCanvas::flipVertical()
@@ -1988,22 +2021,11 @@ namespace Celine
             return;
         }
 
-        if (selectedIds.empty())
-            return;
-
-        bool changed = false;
-        for (const int id : selectedIds)
+        transformTurnableSelection([](Element& e)
         {
-            if (auto* element = schematic.findElement(id); element != nullptr && element->getPinCount() > 0)
-            {
-                element->mirrored = ! element->mirrored;
-                element->orientation = (element->orientation + 2) & 3;
-                changed = true;
-            }
-        }
-
-        if (changed)
-            notifyChanged();
+            e.mirrored = ! e.mirrored;
+            e.orientation = (e.orientation + 2) & 3;
+        });
     }
 
     void SchematicCanvas::duplicateSelection()

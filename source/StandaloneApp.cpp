@@ -53,11 +53,25 @@ namespace
            #endif
         }
 
+        /** Routes the window close button through systemRequestedQuit() so modal dialogs
+            (such as Audio/MIDI Settings) are dismissed before mainWindow and its deviceManager
+            are destroyed. */
+        struct MainWindow : juce::StandaloneFilterWindow
+        {
+            using juce::StandaloneFilterWindow::StandaloneFilterWindow;
+
+            void closeButtonPressed() override
+            {
+                if (auto* app = juce::JUCEApplicationBase::getInstance())
+                    app->systemRequestedQuit();
+            }
+        };
+
         void initialise (const juce::String& commandLine) override
         {
             if (! juce::Desktop::getInstance().getDisplays().displays.isEmpty())
             {
-                mainWindow = std::make_unique<juce::StandaloneFilterWindow> (
+                mainWindow = std::make_unique<MainWindow> (
                     getApplicationName(),
                     juce::LookAndFeel::getDefaultLookAndFeel().findColour (juce::ResizableWindow::backgroundColourId),
                     createPluginHolder());
@@ -93,11 +107,16 @@ namespace
 
         void systemRequestedQuit() override
         {
-            if (pluginHolder != nullptr)
-                pluginHolder->savePluginState();
+            if (! stateSaved)
+            {
+                stateSaved = true;
 
-            if (mainWindow != nullptr && mainWindow->pluginHolder != nullptr)
-                mainWindow->pluginHolder->savePluginState();
+                if (pluginHolder != nullptr)
+                    pluginHolder->savePluginState();
+
+                if (mainWindow != nullptr && mainWindow->pluginHolder != nullptr)
+                    mainWindow->pluginHolder->savePluginState();
+            }
 
             if (juce::ModalComponentManager::getInstance()->cancelAllModalComponents())
             {
@@ -114,6 +133,7 @@ namespace
         }
 
     private:
+        bool stateSaved = false;
         std::unique_ptr<juce::StandalonePluginHolder> createPluginHolder()
         {
            #ifdef JucePlugin_PreferredChannelConfigurations

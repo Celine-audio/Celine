@@ -3,6 +3,7 @@
 #include "Lean.h"
 
 
+#include <CelineEngine/Components/Finite.h>
 #include <CelineUI/Fonts.h>
 #include <CelineUI/Theme.h>
 
@@ -45,7 +46,7 @@ namespace Celine
         /** A value in volts to three figures with an SI prefix: "4.7 V", "438 mV", "1.2 kV". */
         juce::String volts (double value)
         {
-            if (! std::isfinite (value))
+            if (! CircuitComponents::Finite::isFinite (value))
                 return "--";
 
             struct Prefix
@@ -87,11 +88,11 @@ namespace Celine
         std::vector<double> ticksBetween (double low, double high)
         {
             std::vector<double> ticks;
-            if (! std::isfinite (low) || ! std::isfinite (high) || ! (high > low))
+            if (! CircuitComponents::Finite::isFinite (low) || ! CircuitComponents::Finite::isFinite (high) || ! (high > low))
                 return ticks;
 
             const double step = SteadyRange::roundUp ((high - low) / 4.0);
-            if (! std::isfinite (step) || step <= 0.0)
+            if (! CircuitComponents::Finite::isFinite (step) || step <= 0.0)
                 return ticks;
 
             const double start = std::ceil (low / step - 1.0e-9) * step;
@@ -207,6 +208,7 @@ namespace Celine
     void TraceWindow::setKind (Kind newKind)
     {
         kind = newKind;
+        legendItems.clear();
         readings.assign (listFor (kind).size(), {});
         readingsStale = true; // read once even while paused
         range.reset(); // other traces: fit them afresh
@@ -262,19 +264,23 @@ namespace Celine
         // counts once it has been a tenth of its swing below that: noise riding on the level
         // does not set it off.
         double sum = 0.0;
-        float lowest = middleAt (r, first), highest = lowest;
+        float lowest = std::numeric_limits<float>::max(), highest = std::numeric_limits<float>::lowest();
+        int finiteCount = 0;
         for (int a = first; a < count; ++a)
         {
             const float m = middleAt (r, a);
+            if (! CircuitComponents::Finite::isFinite (m))
+                continue;
             sum += m;
             lowest = std::min (lowest, m);
             highest = std::max (highest, m);
+            ++finiteCount;
         }
 
-        if (highest - lowest < 1.0e-6f)
+        if (finiteCount < 2 || highest - lowest < 1.0e-6f)
             return std::nullopt;
 
-        const float level = static_cast<float> (sum / (count - first));
+        const float level = static_cast<float> (sum / finiteCount);
         const float band = 0.1f * (highest - lowest);
         const int lead = shown / 10;
 
@@ -286,6 +292,11 @@ namespace Celine
         for (int a = first; a < count; ++a)
         {
             const float m = middleAt (r, a);
+            if (! CircuitComponents::Finite::isFinite (m))
+            {
+                armed = false;
+                continue;
+            }
 
             if (m < level - band)
                 armed = true;
@@ -426,6 +437,9 @@ namespace Celine
 
     void TraceWindow::mouseUp (const juce::MouseEvent& e)
     {
+        if (e.mods.isPopupMenu())
+            return;
+
         if (hideArea.contains (e.getPosition()))
         {
             if (onHideRequested)
@@ -690,7 +704,7 @@ namespace Celine
                 const int c = (r.writeColumn + shown.from + k) % r.count;
                 const float colMin = r.minimum[c];
                 const float colMax = r.maximum[c];
-                if (! std::isfinite (colMin) || ! std::isfinite (colMax))
+                if (! CircuitComponents::Finite::isFinite (colMin) || ! CircuitComponents::Finite::isFinite (colMax))
                     continue;
 
                 st.low = std::min (st.low, colMin);
@@ -783,6 +797,7 @@ namespace Celine
 
         if (! frame.anyShown)
         {
+            lastPlot = {};
             // Nothing to measure yet, so no axis to leave room for: the screen takes it all.
             const auto empty = area.toFloat();
             g.setColour (Theme::phWell());
@@ -875,7 +890,7 @@ namespace Celine
                 for (int j = k; j < std::min (shown.columns, k + stride); ++j)
                 {
                     const int c = (r.writeColumn + shown.from + j) % r.count;
-                    if (! std::isfinite (r.minimum[c]) || ! std::isfinite (r.maximum[c]))
+                    if (! CircuitComponents::Finite::isFinite (r.minimum[c]) || ! CircuitComponents::Finite::isFinite (r.maximum[c]))
                         continue;
 
                     most = std::max (most, r.maximum[c]);
@@ -926,7 +941,7 @@ namespace Celine
     //==========================================================================
     double SteadyRange::roundUp (double x)
     {
-        if (! std::isfinite (x) || x <= 0.0)
+        if (! CircuitComponents::Finite::isFinite (x) || x <= 0.0)
             return 0.005;
 
         static constexpr double steps[] = { 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0 };
@@ -958,7 +973,7 @@ namespace Celine
 
     void SteadyRange::update (double lowest, double highest, double nowMs)
     {
-        if (! std::isfinite (lowest) || ! std::isfinite (highest))
+        if (! CircuitComponents::Finite::isFinite (lowest) || ! CircuitComponents::Finite::isFinite (highest))
             return;
 
         constexpr double tight = 0.05, roomy = 0.25;
@@ -1035,6 +1050,8 @@ namespace Celine
                 continue;
 
             const int c = (r.writeColumn + shown.from + k) % r.count;
+            if (! CircuitComponents::Finite::isFinite (r.minimum[c]) || ! CircuitComponents::Finite::isFinite (r.maximum[c]))
+                continue;
             const float offset = shown.offsets[i];
             const float lo = r.minimum[c] - offset, hi = r.maximum[c] - offset;
             const auto colour = colourFor (static_cast<int> (i));
@@ -1057,7 +1074,7 @@ namespace Celine
         // When, counted back from the newest column the ring holds.
         const int age = shown.from + k;
         const double ago = windowSeconds[static_cast<int> (kind)] * (double) (ring - 1 - age) / (double) shown.columns;
-        const juce::String heading = ago <= 0.0 ? juce::String ("NOW") : Ui::upper ("-" + timeText (ago));
+        const juce::String heading = ago < 0.0005 ? juce::String ("NOW") : Ui::upper ("-" + timeText (ago));
 
         // The box may float over the legend and the header, but never past the card: as
         // many rows as the card is tall, and the rest in further columns beside them.

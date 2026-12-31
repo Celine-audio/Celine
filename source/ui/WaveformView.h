@@ -126,6 +126,8 @@ namespace Celine
 
         void paint (juce::Graphics&) override;
         void resized() override;
+        void visibilityChanged() override;
+        void syncKnobWatch();
 
        private:
         void timerCallback() override;
@@ -142,7 +144,6 @@ namespace Celine
             WaveformView& view;
         };
 
-        KnobWatch knobWatch { *this };
         std::vector<float> playedPositions;
         uint32_t playedBuild = 0;
         void finished (std::shared_ptr<const Bench::WaveformResult>, uint64_t generation);
@@ -168,6 +169,9 @@ namespace Celine
             cursorReadoutHeader, cursorReadoutArea, plotHeader;
         std::array<juce::Rectangle<int>, 3> settingRows;
         juce::Rectangle<int> shapeRow;
+
+        /** Declared last so the timer stops before any child or state is destroyed. */
+        KnobWatch knobWatch { *this };
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (WaveformView)
     };

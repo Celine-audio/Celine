@@ -214,8 +214,13 @@ public:
     /** Time span of a scope picture. */
     static constexpr double scopeWindowSeconds = 0.04;
 
-    /** Length of the loaded impulse response in samples, or 0. */
-    int getCabinetLength() const { return cabinetLength.load(); }
+    /** Length of the loaded impulse response in samples, or 0 when inactive. */
+    int getCabinetLength() const
+    {
+        return cabinetActive.load (std::memory_order_acquire)
+                   ? cabinetLength.load (std::memory_order_relaxed)
+                   : 0;
+    }
 
     /** Writes the knob parameters back onto their parts. The parameters win wherever the
         two disagree. Message thread. */
@@ -244,8 +249,9 @@ public:
         thread. */
     bool paletteCollapsed = false;
 
-    /** Which page the window shows: 0 DESIGN, 1 PLAY, 2 BENCH (Celine::Workflow; the tabs
-        read DESIGN, BENCH, PLAY). Kept across editor rebuilds, not saved. Message thread. */
+    /** Which page the window shows: 0 DESIGN, 1 PLAY, 2 BENCH, 3 RENDER (Celine::Workflow;
+        the tabs read DESIGN, BENCH, RENDER, PLAY). Kept across editor rebuilds, not saved.
+        Message thread. */
     int workflow = 0;
 
     /** What BENCH's levels read in: 0 dBu, 1 dB of full scale, 2 volts peak
@@ -360,6 +366,7 @@ private:
     /** Recreated when the factor or block size changes. Null at 1x. */
     std::unique_ptr<juce::dsp::Oversampling<float>> oversampler;
     size_t oversamplerChannels = 2;
+    int oversamplerMaxBlockSize = 512;
     int preparedBlockSize = 512;
 
     /** A filter chain for `factor`, ready to install, and its latency. */
@@ -367,6 +374,7 @@ private:
     {
         std::unique_ptr<juce::dsp::Oversampling<float>> filters;
         size_t channels = 2;
+        int maxBlockSize = 512;
         int latency = 0;
     };
 
@@ -386,12 +394,27 @@ private:
     PreparedOversampler makeOversampler (int factor) const;
 
     /** Installs `fresh` immediately, without a fade. For prepareToPlay, or a factor whose
-        sheet won't build. */
-    void installOversamplerNow (PreparedOversampler& fresh, int factor);
+        sheet won't build. Writes the new reported latency to `latencyOut` (caller publishes
+        it outside `documentLock`). Call with `documentLock` held. */
+    void installOversamplerNowLocked (PreparedOversampler& fresh, int factor, int& latencyOut);
 
     /** Builds at `factor` and swaps in through the rebuild dip, with `fresh` filters when
-        the factor changed. */
-    SchematicModel::BuildResult rebuildAt (int factor, PreparedOversampler* fresh);
+        the factor changed. Writes any updated latency to `latencyOut` (caller publishes it
+        outside `documentLock`). Call with `documentLock` held. */
+    SchematicModel::BuildResult rebuildAtLocked (int factor, PreparedOversampler* fresh, int& latencyOut);
+
+    /** Rebuilds circuits from `builtSchematic` at the current rate/channels when the open
+        drawing has errors during a prepareToPlay() rate/channel change. Call with
+        `documentLock` held. */
+    void rebuildFallbackFromBuiltLocked();
+
+    /** Applies an audio-engine enable/disable transition under `documentLock`, returning
+        the latency to publish after unlocking. */
+    void setAudioEngineEnabledLocked (bool enabled, int& latencyOut);
+
+    /** Restores a document under `documentLock`, returning the latency to publish and
+        whether `onSchematicReplaced` should fire after unlocking. */
+    bool restoreDocumentLocked (const juce::ValueTree& document, int& latencyOut);
 
     /** Ends any rebuild dip at once. For prepareToPlay. */
     void cancelRebuildFade();
@@ -419,6 +442,7 @@ private:
     std::atomic<uint32_t> buildCount { 0 };
     std::atomic<bool> lastBuildFailed { false };
     std::atomic<bool> audioEngineEnabled { true };
+    std::atomic<bool> resetDspOnNextBlock { false };
 
     /** The circuit a rebuild replaced, while it fades out. Guarded by `circuitLock`, freed
         by releaseFadedCircuits() or the next rebuild. */
@@ -428,6 +452,7 @@ private:
         own. Null with fadingOwnOversampler set means the old circuit ran at the host rate. */
     std::unique_ptr<juce::dsp::Oversampling<float>> fadingOversampler;
     size_t fadingOversamplerChannels = 2;
+    int fadingOversamplerMaxBlockSize = 512;
     bool fadingOwnOversampler = false;
 
     /** Samples left in each half of the dip, at the host rate. Set under `circuitLock`,
@@ -521,6 +546,7 @@ private:
     void applyControls (Circuit& circuit, const BlockState& state);
 
     void prepareScopes();
+    void prepareScopesLocked (double circuitRate);
 
     /** Takes one reading from every probe. Called per sample, so it must be cheap. */
     void sampleScopes (Circuit& circuit) noexcept;

@@ -3,6 +3,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 
 #include <atomic>
+#include <functional>
 #include <memory>
 
 /** Plays an audio file into the circuit instead of the host input, for comparing sheets.
@@ -93,6 +94,11 @@ public:
                                               double sourceRate, double destinationRate,
                                               const std::atomic<bool>* cancel = nullptr);
 
+    /** Overload accepting an arbitrary cancellation predicate (e.g. OfflineRenderer). */
+    static juce::AudioBuffer<float> resample (const juce::AudioBuffer<float>& source,
+                                              double sourceRate, double destinationRate,
+                                              std::function<bool()> shouldStop);
+
 private:
     /** The worker's job: bring the installed samples in line with the latest requested
         file and rate. The last request wins. */
@@ -129,6 +135,7 @@ private:
     juce::File wantedFile, installedFile;
     double wantedRate = 44100.0, installedRate = 0.0, installedSourceRate = 0.0;
     bool installedTruncated = false;
+    bool forceReload = false;
     juce::String problem;
     int loadsFinished = 0;
 

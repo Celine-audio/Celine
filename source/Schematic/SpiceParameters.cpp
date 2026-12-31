@@ -3,14 +3,39 @@
 #include "ModelLibrary.h"
 #include "SchematicBuilder.h"
 
+#include <CelineEngine/Components/Finite.h>
+
 #include <cerrno>
 #include <cmath>
 #include <cstdlib>
+#if defined (_WIN32)
+ #include <locale.h>
+#elif defined (__APPLE__)
+ #include <xlocale.h>
+#else
+ #include <locale.h>
+#endif
 
 namespace SchematicModel
 {
     namespace
     {
+        bool parseCLocaleDouble(const char* text, double& out) noexcept
+        {
+            char* end = nullptr;
+            errno = 0;
+           #if defined (_WIN32)
+            static const _locale_t cLocale = _create_locale(LC_NUMERIC, "C");
+            const double v = cLocale != nullptr ? _strtod_l(text, &end, cLocale) : std::strtod(text, &end);
+           #else
+            static const locale_t cLocale = newlocale(LC_NUMERIC_MASK, "C", static_cast<locale_t>(nullptr));
+            const double v = cLocale != nullptr ? strtod_l(text, &end, cLocale) : std::strtod(text, &end);
+           #endif
+            if (end == text || *end != '\0' || ! CircuitComponents::Finite::isFinite(v))
+                return false;
+            out = v;
+            return true;
+        }
         /** One parameter of one kind of device: what the panel shows, and where it lives on
             the engine's model. Read and written through the same pair, so the figure a factory
             row shows and the one a card builds with can never be two fields. */
@@ -278,7 +303,7 @@ namespace SchematicModel
 
     bool isValidSpiceValue(const SpiceParameter& parameter, double value) noexcept
     {
-        if (! std::isfinite(value))
+        if (! CircuitComponents::Finite::isFinite(value))
             return false;
 
         switch (parameter.range)
@@ -348,72 +373,68 @@ namespace SchematicModel
     juce::String checkSpiceSoftRange(const SpiceParameter& parameter, double value)
     {
         const juce::String name (parameter.name);
-        auto warn = [&name] (const juce::String& detail) { return name + " " + detail; };
+        auto warn = [&name] (const char* detailUtf8)
+        {
+            return name + " " + juce::String::fromUTF8 (detailUtf8);
+        };
 
-        if (name == "IS" || name == "ISR" || name == "ISE" || name == "ISC")
+        struct SoftLimit
         {
-            if (value > 0.0 && (value < 1.0e-24 || value > 1.0e-2))
-                return warn("is outside the usual range (1e-24 to 1e-2 A)");
-        }
-        else if (name == "IBV" || name == "IKF")
+            const char* name;
+            double minValue;
+            double maxValue;
+            bool checkAbs;
+            bool positiveOnlyMin;
+            const char* messageUtf8;
+        };
+
+        static constexpr SoftLimit limits[] = {
+            { "IS",     1.0e-24, 1.0e-2, false, true,  "is outside the usual range (1e-24 to 1e-2 A)" },
+            { "ISR",    1.0e-24, 1.0e-2, false, true,  "is outside the usual range (1e-24 to 1e-2 A)" },
+            { "ISE",    1.0e-24, 1.0e-2, false, true,  "is outside the usual range (1e-24 to 1e-2 A)" },
+            { "ISC",    1.0e-24, 1.0e-2, false, true,  "is outside the usual range (1e-24 to 1e-2 A)" },
+            { "IBV",   -1.0e300, 100.0,  false, false, "is unusually high (over 100 A)" },
+            { "IKF",   -1.0e300, 100.0,  false, false, "is unusually high (over 100 A)" },
+            { "VTO",    0.0,     50.0,   true,  false, "is unusually high (over 50 V)" },
+            { "BF",     1.0,     5000.0, false, false, "is outside the usual range (1 to 5000)" },
+            { "BR",     0.01,    500.0,  false, false, "is outside the usual range (0.01 to 500)" },
+            { "N",      0.2,     15.0,   false, false, "is outside the usual range (0.2 to 15)" },
+            { "NF",     0.2,     15.0,   false, false, "is outside the usual range (0.2 to 15)" },
+            { "NR",     0.2,     15.0,   false, false, "is outside the usual range (0.2 to 15)" },
+            { "NE",     0.2,     15.0,   false, false, "is outside the usual range (0.2 to 15)" },
+            { "NC",     0.2,     15.0,   false, false, "is outside the usual range (0.2 to 15)" },
+            { "NBV",    0.2,     15.0,   false, false, "is outside the usual range (0.2 to 15)" },
+            { "NSUB",   0.2,     15.0,   false, false, "is outside the usual range (0.2 to 15)" },
+            { "CJO",   -1.0e300, 1.0e-6, false, false, "is unusually high (over 1 \xc2\xb5" "F)" },
+            { "CJE",   -1.0e300, 1.0e-6, false, false, "is unusually high (over 1 \xc2\xb5" "F)" },
+            { "CJC",   -1.0e300, 1.0e-6, false, false, "is unusually high (over 1 \xc2\xb5" "F)" },
+            { "CGS",   -1.0e300, 1.0e-6, false, false, "is unusually high (over 1 \xc2\xb5" "F)" },
+            { "CGD",   -1.0e300, 1.0e-6, false, false, "is unusually high (over 1 \xc2\xb5" "F)" },
+            { "RS",    -1.0e300, 1.0e4,  false, false, "is unusually high (over 10 k\xce\xa9)" },
+            { "BV",    -1.0e300, 2000.0, false, false, "is unusually high (over 2000 V)" },
+            { "VAF",   -1.0e300, 2000.0, false, false, "is unusually high (over 2000 V)" },
+            { "BETA",  -1.0e300, 100.0,  false, false, "is unusually high (over 100 A/V\xc2\xb2)" },
+            { "KP",    -1.0e300, 1000.0, false, false, "is unusually high (over 1000 A/V\xc2\xb2)" },
+            { "LAMBDA",-1.0e300, 1.0,    false, false, "is unusually high (over 1 /V)" },
+            { "TT",    -1.0e300, 1.0e-3, false, false, "is unusually high (over 1 ms)" },
+        };
+
+        for (const auto& rule : limits)
         {
-            if (value > 100.0)
-                return warn("is unusually high (over 100 A)");
-        }
-        else if (name == "VTO")
-        {
-            if (std::abs(value) > 50.0)
-                return warn("is unusually high (over 50 V)");
-        }
-        else if (name == "BF")
-        {
-            if (value < 1.0 || value > 5000.0)
-                return warn("is outside the usual range (1 to 5000)");
-        }
-        else if (name == "BR")
-        {
-            if (value < 0.01 || value > 500.0)
-                return warn("is outside the usual range (0.01 to 500)");
-        }
-        else if (name == "N" || name == "NF" || name == "NR" || name == "NE" || name == "NC" || name == "NBV" || name == "NSUB")
-        {
-            if (value < 0.2 || value > 15.0)
-                return warn("is outside the usual range (0.2 to 15)");
-        }
-        else if (name == "CJO" || name == "CJE" || name == "CJC" || name == "CGS" || name == "CGD")
-        {
-            if (value > 1.0e-6)
-                return warn("is unusually high (over 1 \xc2\xb5" "F)");
-        }
-        else if (name == "RS")
-        {
-            if (value > 1.0e4)
-                return warn("is unusually high (over 10 k\xce\xa9)");
-        }
-        else if (name == "BV" || name == "VAF")
-        {
-            if (value > 2000.0)
-                return warn("is unusually high (over 2000 V)");
-        }
-        else if (name == "BETA")
-        {
-            if (value > 100.0)
-                return warn("is unusually high (over 100 A/V\xc2\xb2)");
-        }
-        else if (name == "KP")
-        {
-            if (value > 1000.0)
-                return warn("is unusually high (over 1000 A/V\xc2\xb2)");
-        }
-        else if (name == "LAMBDA")
-        {
-            if (value > 1.0)
-                return warn("is unusually high (over 1 /V)");
-        }
-        else if (name == "TT")
-        {
-            if (value > 1.0e-3)
-                return warn("is unusually high (over 1 ms)");
+            if (name != rule.name)
+                continue;
+
+            const double tested = rule.checkAbs ? std::abs(value) : value;
+            if (rule.positiveOnlyMin)
+            {
+                if (tested > 0.0 && (tested < rule.minValue || tested > rule.maxValue))
+                    return warn(rule.messageUtf8);
+            }
+            else if (tested < rule.minValue || tested > rule.maxValue)
+            {
+                return warn(rule.messageUtf8);
+            }
+            break;
         }
 
         return {};
@@ -596,6 +617,15 @@ namespace SchematicModel
             const auto valText = tokens[i + 2].trim();
             i += 2;
 
+            // In standard SPICE MOSFET .model cards, NSUB is substrate doping (~1e16 cm^-3),
+            // whereas Céline's NSUB is a custom subthreshold slope factor (~1.5). Ignore it on
+            // pasted SPICE cards so manufacturer models don't blow up subthreshold smoothing.
+            if (model.type == ElementType::Mosfet && key.equalsIgnoreCase("NSUB"))
+            {
+                ignoredOut.addIfNotAlreadyThere(key);
+                continue;
+            }
+
             const auto* parameter = findSpiceParameter(model.type, key);
             if (parameter == nullptr)
             {
@@ -723,7 +753,7 @@ namespace SchematicModel
     //==========================================================================
     juce::String formatSpiceValue(double value, const juce::String& unit)
     {
-        if (! std::isfinite(value))
+        if (! CircuitComponents::Finite::isFinite(value))
             return "?";
 
         if (value == 0.0)
@@ -784,9 +814,13 @@ namespace SchematicModel
             if (magnitude >= scale.factor * 0.9999999)
                 return figures(value / scale.factor) + scale.letter + (scale.letter[0] == '\0' ? bareUnit : unit);
 
-        // Below a femto: an exponent, four figures.
+        // Below a femto: an exponent, four figures (guard subnormals like DBL_TRUE_MIN so
+        // std::pow(10, -324) == 0 never divides by zero).
         const int exponent = static_cast<int>(std::floor(std::log10(magnitude)));
-        const double mantissa = value / std::pow(10.0, exponent);
+        const double scalePow = std::pow(10.0, exponent);
+        const double mantissa = scalePow > 0.0
+                                    ? (value / scalePow)
+                                    : (value * 1.0e100 / std::pow(10.0, exponent + 100));
         return figures(mantissa) + "e" + juce::String(exponent) + bareUnit;
     }
 
@@ -856,39 +890,34 @@ namespace SchematicModel
             }
         }
 
-        const auto* numStart = numText.toRawUTF8();
-        char* numEnd = nullptr;
-        errno = 0;
-        double value = std::strtod(numStart, &numEnd);
-
-        if (numEnd == numStart || *numEnd != '\0' || ! std::isfinite(value))
-            return false;
-
-        // Reject true underflow (e.g. 1e-999) that collapsed a non-zero mantissa to 0.
-        if (anyNonZeroDigit && value == 0.0)
-            return false;
-
+        // Parse locale-independently and fold power-of-10 metric suffixes into the decimal
+        // exponent before conversion so values like "2.2p" yield the exact IEEE-754 double
+        // matching XML serialisation ("2.2e-12") without 1-ULP multiply drift.
         auto rest = source.substring(i);
 
         struct Scale
         {
             const char* letters;
-            double factor;
+            int expDelta;
+            double extraFactor;
         };
 
         // Longest first: meg and mil before m.
         static const Scale scales[] = {
-            {"meg", 1.0e6}, {"mil", 25.4e-6}, {"t", 1.0e12}, {"g", 1.0e9}, {"k", 1.0e3},
-            {"m", 1.0e-3}, {"u", 1.0e-6}, {"n", 1.0e-9}, {"p", 1.0e-12}, {"f", 1.0e-15},
+            {"meg", 6,   1.0},   {"mil", -6, 25.4}, {"t", 12,  1.0}, {"g", 9,   1.0},
+            {"k",   3,   1.0},   {"m",   -3, 1.0},  {"u", -6,  1.0}, {"n", -9,  1.0},
+            {"p",   -12, 1.0},   {"f",   -15, 1.0},
         };
+
+        int expDelta = 0;
+        double extraFactor = 1.0;
 
         for (const auto& scale : scales)
         {
             if (rest.startsWith(scale.letters))
             {
-                value *= scale.factor;
-                if (anyNonZeroDigit && value == 0.0)
-                    return false;
+                expDelta = scale.expDelta;
+                extraFactor = scale.extraFactor;
                 rest = rest.substring(juce::String(scale.letters).length());
                 break;
             }
@@ -905,7 +934,42 @@ namespace SchematicModel
             if (! isUnitCharacter(c))
                 return false;
 
-        if (! std::isfinite(value))
+        // Combine any explicit exponent with the suffix's power-of-10 delta when possible.
+        juce::String parseStr = numText;
+        if (expDelta != 0)
+        {
+            const int ePos = numText.indexOfChar('e');
+            if (ePos < 0)
+            {
+                parseStr = numText + "e" + juce::String(expDelta);
+            }
+            else
+            {
+                const auto expPart = numText.substring(ePos + 1);
+                if (expPart.length() <= 6)
+                {
+                    const int combined = expPart.getIntValue() + expDelta;
+                    parseStr = numText.substring(0, ePos) + "e" + juce::String(combined);
+                    expDelta = 0;
+                }
+            }
+        }
+
+        double value = 0.0;
+        const auto utf8 = parseStr.toStdString();
+        if (! parseCLocaleDouble(utf8.c_str(), value))
+            return false;
+
+        if (expDelta != 0 && parseStr == numText)
+            value *= std::pow(10.0, expDelta);
+        if (extraFactor != 1.0)
+            value *= extraFactor;
+
+        if (! CircuitComponents::Finite::isFinite(value))
+            return false;
+
+        // Reject true underflow (e.g. 1e-999) that collapsed a non-zero mantissa to 0.
+        if (anyNonZeroDigit && value == 0.0)
             return false;
 
         valueOut = value;

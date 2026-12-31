@@ -1284,6 +1284,49 @@ TEST_CASE ("Review regressions: failed/corrupt save, celine author, disk keep cl
         CHECK (formatSpiceValue (0.99999995, "F") != "1F");
     }
 
+    // Additional audit regressions: 2.2p XML round-trip hash stability, MOSFET NSUB ignored,
+    // soft-range UTF-8 message safety, and SchematicHistory::amend pass-through-origin drag.
+    {
+        UserModel parsed;
+        juce::StringArray ignored;
+        juce::String error;
+        REQUIRE (parseSpiceModelCard (".model D2P D(CJO=2.2p IS=1e-14)", parsed, ignored, error));
+        parsed.id = "alice:d2p:12345678";
+        const auto xml = parsed.toValueTree().createXml();
+        REQUIRE (xml != nullptr);
+        UserModel reloaded;
+        REQUIRE (UserModel::fromValueTree (juce::ValueTree::fromXml (*xml), reloaded));
+        CHECK (parsed.contentHash() == reloaded.contentHash());
+
+        UserModel mos;
+        REQUIRE (parseSpiceModelCard (".model MNSUB NMOS(VTO=2 KP=0.5 NSUB=1e16)", mos, ignored, error));
+        CHECK (ignored.contains ("NSUB"));
+        CHECK (mos.parameters.at ("VTO") == Catch::Approx (2.0));
+        CHECK (mos.parameters.at ("KP") == Catch::Approx (0.5));
+
+        const auto* rsParam = findSpiceParameter (ElementType::Diode, "RS");
+        REQUIRE (rsParam != nullptr);
+        const auto soft = checkSpiceSoftRange (*rsParam, 1.0e9);
+        CHECK (soft.isNotEmpty());
+
+        SchematicHistory hist;
+        juce::ValueTree stateA ("SCHEMATIC");
+        stateA.setProperty ("pos", 0, nullptr);
+        juce::ValueTree stateB ("SCHEMATIC");
+        stateB.setProperty ("pos", 1, nullptr);
+        juce::ValueTree stateC ("SCHEMATIC");
+        stateC.setProperty ("pos", 2, nullptr);
+
+        hist.reset (stateA);
+        hist.record (stateB);
+        hist.amend (stateA); // dragged back over starting point
+        CHECK_FALSE (hist.canUndo());
+        hist.amend (stateC); // continued dragging past starting point
+        CHECK (hist.canUndo());
+        const auto undone = hist.undo();
+        CHECK (static_cast<int> (undone.getProperty ("pos", -1)) == 0);
+    }
+
     // 1.1 & 1.2 Corrupt file must never be overwritten, and failed saves must roll back memory.
     {
         ScratchLibrary scratch;

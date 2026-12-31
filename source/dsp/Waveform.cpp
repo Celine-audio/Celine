@@ -1,5 +1,8 @@
 #include "Waveform.h"
 #include "Bench.h"
+#include "BenchFft.h"
+
+#include <CelineEngine/Components/Finite.h>
 
 #include <cmath>
 #include <complex>
@@ -8,47 +11,7 @@ namespace Bench
 {
     namespace
     {
-        constexpr double pi = 3.14159265358979323846;
-
-        /** In-place inverse FFT, scaled by 1/N, of a power-of-two length. */
-        void inverseFft (std::vector<std::complex<double>>& data)
-        {
-            const size_t n = data.size();
-
-            for (size_t i = 1, j = 0; i < n; ++i)
-            {
-                size_t bit = n >> 1;
-                for (; (j & bit) != 0; bit >>= 1)
-                    j ^= bit;
-                j ^= bit;
-
-                if (i < j)
-                    std::swap (data[i], data[j]);
-            }
-
-            for (size_t length = 2; length <= n; length <<= 1)
-            {
-                const double angle = 2.0 * pi / static_cast<double> (length);
-                const std::complex<double> step (std::cos (angle), std::sin (angle));
-
-                for (size_t i = 0; i < n; i += length)
-                {
-                    std::complex<double> w (1.0, 0.0);
-
-                    for (size_t k = 0; k < length / 2; ++k)
-                    {
-                        const auto u = data[i + k];
-                        const auto v = data[i + k + length / 2] * w;
-                        data[i + k] = u + v;
-                        data[i + k + length / 2] = u - v;
-                        w *= step;
-                    }
-                }
-            }
-
-            for (auto& x : data)
-                x /= static_cast<double> (n);
-        }
+        using Detail::pi;
 
         /** The sine series' k-th coefficient of each shape, peak not yet one. */
         double coefficient (Shape shape, int k)
@@ -80,7 +43,7 @@ namespace Bench
             spectrum[n - static_cast<size_t> (k)] = { 0.0, static_cast<double> (n) * b / 2.0 };
         }
 
-        inverseFft (spectrum);
+        Detail::fft (spectrum, true);
 
         std::vector<double> period (n);
         double peak = 0.0;
@@ -102,10 +65,14 @@ namespace Bench
                                  double sampleRate, const WaveformSettings& requested, std::function<bool()> shouldStop)
     {
         WaveformResult result;
-        sampleRate = juce::jmax (1000.0, sampleRate);
+        sampleRate = CircuitComponents::Finite::isFinite (sampleRate) ? juce::jmax (1000.0, sampleRate) : 48000.0;
         result.sampleRate = sampleRate;
 
         auto settings = requested;
+        if (! CircuitComponents::Finite::isFinite (settings.hz))
+            settings.hz = 440.0;
+        if (! CircuitComponents::Finite::isFinite (settings.levelDbu))
+            settings.levelDbu = -10.0;
         settings.hz = juce::jlimit (1.0, sampleRate * 0.45, settings.hz);
         settings.cycles = juce::jlimit (1, 20, settings.cycles);
         result.settings = settings;
@@ -126,6 +93,7 @@ namespace Bench
 
         // Settled at rest first, and the output's level there taken as its zero.
         const auto settle = static_cast<size_t> (0.25 * sampleRate);
+        const size_t restWindow = std::min<size_t> (256, settle);
         double rest = 0.0;
         for (size_t i = 0; i < settle; ++i)
         {
@@ -137,8 +105,8 @@ namespace Bench
             }
 
             const double y = static_cast<double> (circuit.process (0.0f));
-            if (i + 256 >= settle)
-                rest += y / 256.0;
+            if (restWindow > 0 && i + restWindow >= settle)
+                rest += y / static_cast<double> (restWindow);
         }
 
         // One period, every harmonic under 0.45 of the rate in it.

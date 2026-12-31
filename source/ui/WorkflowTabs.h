@@ -77,8 +77,6 @@ namespace Celine
             };
         }
 
-        static constexpr int preferredWidth = 222;
-
         Workflow getWorkflow() const noexcept
         {
             return workflowAt (getSelected());

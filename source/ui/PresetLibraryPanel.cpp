@@ -99,6 +99,8 @@ namespace Celine
         search.setColour (juce::TextEditor::backgroundColourId, juce::Colours::transparentBlack);
         search.setColour (juce::TextEditor::textColourId, Theme::text());
         search.setColour (juce::TextEditor::highlightColourId, Theme::accent().withAlpha (0.4f));
+        search.setColour (juce::CaretComponent::caretColourId, Theme::text());
+        search.applyColourToAllText (Theme::text());
 
         // Set again with the text, since the placeholder colour goes with it.
         search.setTextToShowWhenEmpty (folder.isDirectory() ? "Search in " + folder.getFileName() + "..."
@@ -198,12 +200,18 @@ namespace Celine
 
         for (const auto& child : subfolders)
         {
+            if (entries.size() >= maximumEntries)
+                return;
             entries.add ({ Kind::folder, child, child.getFileName(), depth });
             scan (child, depth + 1);
         }
 
         for (const auto& file : found)
+        {
+            if (entries.size() >= maximumEntries)
+                return;
             entries.add ({ Kind::preset, file, file.getFileNameWithoutExtension(), depth });
+        }
     }
 
     juce::String PresetLibraryPanel::keyFor (const Entry& entry) const
@@ -347,7 +355,7 @@ namespace Celine
     void PresetLibraryPanel::toggle (const Entry& entry)
     {
         // While searching, the search decides what is open.
-        if (search.getText().isNotEmpty())
+        if (search.getText().trim().isNotEmpty())
             return;
 
         const auto key = keyFor (entry);
@@ -607,7 +615,7 @@ namespace Celine
 
         // Menus don't inherit a look and feel.
         menu.setLookAndFeel (&getLookAndFeel());
-        menu.showMenuAsync (juce::PopupMenu::Options());
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this));
     }
 
     bool PresetLibraryPanel::keyPressed (const juce::KeyPress& key)
@@ -719,11 +727,12 @@ namespace Celine
 
     int PresetLibraryPanel::RowList::getRowAt (int y) const
     {
-        for (size_t row = 0; row + 1 < tops.size(); ++row)
-            if (y >= tops[row] && y < tops[row + 1])
-                return (int) row;
+        if (tops.size() < 2 || y < tops.front() || y >= tops.back())
+            return -1;
 
-        return -1;
+        const auto it = std::upper_bound (tops.begin(), tops.end(), y);
+        const auto idx = static_cast<int> (it - tops.begin()) - 1;
+        return idx >= 0 && static_cast<size_t> (idx + 1) < tops.size() ? idx : -1;
     }
 
     void PresetLibraryPanel::RowList::Content::paint (juce::Graphics& g)

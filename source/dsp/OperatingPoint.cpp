@@ -1,6 +1,8 @@
 #include "OperatingPoint.h"
 #include "Bench.h"
 
+#include <CelineEngine/Components/Finite.h>
+
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -99,7 +101,7 @@ namespace Bench
 
     juce::String formatVolts (double volts)
     {
-        if (! std::isfinite (volts))
+        if (! CircuitComponents::Finite::isFinite (volts))
             return "NaN";
 
         if (std::abs (volts) < 0.0005)
@@ -120,7 +122,9 @@ namespace Bench
     {
         OperatingPointResult out;
 
-        const double rate = sampleRate > 0.0 ? sampleRate : 48000.0;
+        const double rate = CircuitComponents::Finite::isFinite (sampleRate) && sampleRate > 0.0
+                                ? sampleRate
+                                : 48000.0;
         const auto nets = schematic.extractNets();
         auto built = buildCircuits (schematic, rate, 1);
 
@@ -383,14 +387,15 @@ namespace Bench
                 for (int pin = 0; pin < pins; ++pin)
                 {
                     const int on = nets.netOfPin[i][static_cast<size_t> (pin)];
-                    if (on < 0 || nets.netNames[static_cast<size_t> (on)] != name)
+                    if (on < 0 || static_cast<size_t> (on) >= nets.netNames.size()
+                        || nets.netNames[static_cast<size_t> (on)] != name)
                         continue;
 
                     if (std::find (node.elementIds.begin(), node.elementIds.end(), e.id) == node.elementIds.end())
                         node.elementIds.push_back (e.id);
 
                     if (e.type == ElementType::VoltageSource && pin == 0)
-                        supplies.addIfNotAlreadyThere ((e.value >= 0.0 ? "+" : "-") + formatPartValue (std::abs (e.value), "V").replace ("V", " V"));
+                        supplies.addIfNotAlreadyThere ((e.value >= 0.0 ? "+" : "-") + formatQuantity (std::abs (e.value), "V"));
                     else if (const auto designator = designators.find (e.id); designator != designators.end() && pinName (e.type, pin).isNotEmpty())
                         terminals.add (designator->second + " " + pinName (e.type, pin));
                     else if (e.type == ElementType::Capacitor && e.polarised)
@@ -407,7 +412,9 @@ namespace Bench
                 std::vector<juce::Point<int>> points;
                 for (size_t i = 0; i < elements.size() && i < nets.netOfPin.size(); ++i)
                     for (int pin = 0; pin < juce::jmin (elements[i].getPinCount(), static_cast<int> (nets.netOfPin[i].size())); ++pin)
-                        if (const int on = nets.netOfPin[i][static_cast<size_t> (pin)]; on >= 0 && nets.netNames[static_cast<size_t> (on)] == name)
+                        if (const int on = nets.netOfPin[i][static_cast<size_t> (pin)];
+                            on >= 0 && static_cast<size_t> (on) < nets.netNames.size()
+                            && nets.netNames[static_cast<size_t> (on)] == name)
                             points.push_back (elements[i].getPinPosition (pin));
 
                 const auto& wires = schematic.getWires();
@@ -743,7 +750,7 @@ namespace Bench
 
     juce::String formatQuantity (double value, const juce::String& unit)
     {
-        if (! std::isfinite (value))
+        if (! CircuitComponents::Finite::isFinite (value))
             return "NaN";
 
         const double magnitude = std::abs (value);
@@ -751,7 +758,10 @@ namespace Bench
             return "0 " + unit;
 
         struct Prefix { double scale; const char* name; };
-        static const Prefix prefixes[] = { { 1.0e3, "k" }, { 1.0, "" }, { 1.0e-3, "m" }, { 1.0e-6, "u" }, { 1.0e-9, "n" }, { 1.0e-12, "p" } };
+        static const Prefix prefixes[] = {
+            { 1.0e9, "G" }, { 1.0e6, "M" }, { 1.0e3, "k" },
+            { 1.0, "" }, { 1.0e-3, "m" }, { 1.0e-6, "u" }, { 1.0e-9, "n" }, { 1.0e-12, "p" }
+        };
 
         for (const auto& prefix : prefixes)
         {
@@ -762,7 +772,9 @@ namespace Bench
                 const double size = std::abs (scaled);
                 const int decimals = size >= 99.95 ? 0 : size >= 9.995 ? 1 : 2;
                 // String (x, 0) would write every digit there is.
-                const auto number = decimals == 0 ? juce::String (juce::roundToInt (scaled)) : juce::String (scaled, decimals);
+                const auto number = decimals == 0 && size < 1.0e15
+                                        ? juce::String (static_cast<juce::int64> (std::llround (scaled)))
+                                        : juce::String (scaled, decimals);
                 return number + " " + prefix.name + unit;
             }
         }

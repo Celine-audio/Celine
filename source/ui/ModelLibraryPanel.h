@@ -165,6 +165,7 @@ namespace Celine
         bool keyPressed(const juce::KeyPress&) override;
         void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
         void lookAndFeelChanged() override;
+        void visibilityChanged() override;
 
        private:
         class TypeButton;
@@ -181,7 +182,9 @@ namespace Celine
         void storeAuthor();
         void scheduleRefresh();
         Row* findRow(const juce::String& modelId) const;
-        std::optional<SchematicModel::UserModel> lookupModel(const juce::String& modelId) const;
+        std::optional<SchematicModel::UserModel> lookupLibraryModel(const juce::String& modelId) const;
+        std::optional<SchematicModel::UserModel> lookupSheetModel(const juce::String& modelId) const;
+        void eraseDraftsForSlot(SchematicModel::ElementType type, int slot);
         bool duplicateRow(const Row& row);
         void showHint();
         void layOutTable();

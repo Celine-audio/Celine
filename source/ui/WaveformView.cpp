@@ -3,6 +3,7 @@
 #include "LevelUnit.h"
 #include "../dsp/OperatingPoint.h"
 
+#include <CelineEngine/Components/Finite.h>
 #include <CelineUI/Theme.h>
 
 #include <cmath>
@@ -29,7 +30,7 @@ namespace Celine
 
         juce::String voltsText (double volts)
         {
-            if (! std::isfinite (volts))
+            if (! CircuitComponents::Finite::isFinite (volts))
                 return "--";
 
             if (std::abs (volts) < 1.0)
@@ -109,8 +110,12 @@ namespace Celine
         if (cursorSeconds < 0.0 || result == nullptr || ! result->ok() || result->sampleRate <= 0.0)
             return std::nullopt;
 
+        const auto count = juce::jmin (result->input.size(), result->output.size());
+        if (count == 0)
+            return std::nullopt;
+
         // A sample, not a point between two: the traces are read where they were computed.
-        const auto last = juce::jmin (result->input.size(), result->output.size()) - 1;
+        const auto last = count - 1;
         const auto i = static_cast<size_t> (juce::jlimit (0.0, static_cast<double> (last),
                                                           std::round (cursorSeconds * result->sampleRate)));
         return Reading { static_cast<double> (i) / result->sampleRate, result->input[i], result->output[i] };
@@ -141,6 +146,8 @@ namespace Celine
 
         const auto dot = [&] (double volts, juce::Colour colour)
         {
+            if (! CircuitComponents::Finite::isFinite (volts))
+                return;
             g.setColour (colour);
             g.fillEllipse (juce::Rectangle<float> (7.0f, 7.0f).withCentre ({ x, yFor (volts) }));
         };
@@ -184,11 +191,12 @@ namespace Celine
         {
             if (showInput)
                 for (const auto v : result->input)
-                    extent = std::max (extent, std::abs (v));
+                    if (CircuitComponents::Finite::isFinite (v))
+                        extent = std::max (extent, std::abs (v));
 
             if (showOutput)
                 for (const auto v : result->output)
-                    if (std::isfinite (v))
+                    if (CircuitComponents::Finite::isFinite (v))
                         extent = std::max (extent, std::abs (v));
         }
 
@@ -283,36 +291,57 @@ namespace Celine
 
             if (last - first <= static_cast<size_t> (area.getWidth() * 2.0f))
             {
+                bool drawing = false;
                 for (size_t i = first; i < last; ++i)
                 {
+                    if (! CircuitComponents::Finite::isFinite (values[i]))
+                    {
+                        drawing = false;
+                        continue;
+                    }
                     const juce::Point<float> p { xFor (static_cast<double> (i) / rate), yFor (values[i]) };
-                    if (i == first)
+                    if (! drawing)
                         path.startNewSubPath (p);
                     else
                         path.lineTo (p);
+                    drawing = true;
                 }
             }
             else
             {
                 const int columns = juce::roundToInt (area.getWidth());
+                bool drawing = false;
                 for (int c = 0; c < columns; ++c)
                 {
                     const auto a = first + (last - first) * static_cast<size_t> (c) / static_cast<size_t> (columns);
                     const auto b = juce::jmax (a + 1, first + (last - first) * static_cast<size_t> (c + 1) / static_cast<size_t> (columns));
-                    double lo = values[a], hi = values[a];
+                    double entry = 0.0, lo = std::numeric_limits<double>::max(), hi = std::numeric_limits<double>::lowest();
+                    bool anyFinite = false;
                     for (size_t i = a; i < b && i < n; ++i)
                     {
+                        if (! CircuitComponents::Finite::isFinite (values[i]))
+                            continue;
+                        if (! anyFinite)
+                            entry = values[i];
                         lo = std::min (lo, values[i]);
                         hi = std::max (hi, values[i]);
+                        anyFinite = true;
+                    }
+
+                    if (! anyFinite)
+                    {
+                        drawing = false;
+                        continue;
                     }
 
                     const float x = area.getX() + static_cast<float> (c) + 0.5f;
-                    if (c == 0)
-                        path.startNewSubPath (x, yFor (values[a]));
+                    if (! drawing)
+                        path.startNewSubPath (x, yFor (entry));
                     else
-                        path.lineTo (x, yFor (values[a]));
+                        path.lineTo (x, yFor (entry));
                     path.lineTo (x, yFor (lo));
                     path.lineTo (x, yFor (hi));
+                    drawing = true;
                 }
             }
 
@@ -442,13 +471,31 @@ namespace Celine
         refreshLevelUnit();
         setShape (Bench::Shape::sine);
 
-        knobWatch.startTimerHz (15);
+        syncKnobWatch();
     }
 
     WaveformView::~WaveformView()
     {
         knobWatch.stopTimer();
         stop();
+    }
+
+    void WaveformView::visibilityChanged()
+    {
+        syncKnobWatch();
+    }
+
+    void WaveformView::syncKnobWatch()
+    {
+        if (isVisible() && processorRef.benchLive)
+        {
+            if (! knobWatch.isTimerRunning())
+                knobWatch.startTimerHz (15);
+        }
+        else
+        {
+            knobWatch.stopTimer();
+        }
     }
 
     void WaveformView::setShape (Bench::Shape shape)

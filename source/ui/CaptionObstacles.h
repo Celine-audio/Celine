@@ -63,6 +63,9 @@ namespace Celine
             counted. */
         float clutterAt(int elementId, juce::Rectangle<float> box)
         {
+            if (cells.empty())
+                return 0.0f;
+
             ++stamp;
             float clutter = 0.0f;
 

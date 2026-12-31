@@ -118,10 +118,6 @@
         // ======================================================================
         // Layout constants.
 
-        /** Editor UI scale factor. Kept at 1.0f so JUCE's StandaloneFilterWindow and host
-            resize bounds stay 1:1 with logical pixels without transform rounding drift. */
-        inline constexpr float uiScale = 1.0f;
-
         /** Fixed width of the preset field. */
         inline constexpr int presetWidth = 302;
         inline constexpr int rebuildWidth = 91;

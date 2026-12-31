@@ -227,33 +227,13 @@ namespace Celine
 
     void PlayPage::applyLevelReadouts(bool inDbu)
     {
-        const auto number = [](const juce::String& text) { return text.getDoubleValue(); };
+        ControlStrip::configureLevelReadout(inputReadout.get(), true, inDbu);
+        ControlStrip::configureLevelReadout(outputReadout.get(), false, inDbu);
 
-        if (inDbu)
-        {
-            if (inputReadout != nullptr)
-                inputReadout->setFormatAndParse(
-                    [](double gain) { return ControlStrip::formatDbu(PluginProcessor::inputGainToDbu(gain)); },
-                    [number](const juce::String& text) { return number(text) - PluginProcessor::fullScaleSineDbu(); });
-            if (outputReadout != nullptr)
-                outputReadout->setFormatAndParse(
-                    [](double gain) { return ControlStrip::formatDbu(PluginProcessor::outputGainToDbu(gain)); },
-                    [number](const juce::String& text) { return PluginProcessor::fullScaleSineDbu() - number(text); });
-        }
-        else
-        {
-            if (inputReadout != nullptr)
-                inputReadout->setFormatAndParse(ControlStrip::formatDecibels, number);
-            if (outputReadout != nullptr)
-                outputReadout->setFormatAndParse(ControlStrip::formatDecibels, number);
-        }
-
-        const juce::String in = inDbu ? "Input level, in dBu at the circuit" : "Input level";
-        const juce::String out = inDbu ? "Output level, in dBu at the circuit" : "Output level";
-        if (inputFader != nullptr)   inputFader->setTooltip(in);
-        if (inputReadout != nullptr) inputReadout->setTooltip(in);
-        if (outputFader != nullptr)   outputFader->setTooltip(out);
-        if (outputReadout != nullptr) outputReadout->setTooltip(out);
+        if (inputFader != nullptr)
+            inputFader->setTooltip(ControlStrip::levelTooltip(true, inDbu));
+        if (outputFader != nullptr)
+            outputFader->setTooltip(ControlStrip::levelTooltip(false, inDbu));
     }
 
     SchematicModel::Element* PlayPage::outputTerminal() const
@@ -291,8 +271,27 @@ namespace Celine
             button->setEnabled(output != nullptr);
 
         // The response: the file's magnitude, smoothed to a sixth of an octave, 0 dB its
-        // average across the middle of the band. Cached by file + modification time so toggling
-        // bypass or revisiting PLAY does not re-read the WAV or re-run the 32k FFT.
+        // average across the middle of the band. Deferred while PlayPage is hidden so preset
+        // loads and undo/redo on DESIGN do not block the UI thread reading WAVs and running a
+        // 32k FFT until PLAY is actually opened.
+        cabinetPlotDirty = true;
+        if (isVisible())
+            analyseCabinetPlotIfNeeded();
+
+        response.repaint();
+        repaint();
+    }
+
+    void PlayPage::visibilityChanged()
+    {
+        if (isVisible() && cabinetPlotDirty)
+            analyseCabinetPlotIfNeeded();
+    }
+
+    void PlayPage::analyseCabinetPlotIfNeeded()
+    {
+        cabinetPlotDirty = false;
+        const auto file = cabinetFile();
         const bool exists = file.existsAsFile();
         const auto stamp = exists ? file.getLastModificationTime() : juce::Time{};
 
@@ -316,44 +315,44 @@ namespace Celine
 
                     juce::AudioBuffer<float> buffer(1, size);
                     buffer.clear();
-                    reader->read(&buffer, 0, length, 0, true, false);
-
-                    std::vector<float> data(2 * size, 0.0f);
-                    std::copy(buffer.getReadPointer(0), buffer.getReadPointer(0) + size, data.begin());
-                    juce::dsp::FFT(order).performFrequencyOnlyForwardTransform(data.data());
-
-                    const double rate = reader->sampleRate > 0.0 ? reader->sampleRate : 48000.0;
-                    const auto binOf = [&](double hz) { return juce::jlimit(1, size / 2 - 1, (int) std::round(hz / rate * size)); };
-
-                    response.frequencies = responseFrequencies();
-                    double reference = 0.0;
-                    int counted = 0;
-
-                    for (const auto hz : response.frequencies)
+                    if (length > 0 && reader->read(&buffer, 0, length, 0, true, false))
                     {
-                        double power = 0.0;
-                        const int lo = binOf(hz * std::pow(2.0, -1.0 / 12.0)), hi = binOf(hz * std::pow(2.0, 1.0 / 12.0));
-                        for (int b = lo; b <= hi; ++b)
-                            power += (double) data[(size_t) b] * data[(size_t) b];
+                        std::vector<float> data(2 * size, 0.0f);
+                        std::copy(buffer.getReadPointer(0), buffer.getReadPointer(0) + size, data.begin());
+                        juce::dsp::FFT(order).performFrequencyOnlyForwardTransform(data.data());
 
-                        const auto db = (float) (10.0 * std::log10(juce::jmax(1.0e-20, power / (hi - lo + 1))));
-                        response.levels.push_back(db);
+                        const double rate = reader->sampleRate > 0.0 ? reader->sampleRate : 48000.0;
+                        const auto binOf = [&](double hz) { return juce::jlimit(1, size / 2 - 1, (int) std::round(hz / rate * size)); };
 
-                        if (hz >= 200.0f && hz <= 5000.0f)
+                        response.frequencies = responseFrequencies();
+                        double reference = 0.0;
+                        int counted = 0;
+
+                        for (const auto hz : response.frequencies)
                         {
-                            reference += db;
-                            ++counted;
-                        }
-                    }
+                            double power = 0.0;
+                            const int lo = binOf(hz * std::pow(2.0, -1.0 / 12.0)), hi = binOf(hz * std::pow(2.0, 1.0 / 12.0));
+                            for (int b = lo; b <= hi; ++b)
+                                power += (double) data[(size_t) b] * data[(size_t) b];
 
-                    for (auto& level : response.levels)
-                        level -= (float) (reference / juce::jmax(1, counted));
+                            const auto db = (float) (10.0 * std::log10(juce::jmax(1.0e-20, power / (hi - lo + 1))));
+                            response.levels.push_back(db);
+
+                            if (hz >= 200.0f && hz <= 5000.0f)
+                            {
+                                reference += db;
+                                ++counted;
+                            }
+                        }
+
+                        for (auto& level : response.levels)
+                            level -= (float) (reference / juce::jmax(1, counted));
+                    }
                 }
             }
         }
 
         response.repaint();
-        repaint();
     }
 
     void PlayPage::stepCabinet(int direction)
@@ -373,7 +372,9 @@ namespace Celine
 
         files.sort();
         const int index = files.indexOf(current);
-        const int next = (index + direction + files.size()) % files.size();
+        const int next = index < 0
+                             ? (direction >= 0 ? 0 : files.size() - 1)
+                             : (index + direction + files.size()) % files.size();
 
         output->cabFile = files[next].getFullPathName();
         output->cabEnabled = true;

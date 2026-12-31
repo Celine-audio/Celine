@@ -508,7 +508,15 @@ namespace Interchange
 
             // Every point Céline connects at, and the canonical net there.
             std::map<P, int, PointLess> celinePoints;
-            PointSet occupied; // points taken by what has been placed so far
+            std::map<P, int, PointLess> occupiedCount; // occupancy count per point placed so far
+
+            int occupancy(P point) const
+            {
+                const auto it = occupiedCount.find(point);
+                return it != occupiedCount.end() ? it->second : 0;
+            }
+
+            void occupy(P point) { ++occupiedCount[point]; }
             std::vector<std::pair<P, P>> extraWires;
             std::vector<SExpr> items; // labels, power symbols, no-connects, texts
             std::vector<SExpr> symbolInstances;
@@ -588,7 +596,7 @@ namespace Interchange
                         celinePoints.emplace(fromGrid(end), -1);
 
                 for (const auto& [point, net] : celinePoints)
-                    occupied.insert(point);
+                    occupy(point);
             }
 
             //==================================================================
@@ -619,7 +627,12 @@ namespace Interchange
                     return id;
                 }
 
-                auto symbol = standardSymbols().at(supply.startsWith("-") ? "power:VEE" : "power:VCC");
+                const auto& standard = standardSymbols();
+                const auto baseIt = standard.find(supply.startsWith("-") ? "power:VEE" : "power:VCC");
+                if (baseIt == standard.end())
+                    return use(id).id;
+
+                auto symbol = baseIt->second;
                 symbol.id = id;
                 symbol.expr.items[1].text = id;
                 setProperty(symbol.expr, "Value", supply);
@@ -665,7 +678,11 @@ namespace Interchange
                 }
 
                 // A lead order KiCad's library lacks: the first it has, renumbered by lead name.
-                const auto& reference = standardSymbols().at(base + "_" + juce::String(e.type == ElementType::Transistor ? "EBC" : "DGS"));
+                const auto& standard = standardSymbols();
+                const auto refIt = standard.find(base + "_" + juce::String(e.type == ElementType::Transistor ? "EBC" : "DGS"));
+                if (refIt == standard.end())
+                    return use(id).id;
+                const auto& reference = refIt->second;
                 std::map<juce::String, juce::String> numbers;
                 for (int i = 0; i < pinout.length(); ++i)
                     numbers[juce::String::charToString(pinout[i])] = juce::String(i + 1);
@@ -709,7 +726,11 @@ namespace Interchange
                     // The LM741's drawing and pins, with 1 and 8 the compensation pins.
                     if (used.count("Celine:LM308") == 0)
                     {
-                        auto symbol = standardSymbols().at("Amplifier_Operational:LM741");
+                        const auto& standard = standardSymbols();
+                        const auto baseIt = standard.find("Amplifier_Operational:LM741");
+                        if (baseIt == standard.end())
+                            return use("Celine:LM308").id;
+                        auto symbol = baseIt->second;
                         symbol.id = "Celine:LM308";
                         symbol.expr.items[1].text = symbol.id;
                         setProperty(symbol.expr, "Value", "LM308");
@@ -896,14 +917,14 @@ namespace Interchange
                     case ElementType::VacuumDiode: return valveName(e);
                     case ElementType::OpAmp:
                         return modelId(e) == "celine:opamp-ideal" ? juce::String("TL072") : modelName(e).upToFirstOccurrenceOf("/", false, false);
-                    case ElementType::Ground:
-                    case ElementType::Input:
-                    case ElementType::Output:
                     case ElementType::LfoSource:
                         return "LFO " + Celine::SymbolPainter::formatValue(e.value, "V") + " "
                              + Celine::SymbolPainter::formatValue(e.valueB, "Hz") + " " + modelName(e).toLowerCase();
                     case ElementType::CurrentSource:
                         return Celine::SymbolPainter::formatValue(e.value, "A") + " current source";
+                    case ElementType::Ground:
+                    case ElementType::Input:
+                    case ElementType::Output:
                     case ElementType::VoltageSource:
                     case ElementType::Diode:
                     case ElementType::Transistor:
@@ -1327,12 +1348,12 @@ namespace Interchange
                 reading order. An unlabelled part is its own control. */
             std::vector<int> gangOf(int i, std::function<bool(const Element&)> kind) const
             {
-                const auto& e = elements[(size_t) i];
+                const auto target = elements[(size_t) i].label.trim();
 
-                if (e.label.isEmpty())
+                if (target.isEmpty())
                     return {i};
 
-                return elementsOf([&](const Element& x) { return kind(x) && x.label == e.label; });
+                return elementsOf([&](const Element& x) { return kind(x) && x.label.trim() == target; });
             }
 
             void addSwitches(int i, std::set<int>& done)
@@ -1402,11 +1423,26 @@ namespace Interchange
                 {
                     const auto& first = elements[(size_t) gang[0]];
                     const bool threeThrow = throws == 3;
+                    bool anyOnOffOn = false;
+                    bool anySpdt = false;
+                    for (const int g : gang)
+                    {
+                        const auto& sw = elements[(size_t) g];
+                        if (sw.type == ElementType::Spdt)
+                        {
+                            anySpdt = true;
+                            if (sw.switchAction == SwitchAction::OnOffOn)
+                                anyOnOffOn = true;
+                        }
+                    }
                     auto& p = newPackage(use(threeThrow ? "Switch:SW_DP3T" : "Switch:SW_DPDT_x2").id, "SW", first);
                     p.footprint = wirePads(threeThrow ? 8 : 6);
-                    p.value = (threeThrow ? "DP3T " : "DPDT ") + valueOf(first).fromFirstOccurrenceOf(" ", false, false);
-                    if (first.type == ElementType::Switch)
-                        p.value = threeThrow ? "DP3T" : "DPDT";
+                    if (threeThrow)
+                        p.value = "DP3T ON-ON-ON";
+                    else if (anySpdt)
+                        p.value = anyOnOffOn ? "DPDT ON-OFF-ON" : "DPDT ON-ON";
+                    else
+                        p.value = "DPDT";
                     addControlField(p, first);
 
                     for (int pole = 0; pole < 2; ++pole)
@@ -1644,7 +1680,7 @@ namespace Interchange
                             if (own.count(end) > 0)
                                 continue;
 
-                            if (occupied.count(end) > 0)
+                            if (occupancy(end) > 0)
                                 score += 10000.0;
                             else if (liesOnCelineWire(end))
                                 score += 5000.0;
@@ -1686,7 +1722,7 @@ namespace Interchange
 
                             const auto end = u.origin + u.orientation.apply(pin->at);
                             const auto q = fromGrid(e.getPinPosition((int) c));
-                            occupied.insert(end);
+                            occupy(end);
                             ++pinEnds[end];
                             result.pins.push_back({u.element, (int) c, package.reference, pin->number});
 
@@ -1703,10 +1739,10 @@ namespace Interchange
                             const auto out = outwardOf(*pin, u.orientation);
                             auto corner = out.x != 0 ? P(q.x, end.y) : P(end.x, q.y);
 
-                            if (occupied.count(corner) > 0)
+                            if (occupancy(corner) > 0)
                                 corner = out.x != 0 ? P(end.x, q.y) : P(q.x, end.y);
 
-                            occupied.insert(corner);
+                            occupy(corner);
                             extraWires.push_back({end, corner});
                             extraWires.push_back({corner, q});
                         }
@@ -1718,8 +1754,20 @@ namespace Interchange
                             if (it != u.attach.end())
                             {
                                 const auto end = u.origin + u.orientation.apply(pin->at);
-                                ++pinEnds[end];
-                                attach(end, outwardOf(*pin, u.orientation), it->second);
+                                const bool alreadyDrawnPin = std::find(u.pinOfCeline.begin(), u.pinOfCeline.end(), pin->number)
+                                                          != u.pinOfCeline.end();
+                                if (alreadyDrawnPin)
+                                {
+                                    // Shared pin already drawn on the sheet (e.g. single rectifier cathode):
+                                    // label the net right at its pin without double-counting pinEnds.
+                                    placeNet(end, outwardOf(*pin, u.orientation), it->second, true);
+                                }
+                                else
+                                {
+                                    occupy(end);
+                                    ++pinEnds[end];
+                                    attach(end, outwardOf(*pin, u.orientation), it->second);
+                                }
                             }
                         }
 
@@ -1753,15 +1801,15 @@ namespace Interchange
                 {
                     point = end + P(out.x * 2 * step, out.y * 2 * step);
 
-                    // Step 0 sits on the pin end itself (already in `occupied` once used by
-                    // another attachment, or free on the first attachment); stepping out also
-                    // avoids landing on an existing Céline wire.
-                    bool clear = step == 0 ? occupied.count(point) <= 1
-                                           : occupied.count(point) == 0 && ! liesOnCelineWire(point);
+                    // Step 0 sits on the pin end itself (occupancy 1 = this pin alone; >= 2 means
+                    // another Céline point, pin, or attachment is already there); stepping out
+                    // avoids landing on any occupied point or existing Céline wire.
+                    bool clear = step == 0 ? (occupancy(point) <= 1 && ! liesOnCelineWire(point))
+                                           : (occupancy(point) == 0 && ! liesOnCelineWire(point));
 
                     if (step > 0)
                         for (int k = 1; k < 2 * step && clear; ++k)
-                            clear = occupied.count(end + P(out.x * k, out.y * k)) == 0;
+                            clear = occupancy(end + P(out.x * k, out.y * k)) == 0;
 
                     if (clear)
                         break;
@@ -1770,7 +1818,7 @@ namespace Interchange
                 if (point != end)
                     extraWires.push_back({end, point});
 
-                occupied.insert(point);
+                occupy(point);
                 placeNet(point, out, net, asLabel);
             }
 
@@ -1792,7 +1840,9 @@ namespace Interchange
 
             void placePower(P point, P out, const juce::String& id, const juce::String& value, bool flag = false)
             {
-                const auto& symbol = flag ? use("power:PWR_FLAG") : used.at(id);
+                const auto& symbol = flag ? use("power:PWR_FLAG") : (used.count(id) > 0 ? used.at(id) : use(id));
+                if (symbol.pins.empty())
+                    return;
                 const auto& pin = symbol.pins.front();
 
                 // Turned so its body lies along `out`.
@@ -1891,7 +1941,7 @@ namespace Interchange
                         for (const auto* pin : pins)
                         {
                             const auto end = u.origin + pin->at.withY(-pin->at.y);
-                            occupied.insert(end);
+                            occupy(end);
                             ++pinEnds[end];
                             maxExtraY = juce::jmax(maxExtraY, end.y + 8);
                         }
@@ -2056,12 +2106,29 @@ namespace Interchange
                             }
 
                             auto raw = e.label.trim();
-                            const bool reserved = raw == "GND" || raw == "IN" || raw == "OUT"
-                                               || raw == "HTR_A" || raw == "HTR_B" || raw == "RECT_FIL"
-                                               || raw.startsWith("COMP") || raw.startsWith("RECT_K")
+                            const auto upper = raw.toUpperCase();
+                            const bool reserved = upper == "GND" || upper == "IN" || upper == "OUT"
+                                               || upper == "HTR_A" || upper == "HTR_B" || upper == "RECT_FIL"
+                                               || upper.startsWith("COMP") || upper.startsWith("RECT_K")
                                                || supplyNets.count(raw) > 0;
                             if (reserved)
+                            {
                                 raw = "N_" + raw;
+                                // Avoid colliding with another user Node already named "N_<raw>".
+                                auto collides = [&] (const juce::String& candidate)
+                                {
+                                    for (const auto& other : elements)
+                                        if (other.type == ElementType::Node
+                                            && other.label.trim().toLowerCase() != key
+                                            && other.label.trim().equalsIgnoreCase(candidate))
+                                            return true;
+                                    return false;
+                                };
+                                int suffix = 2;
+                                const auto base = raw;
+                                while (collides(raw))
+                                    raw = base + "_" + juce::String(suffix++);
+                            }
 
                             const auto& text = spelling.emplace(key, raw).first->second;
                             placeNet(pin, towardsBody, text, true);
@@ -2150,10 +2217,10 @@ namespace Interchange
             std::vector<juce::Rectangle<int>> bodies, texts;
 
             /** The area a placed unit covers: its pins' extent, and Céline's. */
-            juce::Rectangle<int> bodyOf(const Unit& u) const
+            juce::Rectangle<int> bodyOf(const Package& package, const Unit& u) const
             {
                 P lo = u.origin, hi = u.origin;
-                for (const auto* pin : pinsOfUnit(used.at(packageOf(u).libId), u.unit))
+                for (const auto* pin : pinsOfUnit(used.at(package.libId), u.unit))
                 {
                     const auto end = u.origin + u.orientation.apply(pin->at);
                     lo = {juce::jmin(lo.x, end.x), juce::jmin(lo.y, end.y)};
@@ -2161,17 +2228,6 @@ namespace Interchange
                 }
 
                 return juce::Rectangle<int>::leftTopRightBottom(lo.x, lo.y, hi.x, hi.y).expanded(1);
-            }
-
-            const Package& packageOf(const Unit& u) const
-            {
-                for (const auto& p : packages)
-                    for (const auto& x : p.units)
-                        if (&x == &u)
-                            return p;
-
-                jassertfalse;
-                return packages.front();
             }
 
             /** Where a part's text goes: a block of lines, its top-left corner on the sheet. */
@@ -2259,7 +2315,7 @@ namespace Interchange
                 // covers the fewest other parts, texts and wires; right of a tall part and above a
                 // wide one when there is a tie. Text is always upright: KiCad turns a field with
                 // its symbol, so a quarter-turned one is given the turn back.
-                const auto box = textBlock(shown, lo, hi, u.element >= 0 ? bodyOf(u) : juce::Rectangle<int>());
+                const auto box = textBlock(shown, lo, hi, u.element >= 0 ? bodyOf(package, u) : juce::Rectangle<int>());
                 texts.push_back(box);
                 const int fieldAngle = u.orientation.angle == 90 || u.orientation.angle == 270 ? 90 : 0;
 
@@ -2299,7 +2355,7 @@ namespace Interchange
             {
                 for (const auto& package : packages)
                     for (const auto& u : package.units)
-                        bodies.push_back(bodyOf(u));
+                        bodies.push_back(bodyOf(package, u));
 
                 for (const auto& package : packages)
                     for (const auto& u : package.units)
@@ -2451,6 +2507,8 @@ namespace Interchange
             if (e.unresolvedModelId.isNotEmpty())
             {
                 missingModels.addIfNotAlreadyThere(e.unresolvedModelId);
+                e.unresolvedModelId.clear();
+                e.modelIndex = 0;
                 continue;
             }
 
@@ -2487,9 +2545,9 @@ namespace Interchange
         if (! folder.createDirectory())
             return juce::Result::fail("Could not create " + folder.getFullPathName());
 
-        const auto safeName = juce::File::createLegalFileName(name).trim().isNotEmpty()
-                                  ? juce::File::createLegalFileName(name).trim()
-                                  : juce::String("schematic");
+        const auto legal = juce::File::createLegalFileName(name).trim();
+        const bool onlyDots = legal.containsOnly(".");
+        const auto safeName = (legal.isNotEmpty() && ! onlyDots) ? legal : juce::String("schematic");
 
         const auto project = toKiCadProject(sheet, safeName);
         warnings = project.warnings;

@@ -170,6 +170,28 @@ TEST_CASE ("Coming down in rate, what will not fit is filtered out rather than f
     CHECK (level < -85.0);
 }
 
+TEST_CASE ("InputFilePlayer resample honours predicate cancellation and reloads modified file at same path", "[file input]")
+{
+    const auto in = sine (1000.0, 44100.0, 44100);
+    const auto cancelled = InputFilePlayer::resample (in, 44100.0, 96000.0, [] { return true; });
+    CHECK (cancelled.getNumSamples() == 0);
+
+    Scratch scratch;
+    const auto file = writeWav (scratch / "same.wav", ramp (1, 500), 48000.0);
+
+    InputFilePlayer player;
+    player.prepare (48000.0);
+    player.load (file);
+    REQUIRE (player.waitUntilLoaded (10000));
+    CHECK (player.getStatus().length == 500);
+
+    // Overwrite same path with new content and load again: must reload instead of ignoring.
+    writeWav (file, ramp (1, 900), 48000.0);
+    player.load (file);
+    REQUIRE (player.waitUntilLoaded (10000));
+    CHECK (player.getStatus().length == 900);
+}
+
 //==============================================================================
 TEST_CASE ("The file player plays once, loops, and stops", "[file input]")
 {

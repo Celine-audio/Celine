@@ -466,24 +466,32 @@ namespace Celine
                 {
                     drawWordButton(g, area, "ADD", false, hovered, down);
                 };
-                other.onClick = [this]
+                other.onClick = [this, safeRow = juce::Component::SafePointer<Row>(this)]
                 {
-                    if (panel.isSlotPendingAdd(model.type, modelSlot))
+                    if (safeRow == nullptr)
+                        return;
+
+                    const auto type = model.type;
+                    const int slot = modelSlot;
+                    auto& owner = panel;
+
+                    if (owner.isSlotPendingAdd(type, slot))
                         return;
 
                     bool handled = false;
-                    if (modelSlot >= 0 && ModelLibrary::instance().differsFromLibrary(model.type, modelSlot))
-                        handled = panel.addFromSheetSlot(modelSlot);
-                    else if (modelSlot >= 0)
-                        handled = panel.keepSlot(modelSlot);
+                    if (slot >= 0 && ModelLibrary::instance().differsFromLibrary(type, slot))
+                        handled = owner.addFromSheetSlot(slot);
+                    else if (slot >= 0)
+                        handled = owner.keepSlot(slot);
                     else
-                        handled = panel.keepModel(model.id);
+                        handled = owner.keepModel(model.id);
 
                     // Guard against double-clicking even across refreshes until the row leaves brought.
                     if (handled)
                     {
-                        panel.pendingAddedSlots.emplace_back(model.type, modelSlot);
-                        other.setEnabled(false);
+                        owner.pendingAddedSlots.emplace_back(type, slot);
+                        if (safeRow != nullptr)
+                            safeRow->other.setEnabled(false);
                     }
                 };
                 other.repaint();
@@ -658,7 +666,12 @@ namespace Celine
 
             auto edited = model;
             edited.kind = nextKind;
-            store(edited);
+            if (! store(edited))
+            {
+                kindBox.setSelectedItemIndex(juce::jmax(0, getModelKinds(model.type).indexOf(model.kind)),
+                                             juce::dontSendNotification);
+                panel.setStatus("Could not save " + model.name + ".", StatusKind::error);
+            }
         }
 
         bool store(const UserModel& edited)
@@ -1336,10 +1349,38 @@ namespace Celine
         return nullptr;
     }
 
-    std::optional<UserModel> ModelLibraryPanel::lookupModel(const juce::String& modelId) const
+    std::optional<UserModel> ModelLibraryPanel::lookupLibraryModel(const juce::String& modelId) const
     {
-        const auto slot = ModelLibrary::instance().find(shownType, modelId);
+        const auto slot = ModelLibrary::instance().findLibrarySlot(shownType, modelId);
         return ModelLibrary::instance().get(shownType, slot);
+    }
+
+    std::optional<UserModel> ModelLibraryPanel::lookupSheetModel(const juce::String& modelId) const
+    {
+        const auto& library = ModelLibrary::instance();
+        for (int slot = 0; slot < library.getSlotCount(shownType); ++slot)
+        {
+            if (library.getOrigin(shownType, slot) != ModelLibrary::Origin::sheet)
+                continue;
+            const auto model = library.get(shownType, slot);
+            if (model.has_value() && model->id == modelId)
+                return model;
+        }
+        return std::nullopt;
+    }
+
+    void ModelLibraryPanel::eraseDraftsForSlot(ElementType type, int slot)
+    {
+        if (slot < 0)
+            return;
+
+        for (auto it = pendingLibraryDrafts.begin(); it != pendingLibraryDrafts.end(); )
+        {
+            if (std::get<0>(it->first) == type && std::get<1>(it->first) == slot)
+                it = pendingLibraryDrafts.erase(it);
+            else
+                ++it;
+        }
     }
 
     bool ModelLibraryPanel::isModelUsedByOpenSheet(const juce::String& modelId) const
@@ -1367,7 +1408,7 @@ namespace Celine
         }
 
         const auto type = shownType;
-        const auto model = lookupModel(modelId);
+        const auto model = lookupLibraryModel(modelId);
         if (! model.has_value())
             return;
 
@@ -1382,9 +1423,14 @@ namespace Celine
                 if (choice != 1 || safe == nullptr)
                     return;
 
+                const int libSlot = ModelLibrary::instance().findLibrarySlot(type, modelId);
                 if (! ModelLibrary::instance().remove(type, modelId))
+                {
+                    safe->setStatus("Could not remove " + name + ".", StatusKind::error);
                     return;
+                }
 
+                safe->eraseDraftsForSlot(type, libSlot);
                 safe->scheduleRefresh();
                 safe->setStatus(name + " removed from your library. Open sheets keep their copy.", false);
                 if (safe->onModelChanged)
@@ -1395,7 +1441,7 @@ namespace Celine
     void ModelLibraryPanel::confirmKindChange(const juce::String& modelId, const juce::String& newKind)
     {
         const auto type = shownType;
-        const auto model = lookupModel(modelId);
+        const auto model = lookupLibraryModel(modelId);
         if (! model.has_value())
             return;
 
@@ -1422,6 +1468,11 @@ namespace Celine
                     safe->refresh();
                     if (safe->onModelChanged)
                         safe->onModelChanged(edited->id);
+                }
+                else
+                {
+                    safe->setStatus("Could not save " + edited->name + ".", StatusKind::error);
+                    safe->refresh();
                 }
             });
     }
@@ -1673,11 +1724,17 @@ namespace Celine
 
     bool ModelLibraryPanel::removeModel(const juce::String& modelId)
     {
-        const auto model = lookupModel(modelId);
+        const int libSlot = ModelLibrary::instance().findLibrarySlot(shownType, modelId);
+        const auto model = ModelLibrary::instance().get(shownType, libSlot);
 
         if (! model.has_value() || ! ModelLibrary::instance().remove(shownType, modelId))
+        {
+            if (model.has_value())
+                setStatus("Could not remove " + model->name + ".", StatusKind::error);
             return false;
+        }
 
+        eraseDraftsForSlot(shownType, libSlot);
         scheduleRefresh();
         setStatus(model->name + " removed from your library. Open sheets keep their copy.", false);
 
@@ -1703,7 +1760,7 @@ namespace Celine
 
     bool ModelLibraryPanel::keepModel(const juce::String& modelId)
     {
-        const auto model = lookupModel(modelId);
+        const auto model = lookupSheetModel(modelId);
 
         if (! model.has_value())
             return false;
@@ -1975,9 +2032,16 @@ namespace Celine
         return false;
     }
 
+    void ModelLibraryPanel::visibilityChanged()
+    {
+        if (! isVisible())
+            dismissPrompt();
+    }
+
     void ModelLibraryPanel::lookAndFeelChanged()
     {
         styleField(authorField, false);
+        authorField.setTextToShowWhenEmpty("Your name", Theme::phDim());
         authorCaption.setColour(juce::Label::textColourId, Theme::phDim());
         newRow->applyColours();
         builtFor.clear();

@@ -135,8 +135,10 @@ namespace Celine
         void ensureAtLeastOneRow();
         void recomputeExpansions();
         void clearMatrixFocus();
+        void syncMatrixViewport (bool rebuild);
         void rebuildMatrix();
         void refreshMatrixColumnWidths();
+        void commitMatrixMutation (bool selectCurrentRow);
         void syncOutputsList();
         void showSyntaxHelp();
         void syncControlsFromState();
@@ -145,13 +147,24 @@ namespace Celine
         void refreshActionStates();
         void refreshStatus();
         void moveFocusFromCell (size_t rowIndex, int colIndex, bool backwards);
-        void setActiveCellPreview (const juce::String& text);
+        void setActiveCellPreview (const juce::String& text, bool isError = false);
+        void applyDeferredCircuitRefresh();
 
+        double liveGainDb (bool isInput) const noexcept;
+        std::vector<float> readFullLivePositions() const;
+        float liveControlPosition (size_t controlIndex, const std::vector<float>& livePos) const;
+        std::unique_ptr<SchematicModel::Schematic> snapshotSchematicForRender (uint32_t& builtCountOut) const;
         bool hasActiveCabinet (juce::String* filenameOut = nullptr) const;
+        juce::String defaultOutputBaseName() const;
         juce::String channelRoutingSummary() const;
         juce::String outputSpecSummary() const;
         std::shared_ptr<const OfflineRender::Result> currentPreviewResult() const;
         juce::String currentPreviewLabel() const;
+
+        static juce::String formatDuration (double seconds);
+        static juce::String formatRate (double hz);
+        static juce::String formatPeakDb (float db);
+        static juce::String formatLinearPeakDb (float linear);
 
         void drawKpiBar (juce::Graphics&, juce::Rectangle<int> area) const;
         void drawBuildNoticeCard (juce::Graphics&, juce::Rectangle<int> area) const;
@@ -161,6 +174,7 @@ namespace Celine
                                const OfflineRender::WaveformOverview& overview,
                                juce::Colour colour,
                                bool isInput,
+                               bool floatingPointFormat,
                                float revealProgress,
                                float sweepProgress) const;
 
@@ -208,6 +222,9 @@ namespace Celine
         int totalPlannedRuns = 0;
         juce::String firstValidationError;
         juce::String activeCellHint;
+        bool activeCellHintIsError = false;
+        bool pendingCircuitRefresh = false;
+        bool pendingSheetReset = false;
 
         // Build warning notice (bottom of left rail when pending or failed)
         bool buildFailed = false;
@@ -249,7 +266,7 @@ namespace Celine
         juce::String cabinetFileName;
 
         // Layout geometry
-        juce::Rectangle<int> topBar, titleArea, statusArea;
+        juce::Rectangle<int> topBar;
         juce::Rectangle<int> leftRail, kpiBar, matrixCard, waveformWell;
         juce::Rectangle<int> sourceHeader, fileMetaArea;
         juce::Rectangle<int> outputHeader, formatRow, rateRow, osLabelRow, osRow, channelLabelRow, channelRow, channelNoteRow;

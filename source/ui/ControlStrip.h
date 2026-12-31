@@ -113,6 +113,9 @@ namespace Celine
         /** Width needed to show every control without scrolling. */
         int getPreferredWidth() const noexcept
         {
+            if (widgets.empty())
+                return 0;
+
             const int count = static_cast<int>(widgets.size());
             return count * metrics().cell + 2 * metrics().padding - metrics().gap;
         }
@@ -162,11 +165,12 @@ namespace Celine
         /** Gap between two cells, so two fields are this far apart. */
         static constexpr int cellGap = 8;
 
-        /** Shows `slider`'s value, written by `format` and read back by `parse`: over it for a
-            bar (INPUT, OUTPUT), under it for a knob. Set the style first; call after
-            attaching the parameter, which would otherwise replace these. */
-        static void showValueBelow(juce::Slider& slider, std::function<juce::String(double)> format,
-                                   std::function<double(const juce::String&)> parse);
+        /** Configures a level field's dB or dBu formatter, parser, and tooltip. Shared
+            between the bottom band (DESIGN/BENCH) and the amp-head readouts (PLAY). */
+        static void configureLevelReadout(LeanLevelField* field, bool isInput, bool inDbu);
+
+        /** Tooltip string matching the active dB/dBu display mode for input or output controls. */
+        static juce::String levelTooltip(bool isInput, bool inDbu);
 
         /** A pot's position as a percentage (the same as the inspector shows). */
         static juce::String formatPosition(double position);

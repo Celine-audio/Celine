@@ -5,6 +5,7 @@
 #include <interchange/KiCadSchematic.h>
 #include <interchange/SExpression.h>
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <map>
@@ -552,4 +553,10 @@ TEST_CASE("SExpr::parse rejects excessive nesting and leading top-level atoms", 
     const auto ok = Interchange::SExpr::parse("(kicad_sch (version 20231120))");
     REQUIRE(ok.has_value());
     CHECK(ok->head() == "kicad_sch");
+
+    // numberAt returns fallback on non-numeric tokens rather than silently returning 0.
+    const auto mixed = Interchange::SExpr::parse("(item foo 42.5)");
+    REQUIRE(mixed.has_value());
+    CHECK(mixed->numberAt(1, -7.5) == Catch::Approx(-7.5));
+    CHECK(mixed->numberAt(2, -7.5) == Catch::Approx(42.5));
 }

@@ -4,6 +4,7 @@
 #include "KnobPositions.h"
 #include "PluginLookAndFeel.h"
 
+#include <CelineEngine/Components/Finite.h>
 #include <CelineUI/EmbeddedAssets.h>
 #include <CelineUI/Theme.h>
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -21,53 +22,6 @@ namespace Celine
         constexpr int matrixHeaderHeight = 26;
         constexpr int matrixFooterHeight = 24;
         constexpr int outputItemHeight = 42;
-
-        juce::String formatDuration (double seconds)
-        {
-            if (! std::isfinite (seconds) || seconds < 0.0)
-                return "--";
-
-            const int totalTenths = juce::roundToInt (seconds * 10.0);
-            const int mins = totalTenths / 600;
-            const double rem = static_cast<double> (totalTenths % 600) / 10.0;
-
-            if (mins > 0)
-            {
-                const int whole = static_cast<int> (rem);
-                const int tenth = juce::roundToInt ((rem - static_cast<double> (whole)) * 10.0);
-                return juce::String (mins) + ":" + (whole < 10 ? "0" : "") + juce::String (whole)
-                     + "." + juce::String (tenth);
-            }
-
-            return juce::String (seconds, 1) + " S";
-        }
-
-        juce::String formatRate (double hz)
-        {
-            if (! std::isfinite (hz) || hz <= 0.0)
-                return "--";
-
-            const double khz = hz / 1000.0;
-            const bool wholeKhz = std::abs (khz - std::round (khz)) < 0.01;
-            return juce::String (khz, wholeKhz ? 0 : 1) + " KHZ";
-        }
-
-        juce::String formatPeakDb (float db)
-        {
-            if (! std::isfinite (db) || db <= -120.0f)
-                return "-INF";
-
-            return (db > 0.05f ? "+" : "") + juce::String (db, 1);
-        }
-
-        juce::String formatLinearPeakDb (float linear)
-        {
-            if (! std::isfinite (linear) || linear <= 1.0e-6f)
-                return "-INF DBFS";
-
-            const float db = 20.0f * std::log10 (linear);
-            return formatPeakDb (db) + " DBFS";
-        }
 
         int oversamplingIndexOf (int factor) noexcept
         {
@@ -113,9 +67,12 @@ namespace Celine
                     return juce::String (juce::roundToInt (v) + 1);
                 }
 
+                if (! CircuitComponents::Finite::isFinite (v))
+                    return "0";
+
                 const double rounded = std::round (v * 100.0) / 100.0;
-                if (std::abs (rounded - std::round (rounded)) < 1.0e-5)
-                    return juce::String (static_cast<int> (std::llround (rounded)));
+                if (std::abs (rounded) < 1.0e15 && std::abs (rounded - std::round (rounded)) < 1.0e-5)
+                    return juce::String (static_cast<juce::int64> (std::llround (rounded)));
                 juce::String s (rounded, 2);
                 while (s.containsChar ('.') && (s.endsWithChar ('0') || s.endsWithChar ('.')))
                     s = s.dropLastCharacters (1);
@@ -152,9 +109,7 @@ namespace Celine
                 return exp->error;
 
             const auto& entries = exp->entries;
-            std::set<juce::String> scratch;
-            const auto firstName = OfflineRender::uniqueOutputFileFromStem (
-                {}, entries.front().fileStem, fmt, scratch).getFileName();
+            const auto firstName = OfflineRender::formatOutputFileName (entries.front().fileStem, fmt);
 
             if (entries.size() == 1)
             {
@@ -163,27 +118,32 @@ namespace Celine
                 return firstName;
             }
 
-            const auto lastName = OfflineRender::uniqueOutputFileFromStem (
-                {}, entries.back().fileStem, fmt, scratch).getFileName();
+            const auto lastName = OfflineRender::formatOutputFileName (entries.back().fileStem, fmt);
             return multiline
                        ? (firstName + juce::String::fromUTF8 ("\n\xe2\x86\x92 ") + lastName)
                        : (firstName + juce::String::fromUTF8 ("  \xe2\x86\x92  ") + lastName);
         }
 
-        juce::String formatStaticRowResultText (const OfflineRender::TableRow& row,
-                                                const OfflineRender::RowExpansion* exp)
+        struct RowResultSummary
         {
-            const bool invalid = exp != nullptr && ! exp->ok();
-            if (invalid)
-                return "INVALID";
-
-            const int plannedCount = (exp != nullptr && exp->ok())
-                                         ? static_cast<int> (exp->entries.size())
-                                         : 0;
-
-            bool anyDone = false, anyFailed = false;
-            float highestPeak = -144.0f;
+            bool invalid = false;
+            int plannedCount = 0;
             int succeededCount = 0;
+            bool anyDone = false;
+            bool anyFailed = false;
+            bool anyOverZero = false;
+            bool anyHeld = false;
+            float highestPeak = -144.0f;
+        };
+
+        RowResultSummary summariseRowResults (const OfflineRender::TableRow& row,
+                                              const OfflineRender::RowExpansion* exp)
+        {
+            RowResultSummary s;
+            s.invalid = exp != nullptr && ! exp->ok();
+            s.plannedCount = (exp != nullptr && exp->ok())
+                                 ? static_cast<int> (exp->entries.size())
+                                 : 0;
 
             for (const auto& res : row.runResults)
             {
@@ -191,30 +151,22 @@ namespace Celine
                     continue;
                 if (res->ok())
                 {
-                    anyDone = true;
-                    ++succeededCount;
-                    if (res->peakDb > highestPeak)
-                        highestPeak = res->peakDb;
+                    s.anyDone = true;
+                    ++s.succeededCount;
+                    if (res->peakDb > s.highestPeak)
+                        s.highestPeak = res->peakDb;
+                    if (res->peakOverZero)
+                        s.anyOverZero = true;
+                    if (res->heldSamples > 0)
+                        s.anyHeld = true;
                 }
                 else if (! res->cancelled)
                 {
-                    anyFailed = true;
+                    s.anyFailed = true;
                 }
             }
 
-            if (anyFailed && ! anyDone)
-                return "FAILED";
-
-            if (anyDone)
-            {
-                if (succeededCount == 1 && plannedCount <= 1)
-                    return formatPeakDb (highestPeak) + " DB";
-
-                return juce::String (succeededCount) + "/" + juce::String (juce::jmax (plannedCount, succeededCount))
-                     + juce::String::fromUTF8 (" \xc2\xb7 ") + formatPeakDb (highestPeak) + " DB";
-            }
-
-            return juce::String (plannedCount) + (plannedCount == 1 ? " RUN" : " RUNS");
+            return s;
         }
     } // namespace
 
@@ -515,6 +467,25 @@ namespace Celine
             x += actionsW;
             m.totalWidth = x;
             return m;
+        }
+
+        static juce::String formatStaticRowResultText (const OfflineRender::TableRow& row,
+                                                       const OfflineRender::RowExpansion* exp)
+        {
+            const auto s = summariseRowResults (row, exp);
+            if (s.invalid)
+                return "INVALID";
+            if (s.anyFailed && ! s.anyDone)
+                return "FAILED";
+            if (s.anyDone)
+            {
+                if (s.succeededCount == 1 && s.plannedCount <= 1)
+                    return RenderPage::formatPeakDb (s.highestPeak) + " DB";
+
+                return juce::String (s.succeededCount) + "/" + juce::String (juce::jmax (s.plannedCount, s.succeededCount))
+                     + juce::String::fromUTF8 (" \xc2\xb7 ") + RenderPage::formatPeakDb (s.highestPeak) + " DB";
+            }
+            return juce::String (s.plannedCount) + (s.plannedCount == 1 ? " RUN" : " RUNS");
         }
     };
 
@@ -869,28 +840,21 @@ namespace Celine
                 editors.push_back (std::move (ed));
             };
 
-            const juce::String defaultLabel = page.processorRef.presetName.isNotEmpty()
-                                                  ? page.processorRef.presetName
-                                                  : juce::String ("Celine");
-            setupEditor (-1, row.label, defaultLabel, true);
+            setupEditor (-1, row.label, page.defaultOutputBaseName(), true);
 
             const auto livePos = KnobPositions::read (page.processorRef);
             for (size_t c = 0; c < numControls; ++c)
             {
                 const auto& ctrl = page.cachedControls[c];
-                const float lp = c < livePos.size() ? livePos[c] : 0.5f;
+                const float lp = page.liveControlPosition (c, livePos);
                 const auto it = row.controlSpecs.find (ctrl.primaryElementId());
                 const juce::String val = it != row.controlSpecs.end() ? it->second : juce::String();
                 const juce::String def = OfflineRender::formatControlValueForCell (ctrl, lp);
                 setupEditor (static_cast<int> (c), val, def, false);
             }
 
-            const double liveInDb = page.processorRef.apvts.getRawParameterValue ("input") != nullptr
-                                        ? static_cast<double> (page.processorRef.apvts.getRawParameterValue ("input")->load())
-                                        : 0.0;
-            const double liveOutDb = page.processorRef.apvts.getRawParameterValue ("output") != nullptr
-                                         ? static_cast<double> (page.processorRef.apvts.getRawParameterValue ("output")->load())
-                                         : 0.0;
+            const double liveInDb = page.liveGainDb (true);
+            const double liveOutDb = page.liveGainDb (false);
             const auto unit = page.processorRef.renderState.settings.levelUnit;
 
             setupEditor (static_cast<int> (numControls), row.inputGainSpec,
@@ -930,9 +894,9 @@ namespace Celine
                     && r[rowIndex].runResults.front()->ok() && exp.entries.size() == 1)
                 {
                     const auto& res = *r[rowIndex].runResults.front();
-                    return "Peak " + formatPeakDb (res.peakDb) + " dBFS, RMS " + formatPeakDb (res.rmsDb) + " dBFS";
+                    return "Peak " + RenderPage::formatPeakDb (res.peakDb) + " dBFS, RMS " + RenderPage::formatPeakDb (res.rmsDb) + " dBFS";
                 }
-                return "Click to inspect this row's rendered output";
+                return "Inspect this row's rendered output";
             };
             resultCell.onClickDown = selectThisRow;
             resultCell.onHoverChanged = repaintThisRow;
@@ -1008,12 +972,8 @@ namespace Celine
 
             const auto& row = rows[rowIndex];
             const auto livePos = KnobPositions::read (page.processorRef);
-            const double liveIn = page.processorRef.apvts.getRawParameterValue ("input") != nullptr
-                                      ? static_cast<double> (page.processorRef.apvts.getRawParameterValue ("input")->load())
-                                      : 0.0;
-            const double liveOut = page.processorRef.apvts.getRawParameterValue ("output") != nullptr
-                                       ? static_cast<double> (page.processorRef.apvts.getRawParameterValue ("output")->load())
-                                       : 0.0;
+            const double liveIn = page.liveGainDb (true);
+            const double liveOut = page.liveGainDb (false);
 
             cellInvalid.assign (editors.size(), false);
             cellIsRange.assign (editors.size(), false);
@@ -1037,7 +997,7 @@ namespace Celine
                 else if (col < static_cast<int> (numControls))
                 {
                     const auto& ctrl = page.cachedControls[static_cast<size_t> (col)];
-                    const float lp = static_cast<size_t> (col) < livePos.size() ? livePos[static_cast<size_t> (col)] : 0.5f;
+                    const float lp = page.liveControlPosition (static_cast<size_t> (col), livePos);
                     const auto it = row.controlSpecs.find (ctrl.primaryElementId());
                     const juce::String txt = it != row.controlSpecs.end() ? it->second : juce::String();
 
@@ -1216,44 +1176,16 @@ namespace Celine
 
             // Row status evaluation for left indicator stripe and result readout.
             const bool hasExp = rowIndex < page.rowExpansions.size();
-            const bool invalid = hasExp && ! page.rowExpansions[rowIndex].ok();
-            const int plannedCount = hasExp && page.rowExpansions[rowIndex].ok()
-                                         ? static_cast<int> (page.rowExpansions[rowIndex].entries.size())
-                                         : 0;
-
-            bool anyDone = false, anyFailed = false, anyOverZero = false, anyHeld = false;
-            float highestPeak = -144.0f;
-            int succeededCount = 0;
-
-            for (const auto& res : row.runResults)
-            {
-                if (res == nullptr)
-                    continue;
-                if (res->ok())
-                {
-                    anyDone = true;
-                    ++succeededCount;
-                    if (res->peakDb > highestPeak)
-                        highestPeak = res->peakDb;
-                    if (res->peakOverZero)
-                        anyOverZero = true;
-                    if (res->heldSamples > 0)
-                        anyHeld = true;
-                }
-                else if (! res->cancelled)
-                {
-                    anyFailed = true;
-                }
-            }
+            const auto summary = summariseRowResults (row, hasExp ? &page.rowExpansions[rowIndex] : nullptr);
 
             juce::Colour stripe = selected ? Theme::accent().withAlpha (0.65f) : Theme::phRule();
             if (runningThis)
                 stripe = Theme::accent();
-            else if (invalid || anyFailed || anyOverZero)
+            else if (summary.invalid || summary.anyFailed || summary.anyOverZero)
                 stripe = Theme::danger();
-            else if (anyHeld)
+            else if (summary.anyHeld)
                 stripe = Theme::warning();
-            else if (anyDone)
+            else if (summary.anyDone)
                 stripe = Theme::accent();
 
             g.setColour (stripe);
@@ -1325,7 +1257,7 @@ namespace Celine
                     row, exp, page.processorRef.renderState.settings.format);
 
                 g.setFont (Ui::mono (6.6f));
-                g.setColour (invalid ? Theme::danger().withAlpha (0.85f) : Theme::phDim());
+                g.setColour (summary.invalid ? Theme::danger().withAlpha (0.85f) : Theme::phDim());
                 g.drawText (filePreview, layout.previewFile.x + 8, 0,
                             juce::jmax (1, layout.previewFile.w - 16), getHeight(),
                             juce::Justification::centredLeft, true);
@@ -1344,35 +1276,37 @@ namespace Celine
                               : (juce::String (pct) + "%");
                 resCol = Theme::accent();
             }
-            else if (invalid)
+            else if (summary.invalid)
             {
                 resText = "INVALID";
                 resCol = Theme::danger();
             }
-            else if (anyFailed && ! anyDone)
+            else if (summary.anyFailed && ! summary.anyDone)
             {
                 resText = "FAILED";
                 resCol = Theme::danger();
             }
-            else if (anyDone)
+            else if (summary.anyDone)
             {
-                if (succeededCount == 1 && plannedCount <= 1)
+                if (summary.succeededCount == 1 && summary.plannedCount <= 1)
                 {
-                    resText = formatPeakDb (highestPeak) + " DB";
+                    resText = RenderPage::formatPeakDb (summary.highestPeak) + " DB";
                 }
                 else
                 {
-                    resText = juce::String (succeededCount) + "/" + juce::String (juce::jmax (plannedCount, succeededCount))
-                            + juce::String::fromUTF8 (" \xc2\xb7 ") + formatPeakDb (highestPeak) + " DB";
+                    resText = juce::String (summary.succeededCount) + "/"
+                            + juce::String (juce::jmax (summary.plannedCount, summary.succeededCount))
+                            + juce::String::fromUTF8 (" \xc2\xb7 ")
+                            + RenderPage::formatPeakDb (summary.highestPeak) + " DB";
                 }
-                resCol = (anyOverZero || anyFailed) ? Theme::danger()
-                       : anyHeld                    ? Theme::warning()
-                                                    : Theme::phInk();
+                resCol = (summary.anyOverZero || summary.anyFailed) ? Theme::danger()
+                       : summary.anyHeld                            ? Theme::warning()
+                                                                    : Theme::phInk();
             }
             else
             {
-                resText = juce::String (plannedCount) + (plannedCount == 1 ? " RUN" : " RUNS");
-                resCol = plannedCount > 1 ? Theme::accent() : Theme::phDim();
+                resText = juce::String (summary.plannedCount) + (summary.plannedCount == 1 ? " RUN" : " RUNS");
+                resCol = summary.plannedCount > 1 ? Theme::accent() : Theme::phDim();
             }
 
             g.setFont (Ui::mono (7.0f));
@@ -1442,12 +1376,15 @@ namespace Celine
                 row.outputGainSpec = text;
 
             row.runResults.clear();
+            page.processorRef.renderState.lastResult.reset();
+            page.processorRef.renderState.lastBatchResult.reset();
             page.processorRef.renderState.matrixEditedByUser = true;
             page.recomputeExpansions();
             page.refreshMatrixColumnWidths();
             refreshCellStyles();
             page.refreshActionStates();
             page.refreshStatus();
+            page.resized();
             page.repaint();
         }
 
@@ -1456,7 +1393,7 @@ namespace Celine
             const auto& rows = page.processorRef.renderState.tableRows;
             if (rowIndex >= rows.size() || colIndex < 0)
             {
-                page.setActiveCellPreview ({});
+                page.setActiveCellPreview ({}, false);
                 return;
             }
 
@@ -1467,7 +1404,7 @@ namespace Celine
             if (colIndex < static_cast<int> (numControls))
             {
                 const auto& ctrl = page.cachedControls[static_cast<size_t> (colIndex)];
-                const float lp = static_cast<size_t> (colIndex) < livePos.size() ? livePos[static_cast<size_t> (colIndex)] : 0.5f;
+                const float lp = page.liveControlPosition (static_cast<size_t> (colIndex), livePos);
                 const auto it = row.controlSpecs.find (ctrl.primaryElementId());
                 const juce::String txt = it != row.controlSpecs.end() ? it->second : juce::String();
                 const auto parsed = ctrl.kind == SchematicModel::LiveControl::Kind::Pot
@@ -1476,11 +1413,11 @@ namespace Celine
                                                                           SchematicModel::Element::positionForValue (lp, ctrl.positions),
                                                                           ctrl.offPosition);
                 if (! parsed.ok())
-                    page.setActiveCellPreview (ctrl.name + ": " + parsed.error);
+                    page.setActiveCellPreview (ctrl.name + ": " + parsed.error, true);
                 else if (parsed.values.size() > 1)
-                    page.setActiveCellPreview (ctrl.name + juce::String::fromUTF8 (" \xe2\x86\x92 ") + formatStepPreviewList (parsed.values, &ctrl));
+                    page.setActiveCellPreview (ctrl.name + juce::String::fromUTF8 (" \xe2\x86\x92 ") + formatStepPreviewList (parsed.values, &ctrl), false);
                 else
-                    page.setActiveCellPreview ({});
+                    page.setActiveCellPreview ({}, false);
                 return;
             }
 
@@ -1488,19 +1425,17 @@ namespace Celine
                 const bool isIn = colIndex == static_cast<int> (numControls);
                 const auto unit = page.processorRef.renderState.settings.levelUnit;
                 const auto [lo, hi] = OfflineRender::gainUnitBounds (unit);
-                const double liveDb = page.processorRef.apvts.getRawParameterValue (isIn ? "input" : "output") != nullptr
-                                          ? static_cast<double> (page.processorRef.apvts.getRawParameterValue (isIn ? "input" : "output")->load())
-                                          : 0.0;
+                const double liveDb = page.liveGainDb (isIn);
                 const double defVal = OfflineRender::gainDbToUnit (liveDb, isIn, unit);
                 const juce::String txt = isIn ? row.inputGainSpec : row.outputGainSpec;
                 const auto parsed = OfflineRender::parseNumericRangeSpec (txt, lo, hi, defVal, 3.0, false);
                 const juce::String name = (isIn ? "IN " : "OUT ") + OfflineRender::levelUnitLabel (unit);
                 if (! parsed.ok())
-                    page.setActiveCellPreview (name + ": " + parsed.error);
+                    page.setActiveCellPreview (name + ": " + parsed.error, true);
                 else if (parsed.values.size() > 1)
-                    page.setActiveCellPreview (name + juce::String::fromUTF8 (" \xe2\x86\x92 ") + formatStepPreviewList (parsed.values, nullptr));
+                    page.setActiveCellPreview (name + juce::String::fromUTF8 (" \xe2\x86\x92 ") + formatStepPreviewList (parsed.values, nullptr), false);
                 else
-                    page.setActiveCellPreview ({});
+                    page.setActiveCellPreview ({}, false);
             }
         }
 
@@ -1764,7 +1699,7 @@ namespace Celine
                 }
                 else if (done)
                 {
-                    rightText = formatPeakDb (entry.result->peakDb) + " DB";
+                    rightText = RenderPage::formatPeakDb (entry.result->peakDb) + " DB";
                     rightCol = overZero ? Theme::danger()
                              : held     ? Theme::warning()
                                         : Theme::phInk();
@@ -1831,8 +1766,8 @@ namespace Celine
                 if (entry.result != nullptr && entry.result->ok())
                 {
                     juce::String tip = entry.result->outputFile.getFileName() + "\n" + entry.summary
-                                     + "\nPeak: " + formatPeakDb (entry.result->peakDb) + " dBFS  |  RMS: "
-                                     + formatPeakDb (entry.result->rmsDb) + " dBFS";
+                                     + "\nPeak: " + RenderPage::formatPeakDb (entry.result->peakDb) + " dBFS  |  RMS: "
+                                     + RenderPage::formatPeakDb (entry.result->rmsDb) + " dBFS";
                     if (entry.result->peakOverZero)
                         tip += entry.result->clipped ? "\nCLIPPED (> 0 dBFS)" : "\nPEAK OVER 0 dBFS";
                     setTooltip (tip);
@@ -1843,7 +1778,7 @@ namespace Celine
                 }
                 else
                 {
-                    setTooltip (entry.name + "\n" + entry.summary + "\nClick to select (queued for render)");
+                    setTooltip (entry.name + "\n" + entry.summary + "\nQueued for render");
                 }
             }
             else
@@ -2001,13 +1936,13 @@ namespace Celine
         addChildComponent (batchRevealButton);
 
         syntaxHelpButton.setWantsKeyboardFocus (false);
-        syntaxHelpButton.setTooltip ("Show examples of list and range syntax (e.g. 5-9-.5)");
+        syntaxHelpButton.setTooltip ("Show syntax help");
         syntaxHelpButton.onClick = [this] { showSyntaxHelp(); };
         addAndMakeVisible (syntaxHelpButton);
 
         // Waveform output reveal + right-side outputs list panel.
         revealButton.setWantsKeyboardFocus (false);
-        revealButton.setTooltip ("Show this rendered audio file in Finder / Explorer");
+        revealButton.setTooltip ("Show the rendered audio file in Finder / Explorer");
         revealButton.onClick = [this]
         {
             if (const auto res = currentPreviewResult(); res != nullptr && res->ok() && res->outputFile.existsAsFile())
@@ -2225,24 +2160,28 @@ namespace Celine
     //==========================================================================
     void RenderPage::stop()
     {
+        ++inspectGeneration;
+        ++renderGeneration;
+        ++batchGeneration;
+
         stopTimer();
         fileChooser.reset();
 
         if (inspectWorker != nullptr)
         {
-            inspectWorker->stopThread (4000);
+            inspectWorker->stopThread (-1);
             inspectWorker.reset();
         }
 
         if (renderWorker != nullptr)
         {
-            renderWorker->stopThread (4000);
+            renderWorker->stopThread (-1);
             renderWorker.reset();
         }
 
         if (batchWorker != nullptr)
         {
-            batchWorker->stopThread (4000);
+            batchWorker->stopThread (-1);
             batchWorker.reset();
         }
     }
@@ -2265,14 +2204,21 @@ namespace Celine
 
     void RenderPage::sheetChanged (bool newSheet)
     {
-        if (newSheet && ! isRendering())
+        if (isRendering())
+        {
+            pendingCircuitRefresh = true;
+            if (newSheet)
+                pendingSheetReset = true;
+            return;
+        }
+
+        if (newSheet)
         {
             processorRef.renderState.tableRows.clear();
             processorRef.renderState.matrixEditedByUser = false;
             processorRef.renderState.lastResult.reset();
             processorRef.renderState.lastBatchResult.reset();
             processorRef.renderState.selectedRowIndex = 0;
-            processorRef.renderState.selectedRunIndex = 0;
             processorRef.renderState.selectedOutputIndex = 0;
         }
 
@@ -2281,11 +2227,17 @@ namespace Celine
 
     void RenderPage::refreshFromCircuit()
     {
+        if (isRendering())
+        {
+            pendingCircuitRefresh = true;
+            return;
+        }
+
         cachedControls = processorRef.getLiveControls();
 
         // Until the user edits the matrix, keep Row 01 synced with the sheet's live knobs,
         // switches, and INPUT / OUTPUT levels so opening RENDER always reflects the sheet.
-        if (! processorRef.renderState.matrixEditedByUser && ! isRendering())
+        if (! processorRef.renderState.matrixEditedByUser)
         {
             auto fresh = makeLiveRow();
             if (processorRef.renderState.tableRows.size() == 1)
@@ -2315,7 +2267,7 @@ namespace Celine
                 const int key = cachedControls[c].primaryElementId();
                 if (row.controlSpecs.find (key) == row.controlSpecs.end())
                 {
-                    const float lp = c < livePos.size() ? livePos[c] : 0.5f;
+                    const float lp = liveControlPosition (c, livePos);
                     row.controlSpecs[key] = OfflineRender::formatControlValueForCell (cachedControls[c], lp);
                 }
             }
@@ -2332,6 +2284,17 @@ namespace Celine
         repaint();
     }
 
+    void RenderPage::applyDeferredCircuitRefresh()
+    {
+        if (! pendingCircuitRefresh && ! pendingSheetReset)
+            return;
+
+        const bool resetSheet = pendingSheetReset;
+        pendingCircuitRefresh = false;
+        pendingSheetReset = false;
+        sheetChanged (resetSheet);
+    }
+
     void RenderPage::triggerLaunchAnimation()
     {
         launchTween.setTarget (0.0f, false);
@@ -2346,8 +2309,7 @@ namespace Celine
         if (! isVisible())
         {
             clearMatrixFocus();
-            if (! isRendering() && ! isLoadingFile())
-                stopTimer();
+            stopTimer();
         }
         else
         {
@@ -2355,11 +2317,92 @@ namespace Celine
             refreshPreviewButtons();
             refreshActionStates();
             refreshStatus();
+            resized();
 
             if (isRendering() || isLoadingFile() || launchTween.isMoving()
                 || inputRevealTween.isMoving() || outputRevealTween.isMoving() || dropHoverTween.isMoving())
                 startTimerHz (60);
+            repaint();
         }
+    }
+
+    double RenderPage::liveGainDb (bool isInput) const noexcept
+    {
+        if (const auto* raw = processorRef.apvts.getRawParameterValue (isInput ? "input" : "output"))
+            return static_cast<double> (raw->load());
+        return 0.0;
+    }
+
+    std::vector<float> RenderPage::readFullLivePositions() const
+    {
+        const auto livePos = KnobPositions::read (processorRef);
+        std::vector<float> full (cachedControls.size());
+        for (size_t c = 0; c < cachedControls.size(); ++c)
+            full[c] = liveControlPosition (c, livePos);
+        return full;
+    }
+
+    float RenderPage::liveControlPosition (size_t controlIndex, const std::vector<float>& livePos) const
+    {
+        if (controlIndex < livePos.size())
+            return juce::jlimit (0.0f, 1.0f, livePos[controlIndex]);
+
+        if (controlIndex < cachedControls.size())
+        {
+            if (const auto* part = processorRef.getSchematic().findElement (cachedControls[controlIndex].primaryElementId()))
+                return part->getControlPosition();
+        }
+        return 0.5f;
+    }
+
+    std::unique_ptr<SchematicModel::Schematic> RenderPage::snapshotSchematicForRender (uint32_t& builtCountOut) const
+    {
+        auto built = processorRef.copyBuiltSchematic();
+        builtCountOut = built.build;
+
+        auto copy = std::make_unique<SchematicModel::Schematic>();
+        if (built.drawing.isValid())
+            copy->restoreFromValueTree (built.drawing);
+        else
+            copy->restoreFromValueTree (processorRef.getSchematic().toValueTree());
+
+        // Cabinet IR edits take effect live without a Rebuild, so sync the Output terminal's
+        // cabinet toggle & file path from the live schematic onto the built circuit snapshot.
+        const SchematicModel::Element* liveOut = nullptr;
+        for (const auto& el : processorRef.getSchematic().getElements())
+        {
+            if (el.type == SchematicModel::ElementType::Output)
+            {
+                liveOut = &el;
+                break;
+            }
+        }
+        if (liveOut != nullptr)
+        {
+            for (auto& el : copy->getElements())
+            {
+                if (el.type == SchematicModel::ElementType::Output)
+                {
+                    el.cabEnabled = liveOut->cabEnabled;
+                    el.cabFile = liveOut->cabFile;
+                    break;
+                }
+            }
+        }
+
+        KnobPositions::stampInto (processorRef, *copy);
+        return copy;
+    }
+
+    juce::String RenderPage::defaultOutputBaseName() const
+    {
+        if (processorRef.presetName.trim().isNotEmpty())
+            return processorRef.presetName.trim();
+
+        if (const auto& src = processorRef.renderState.source; src != nullptr && src->ok())
+            return src->file.getFileNameWithoutExtension();
+
+        return "Celine";
     }
 
     //==========================================================================
@@ -2371,17 +2414,13 @@ namespace Celine
         const auto livePos = KnobPositions::read (processorRef);
         for (size_t c = 0; c < cachedControls.size(); ++c)
         {
-            const float lp = c < livePos.size() ? livePos[c] : 0.5f;
+            const float lp = liveControlPosition (c, livePos);
             row.controlSpecs[cachedControls[c].primaryElementId()] =
                 OfflineRender::formatControlValueForCell (cachedControls[c], lp);
         }
 
-        const double inDb = processorRef.apvts.getRawParameterValue ("input") != nullptr
-                                ? static_cast<double> (processorRef.apvts.getRawParameterValue ("input")->load())
-                                : 0.0;
-        const double outDb = processorRef.apvts.getRawParameterValue ("output") != nullptr
-                                 ? static_cast<double> (processorRef.apvts.getRawParameterValue ("output")->load())
-                                 : 0.0;
+        const double inDb = liveGainDb (true);
+        const double outDb = liveGainDb (false);
         const auto unit = processorRef.renderState.settings.levelUnit;
         row.inputGainSpec = OfflineRender::formatGainInUnit (inDb, true, unit, false);
         row.outputGainSpec = OfflineRender::formatGainInUnit (outDb, false, unit, false);
@@ -2401,36 +2440,26 @@ namespace Celine
         totalPlannedRuns = 0;
         firstValidationError.clear();
 
-        const auto livePos = KnobPositions::read (processorRef);
-        const double liveIn = processorRef.apvts.getRawParameterValue ("input") != nullptr
-                                  ? static_cast<double> (processorRef.apvts.getRawParameterValue ("input")->load())
-                                  : 0.0;
-        const double liveOut = processorRef.apvts.getRawParameterValue ("output") != nullptr
-                                   ? static_cast<double> (processorRef.apvts.getRawParameterValue ("output")->load())
-                                   : 0.0;
+        const auto fullLivePos = readFullLivePositions();
+        const double liveIn = liveGainDb (true);
+        const double liveOut = liveGainDb (false);
 
         const auto& rows = processorRef.renderState.tableRows;
         rowExpansions.reserve (rows.size());
 
         constexpr int totalRunsCap = 512;
-
-        const auto& src = processorRef.renderState.source;
-        const juce::String defaultSheetName = processorRef.presetName.trim().isNotEmpty()
-                                                  ? processorRef.presetName.trim()
-                                            : (src != nullptr && src->ok())
-                                                  ? src->file.getFileNameWithoutExtension()
-                                                  : juce::String ("Celine");
+        const juce::String defaultSheetName = defaultOutputBaseName();
 
         for (size_t i = 0; i < rows.size(); ++i)
         {
             auto exp = OfflineRender::expandTableRow (
-                rows[i], i, cachedControls, livePos, liveIn, liveOut, true, 256,
+                rows[i], i, cachedControls, fullLivePos, liveIn, liveOut, true, 256,
                 processorRef.renderState.settings.levelUnit, defaultSheetName);
 
             if (! exp.ok())
             {
                 if (firstValidationError.isEmpty())
-                    firstValidationError = "Row " + juce::String (i + 1) + " — " + exp.error;
+                    firstValidationError = "Row " + juce::String (i + 1) + juce::String::fromUTF8 (" \xe2\x80\x94 ") + exp.error;
             }
             else
             {
@@ -2439,12 +2468,7 @@ namespace Celine
                 {
                     auto entry = exp.entries[k];
                     if (k < rows[i].runResults.size() && rows[i].runResults[k] != nullptr)
-                    {
                         entry.result = rows[i].runResults[k];
-                        entry.state = entry.result->cancelled ? OfflineRender::BatchEntry::State::cancelled
-                                    : entry.result->ok()      ? OfflineRender::BatchEntry::State::done
-                                                              : OfflineRender::BatchEntry::State::failed;
-                    }
                     plannedEntries.push_back (std::move (entry));
                 }
             }
@@ -2517,12 +2541,13 @@ namespace Celine
         setActiveCellPreview ({});
     }
 
-    void RenderPage::rebuildMatrix()
+    void RenderPage::syncMatrixViewport (bool rebuild)
     {
         if (matrixContent == nullptr || matrixViewport == nullptr || matrixHeader == nullptr)
             return;
 
-        clearMatrixFocus();
+        if (rebuild)
+            clearMatrixFocus();
 
         const int rowsH = static_cast<int> (processorRef.renderState.tableRows.size()) * matrixRowHeight;
         const auto probeLayout = MatrixLayout::compute (matrixViewport->getWidth(), cachedControls,
@@ -2534,29 +2559,42 @@ namespace Celine
         const int availH = juce::jmax (1, matrixViewport->getHeight() - (scrollsH ? matrixViewport->getScrollBarThickness() : 0));
         const bool scrollsV = rowsH > availH;
         const int vpW = juce::jmax (200, scrollsV ? matrixViewport->getMaximumVisibleWidth() : matrixViewport->getWidth());
-        matrixContent->rebuild (vpW, availH);
+
+        if (rebuild)
+            matrixContent->rebuild (vpW, availH);
+        else
+            matrixContent->updateGeometry (vpW, availH);
+
         matrixHeader->setLayout (matrixContent->getLayout());
         matrixHeader->setScrollX (matrixViewport->getViewPositionX());
     }
 
+    void RenderPage::rebuildMatrix()
+    {
+        syncMatrixViewport (true);
+    }
+
     void RenderPage::refreshMatrixColumnWidths()
     {
-        if (matrixContent == nullptr || matrixViewport == nullptr || matrixHeader == nullptr)
-            return;
+        syncMatrixViewport (false);
+    }
 
-        const int rowsH = static_cast<int> (processorRef.renderState.tableRows.size()) * matrixRowHeight;
-        const auto probeLayout = MatrixLayout::compute (matrixViewport->getWidth(), cachedControls,
-                                                        processorRef.renderState.tableRows,
-                                                        rowExpansions,
-                                                        processorRef.renderState.settings.format,
-                                                        processorRef.renderState.settings.levelUnit);
-        const bool scrollsH = probeLayout.totalWidth > matrixViewport->getWidth();
-        const int availH = juce::jmax (1, matrixViewport->getHeight() - (scrollsH ? matrixViewport->getScrollBarThickness() : 0));
-        const bool scrollsV = rowsH > availH;
-        const int vpW = juce::jmax (200, scrollsV ? matrixViewport->getMaximumVisibleWidth() : matrixViewport->getWidth());
-        matrixContent->updateGeometry (vpW, availH);
-        matrixHeader->setLayout (matrixContent->getLayout());
-        matrixHeader->setScrollX (matrixViewport->getViewPositionX());
+    void RenderPage::commitMatrixMutation (bool selectCurrentRow)
+    {
+        processorRef.renderState.lastResult.reset();
+        processorRef.renderState.lastBatchResult.reset();
+
+        syncControlsFromState();
+        recomputeExpansions();
+        rebuildMatrix();
+        if (selectCurrentRow)
+            selectPreview (processorRef.renderState.selectedRowIndex, 0);
+        else
+            refreshPreviewButtons();
+        refreshActionStates();
+        refreshStatus();
+        resized();
+        repaint();
     }
 
     void RenderPage::setLevelUnit (OfflineRender::LevelUnit nextUnit)
@@ -2568,12 +2606,8 @@ namespace Celine
         if (prevUnit == nextUnit)
             return;
 
-        const double liveIn = processorRef.apvts.getRawParameterValue ("input") != nullptr
-                                  ? static_cast<double> (processorRef.apvts.getRawParameterValue ("input")->load())
-                                  : 0.0;
-        const double liveOut = processorRef.apvts.getRawParameterValue ("output") != nullptr
-                                   ? static_cast<double> (processorRef.apvts.getRawParameterValue ("output")->load())
-                                   : 0.0;
+        const double liveIn = liveGainDb (true);
+        const double liveOut = liveGainDb (false);
 
         for (auto& row : processorRef.renderState.tableRows)
         {
@@ -2589,6 +2623,7 @@ namespace Celine
         rebuildMatrix();
         refreshActionStates();
         refreshStatus();
+        resized();
         repaint();
     }
 
@@ -2602,16 +2637,7 @@ namespace Celine
         processorRef.renderState.matrixEditedByUser = true;
         processorRef.renderState.selectedRowIndex =
             static_cast<int> (processorRef.renderState.tableRows.size()) - 1;
-        processorRef.renderState.selectedRunIndex = 0;
-
-        syncControlsFromState();
-        recomputeExpansions();
-        rebuildMatrix();
-        refreshPreviewButtons();
-        refreshActionStates();
-        refreshStatus();
-        resized();
-        repaint();
+        commitMatrixMutation (true);
     }
 
     void RenderPage::duplicateRow (size_t rowIndex)
@@ -2625,16 +2651,7 @@ namespace Celine
         rows.insert (rows.begin() + static_cast<std::ptrdiff_t> (rowIndex + 1), std::move (copy));
         processorRef.renderState.matrixEditedByUser = true;
         processorRef.renderState.selectedRowIndex = static_cast<int> (rowIndex + 1);
-        processorRef.renderState.selectedRunIndex = 0;
-
-        syncControlsFromState();
-        recomputeExpansions();
-        rebuildMatrix();
-        refreshPreviewButtons();
-        refreshActionStates();
-        refreshStatus();
-        resized();
-        repaint();
+        commitMatrixMutation (true);
     }
 
     void RenderPage::removeRow (size_t rowIndex)
@@ -2647,16 +2664,7 @@ namespace Celine
         processorRef.renderState.matrixEditedByUser = true;
         processorRef.renderState.selectedRowIndex =
             juce::jlimit (0, static_cast<int> (rows.size()) - 1, processorRef.renderState.selectedRowIndex);
-        processorRef.renderState.selectedRunIndex = 0;
-
-        syncControlsFromState();
-        recomputeExpansions();
-        rebuildMatrix();
-        refreshPreviewButtons();
-        refreshActionStates();
-        refreshStatus();
-        resized();
-        repaint();
+        commitMatrixMutation (true);
     }
 
     void RenderPage::resetTableToLive()
@@ -2668,19 +2676,8 @@ namespace Celine
         processorRef.renderState.tableRows.clear();
         processorRef.renderState.matrixEditedByUser = false;
         processorRef.renderState.tableRows.push_back (makeLiveRow());
-        processorRef.renderState.lastResult.reset();
-        processorRef.renderState.lastBatchResult.reset();
         processorRef.renderState.selectedRowIndex = 0;
-        processorRef.renderState.selectedRunIndex = 0;
-
-        syncControlsFromState();
-        recomputeExpansions();
-        rebuildMatrix();
-        refreshPreviewButtons();
-        refreshActionStates();
-        refreshStatus();
-        resized();
-        repaint();
+        commitMatrixMutation (false);
     }
 
     void RenderPage::setCellText (size_t rowIndex, int columnIndex, const juce::String& text)
@@ -2702,13 +2699,7 @@ namespace Celine
 
         row.runResults.clear();
         processorRef.renderState.matrixEditedByUser = true;
-        syncControlsFromState();
-        recomputeExpansions();
-        rebuildMatrix();
-        refreshPreviewButtons();
-        refreshActionStates();
-        refreshStatus();
-        repaint();
+        commitMatrixMutation (false);
     }
 
     void RenderPage::selectOutput (int outputIndex, bool scrollIntoView)
@@ -2718,15 +2709,8 @@ namespace Celine
 
         const int clamped = juce::jlimit (0, static_cast<int> (plannedEntries.size()) - 1, outputIndex);
         processorRef.renderState.selectedOutputIndex = clamped;
-
-        const size_t parentRow = plannedEntries[static_cast<size_t> (clamped)].sourceRowIndex;
-        processorRef.renderState.selectedRowIndex = static_cast<int> (parentRow);
-
-        int localRun = 0;
-        for (int i = 0; i < clamped; ++i)
-            if (plannedEntries[static_cast<size_t> (i)].sourceRowIndex == parentRow)
-                ++localRun;
-        processorRef.renderState.selectedRunIndex = localRun;
+        processorRef.renderState.selectedRowIndex =
+            static_cast<int> (plannedEntries[static_cast<size_t> (clamped)].sourceRowIndex);
 
         if (scrollIntoView)
         {
@@ -2828,14 +2812,46 @@ namespace Celine
             nextRow = (nextRow - 1 + static_cast<int> (rows.size())) % static_cast<int> (rows.size());
         }
 
+        if (matrixViewport != nullptr)
+        {
+            const auto& lay = matrixContent->getLayout();
+            MatrixLayout::Span colSpan = lay.label;
+            if (nextCol >= 0 && nextCol < static_cast<int> (lay.controls.size()))
+                colSpan = lay.controls[static_cast<size_t> (nextCol)];
+            else if (nextCol == static_cast<int> (lay.controls.size()))
+                colSpan = lay.inGain;
+            else if (nextCol == static_cast<int> (lay.controls.size()) + 1)
+                colSpan = lay.outGain;
+
+            int viewX = matrixViewport->getViewPositionX();
+            int viewY = matrixViewport->getViewPositionY();
+            const int visW = matrixViewport->getMaximumVisibleWidth();
+            const int visH = matrixViewport->getMaximumVisibleHeight();
+
+            if (colSpan.x < viewX)
+                viewX = colSpan.x;
+            else if (colSpan.x + colSpan.w > viewX + visW && visW > 0)
+                viewX = juce::jmax (0, colSpan.x + colSpan.w - visW);
+
+            const int rowTop = nextRow * matrixRowHeight;
+            const int rowBot = rowTop + matrixRowHeight;
+            if (rowTop < viewY)
+                viewY = rowTop;
+            else if (rowBot > viewY + visH && visH > 0)
+                viewY = juce::jmax (0, rowBot - visH);
+
+            matrixViewport->setViewPosition (viewX, viewY);
+        }
+
         matrixContent->focusCell (static_cast<size_t> (nextRow), nextCol);
     }
 
-    void RenderPage::setActiveCellPreview (const juce::String& text)
+    void RenderPage::setActiveCellPreview (const juce::String& text, bool isError)
     {
-        if (activeCellHint != text)
+        if (activeCellHint != text || activeCellHintIsError != isError)
         {
             activeCellHint = text;
+            activeCellHintIsError = isError;
             repaint (matrixFooter);
         }
     }
@@ -2862,11 +2878,16 @@ namespace Celine
         {
             if (element.type == SchematicModel::ElementType::Output)
             {
-                if (element.cabEnabled && element.cabFile.isNotEmpty())
+                if (element.cabEnabled && element.cabFile.isNotEmpty()
+                    && juce::File::isAbsolutePath (element.cabFile))
                 {
-                    if (filenameOut != nullptr)
-                        *filenameOut = juce::File (element.cabFile).getFileName();
-                    return true;
+                    const juce::File file (element.cabFile);
+                    if (file.existsAsFile())
+                    {
+                        if (filenameOut != nullptr)
+                            *filenameOut = file.getFileName();
+                        return true;
+                    }
                 }
                 break;
             }
@@ -3162,7 +3183,7 @@ namespace Celine
     //==========================================================================
     void RenderPage::browseForInputFile()
     {
-        if (isRendering())
+        if (isRendering() || fileChooser != nullptr)
             return;
 
         const auto startDir = processorRef.renderState.source != nullptr
@@ -3195,7 +3216,7 @@ namespace Celine
 
         if (inspectWorker != nullptr)
         {
-            inspectWorker->stopThread (2000);
+            inspectWorker->stopThread (-1);
             inspectWorker.reset();
         }
 
@@ -3205,7 +3226,8 @@ namespace Celine
 
         refreshActionStates();
         refreshStatus();
-        startTimerHz (60);
+        if (isVisible())
+            startTimerHz (60);
         repaint();
     }
 
@@ -3216,7 +3238,7 @@ namespace Celine
 
         if (inspectWorker != nullptr)
         {
-            inspectWorker->stopThread (1000);
+            inspectWorker->stopThread (-1);
             inspectWorker.reset();
         }
 
@@ -3237,8 +3259,7 @@ namespace Celine
                 startTimerHz (60);
         }
 
-        if (matrixContent != nullptr)
-            matrixContent->repaintRows();
+        rebuildMatrix();
         refreshActionStates();
         refreshStatus();
         resized();
@@ -3270,7 +3291,7 @@ namespace Celine
     void RenderPage::browseAndRenderSingle (const OfflineRender::BatchEntry& entry)
     {
         const auto& source = processorRef.renderState.source;
-        if (source == nullptr || ! source->ok())
+        if (fileChooser != nullptr || source == nullptr || ! source->ok())
             return;
 
         const auto& s = processorRef.renderState.settings;
@@ -3285,12 +3306,10 @@ namespace Celine
             "Save rendered audio", suggested, "*" + juce::String (spec.extension));
 
         const juce::Component::SafePointer<RenderPage> safe (this);
-        const auto settingsTag = entry.settingsTag;
-        const auto fmt = s.format;
         fileChooser->launchAsync (juce::FileBrowserComponent::saveMode
                                       | juce::FileBrowserComponent::canSelectFiles
                                       | juce::FileBrowserComponent::warnAboutOverwriting,
-                                  [safe, settingsTag, fmt] (const juce::FileChooser& chooser)
+                                  [safe] (const juce::FileChooser& chooser)
                                   {
                                       if (safe == nullptr)
                                           return;
@@ -3298,10 +3317,16 @@ namespace Celine
                                       auto chosen = chooser.getResult();
                                       safe->fileChooser.reset();
 
-                                      if (chosen == juce::File{})
+                                      if (chosen == juce::File{} || safe->isRendering())
                                           return;
 
-                                      chosen = OfflineRender::appendSettingsToFile (chosen, settingsTag, fmt);
+                                      safe->recomputeExpansions();
+                                      if (safe->hasInvalidRows() || safe->plannedEntries.empty())
+                                          return;
+
+                                      const auto currentTag = safe->plannedEntries.front().settingsTag;
+                                      const auto currentFmt = safe->processorRef.renderState.settings.format;
+                                      chosen = OfflineRender::appendSettingsToFile (chosen, currentTag, currentFmt);
                                       safe->processorRef.renderState.outputDirectory = chosen.getParentDirectory();
                                       safe->startSingleRenderToFile (chosen);
                                   });
@@ -3319,27 +3344,24 @@ namespace Celine
 
         const auto& entry = plannedEntries.front();
 
-        // Snapshot circuit as last built, then stamp the row's exact parameter values.
-        auto built = processorRef.copyBuiltSchematic();
-        auto copy = std::make_unique<SchematicModel::Schematic>();
-        if (built.drawing.isValid())
-            copy->restoreFromValueTree (built.drawing);
-        else
-            copy->restoreFromValueTree (processorRef.getSchematic().toValueTree());
-
-        KnobPositions::stampInto (processorRef, *copy);
+        uint32_t builtCount = 0;
+        auto copy = snapshotSchematicForRender (builtCount);
         for (const auto& [elId, pos] : entry.controlValues)
             if (auto* el = copy->findElement (elId))
                 el->setControlPosition (pos);
 
+        refreshCabinetToggle();
         auto settings = processorRef.renderState.settings;
         settings.applyGains = true;
+        settings.includeCabinet = cabinetAvailable && settings.includeCabinet;
         settings.inputGainDb = entry.inputGainDb;
         settings.outputGainDb = entry.outputGainDb;
 
         processorRef.renderState.lastBatchResult.reset();
         for (auto& row : processorRef.renderState.tableRows)
             row.runResults.clear();
+        for (auto& e : plannedEntries)
+            e.result.reset();
 
         activeRunToRow = { entry.sourceRowIndex };
         activeRunNames = { outputFile.getFileName() };
@@ -3353,7 +3375,7 @@ namespace Celine
 
         const uint64_t gen = ++renderGeneration;
         renderWorker = std::make_unique<RenderWorker> (
-            *this, gen, built.build, entry.sourceRowIndex, std::move (copy), source->file, outputFile, settings);
+            *this, gen, builtCount, entry.sourceRowIndex, std::move (copy), source->file, outputFile, settings);
         renderWorker->startThread();
 
         if (matrixContent != nullptr)
@@ -3361,14 +3383,15 @@ namespace Celine
         refreshMatrixColumnWidths();
         refreshActionStates();
         refreshStatus();
-        startTimerHz (60);
+        if (isVisible())
+            startTimerHz (60);
         repaint();
     }
 
     void RenderPage::browseAndRenderBatch()
     {
         const auto& source = processorRef.renderState.source;
-        if (isRendering() || isLoadingFile() || source == nullptr || ! source->ok())
+        if (fileChooser != nullptr || isRendering() || isLoadingFile() || source == nullptr || ! source->ok())
             return;
 
         const auto startDir = processorRef.renderState.batchOutputDirectory.isDirectory()
@@ -3390,7 +3413,7 @@ namespace Celine
                                       const auto chosen = chooser.getResult();
                                       safe->fileChooser.reset();
 
-                                      if (chosen != juce::File{})
+                                      if (chosen != juce::File{} && ! safe->isRendering())
                                           safe->startBatchRenderToDirectory (chosen);
                                   });
     }
@@ -3411,12 +3434,16 @@ namespace Celine
 
         for (auto& row : processorRef.renderState.tableRows)
             row.runResults.clear();
+        for (auto& e : plannedEntries)
+            e.result.reset();
 
         activeRunToRow.clear();
         activeRunNames.clear();
         activeRunToRow.reserve (plannedEntries.size());
         activeRunNames.reserve (plannedEntries.size());
         std::set<juce::String> usedNames;
+        if (directory == source->file.getParentDirectory())
+            usedNames.insert (source->file.getFileName().toLowerCase());
         for (const auto& entry : plannedEntries)
         {
             activeRunToRow.push_back (entry.sourceRowIndex);
@@ -3426,14 +3453,8 @@ namespace Celine
                     .getFileName());
         }
 
-        auto built = processorRef.copyBuiltSchematic();
-        auto baseSheet = std::make_unique<SchematicModel::Schematic>();
-        if (built.drawing.isValid())
-            baseSheet->restoreFromValueTree (built.drawing);
-        else
-            baseSheet->restoreFromValueTree (processorRef.getSchematic().toValueTree());
-
-        KnobPositions::stampInto (processorRef, *baseSheet);
+        uint32_t builtCount = 0;
+        auto baseSheet = snapshotSchematicForRender (builtCount);
 
         batchActiveIndex.store (0, std::memory_order_relaxed);
         batchItemProgress.store (0.0f, std::memory_order_relaxed);
@@ -3443,12 +3464,14 @@ namespace Celine
         liveOverview.reset (OfflineRender::outputChannelsFor (processorRef.renderState.settings.channelLayout),
                             OfflineRender::WaveformOverview::maxColumns);
 
+        refreshCabinetToggle();
         auto batchSettings = processorRef.renderState.settings;
         batchSettings.applyGains = true;
+        batchSettings.includeCabinet = cabinetAvailable && batchSettings.includeCabinet;
 
         const uint64_t gen = ++batchGeneration;
         batchWorker = std::make_unique<BatchWorker> (
-            *this, gen, built.build, std::move (baseSheet), source->file, directory,
+            *this, gen, builtCount, std::move (baseSheet), source->file, directory,
             batchSettings, plannedEntries);
         batchWorker->startThread();
 
@@ -3457,7 +3480,8 @@ namespace Celine
         refreshMatrixColumnWidths();
         refreshActionStates();
         refreshStatus();
-        startTimerHz (60);
+        if (isVisible())
+            startTimerHz (60);
         repaint();
     }
 
@@ -3478,7 +3502,7 @@ namespace Celine
 
         if (renderWorker != nullptr)
         {
-            renderWorker->stopThread (2000);
+            renderWorker->stopThread (-1);
             renderWorker.reset();
         }
 
@@ -3487,7 +3511,6 @@ namespace Celine
         {
             processorRef.renderState.tableRows[rowIndex].runResults = { result };
             processorRef.renderState.selectedRowIndex = static_cast<int> (rowIndex);
-            processorRef.renderState.selectedRunIndex = 0;
             processorRef.renderState.selectedOutputIndex = 0;
         }
 
@@ -3512,6 +3535,7 @@ namespace Celine
         refreshStatus();
         resized();
         repaint();
+        applyDeferredCircuitRefresh();
     }
 
     void RenderPage::batchItemFinished (size_t runIndex,
@@ -3529,17 +3553,11 @@ namespace Celine
             {
                 rows[rIdx].runResults.push_back (itemResult);
                 if (runIndex < plannedEntries.size())
-                {
                     plannedEntries[runIndex].result = itemResult;
-                    plannedEntries[runIndex].state = itemResult->cancelled ? OfflineRender::BatchEntry::State::cancelled
-                                                   : itemResult->ok()      ? OfflineRender::BatchEntry::State::done
-                                                                           : OfflineRender::BatchEntry::State::failed;
-                }
                 if (itemResult->ok())
                 {
                     processorRef.renderState.lastResult = itemResult;
                     processorRef.renderState.selectedRowIndex = static_cast<int> (rIdx);
-                    processorRef.renderState.selectedRunIndex = static_cast<int> (rows[rIdx].runResults.size()) - 1;
                     processorRef.renderState.selectedOutputIndex = static_cast<int> (runIndex);
                 }
             }
@@ -3564,7 +3582,7 @@ namespace Celine
 
         if (batchWorker != nullptr)
         {
-            batchWorker->stopThread (2000);
+            batchWorker->stopThread (-1);
             batchWorker.reset();
         }
 
@@ -3588,6 +3606,7 @@ namespace Celine
         refreshStatus();
         resized();
         repaint();
+        applyDeferredCircuitRefresh();
     }
 
     //==========================================================================
@@ -3652,7 +3671,7 @@ namespace Celine
             return false;
 
         for (const auto& path : files)
-            if (isSupportedAudioExtension (juce::File (path)))
+            if (juce::File::isAbsolutePath (path) && isSupportedAudioExtension (juce::File (path)))
                 return true;
 
         return false;
@@ -3683,6 +3702,8 @@ namespace Celine
 
         for (const auto& path : files)
         {
+            if (! juce::File::isAbsolutePath (path))
+                continue;
             const juce::File f (path);
             if (f.existsAsFile() && isSupportedAudioExtension (f))
             {
@@ -3704,8 +3725,6 @@ namespace Celine
         topBar = area.removeFromTop (36);
         const int btnW = totalPlannedRuns > 1 ? 108 : 96;
         renderButton.setBounds (topBar.getRight() - btnW, topBar.getY() + 3, btnW, 28);
-        titleArea = topBar.withRight (renderButton.getX() - 12).withHeight (34);
-        statusArea = titleArea;
 
         area.removeFromTop (Ui::Space::gutter);
 
@@ -3805,25 +3824,7 @@ namespace Celine
             matrixHeader->setBounds (matrixHeaderArea);
         if (matrixViewport != nullptr)
             matrixViewport->setBounds (matrixBodyArea);
-        if (matrixContent != nullptr && matrixViewport != nullptr)
-        {
-            const int rowsH = static_cast<int> (processorRef.renderState.tableRows.size()) * matrixRowHeight;
-            const auto probeLayout = MatrixLayout::compute (matrixViewport->getWidth(), cachedControls,
-                                                            processorRef.renderState.tableRows,
-                                                            rowExpansions,
-                                                            processorRef.renderState.settings.format,
-                                                            processorRef.renderState.settings.levelUnit);
-            const bool scrollsH = probeLayout.totalWidth > matrixViewport->getWidth();
-            const int vpAvailH = juce::jmax (1, matrixViewport->getHeight() - (scrollsH ? matrixViewport->getScrollBarThickness() : 0));
-            const bool scrollsV = rowsH > vpAvailH;
-            const int vpW = juce::jmax (200, scrollsV ? matrixViewport->getMaximumVisibleWidth() : matrixViewport->getWidth());
-            matrixContent->updateGeometry (vpW, vpAvailH);
-            if (matrixHeader != nullptr)
-            {
-                matrixHeader->setLayout (matrixContent->getLayout());
-                matrixHeader->setScrollX (matrixViewport->getViewPositionX());
-            }
-        }
+        syncMatrixViewport (false);
 
         // Outputs list panel interior.
         auto oInner = outputsPanel.reduced (1);
@@ -3831,7 +3832,6 @@ namespace Celine
         oInner.removeFromTop (1);
         outputsBodyArea = oInner;
 
-        if (jumpClippedButton.isVisible())
         {
             auto oBtns = outputsHeader.reduced (6, 3);
             jumpClippedButton.setBounds (oBtns.removeFromRight (82));
@@ -3853,750 +3853,9 @@ namespace Celine
         outputPlotArea = wInner;
 
         auto outBtns = outputHeaderBar.reduced (6, 2);
-        if (revealButton.isVisible())
-            revealButton.setBounds (outBtns.removeFromRight (60));
+        revealButton.setBounds (outBtns.removeFromRight (60));
 
         const int ctaW = juce::jmin (168, juce::jmax (120, waveformWell.getWidth() - 64));
         dropChooseButton.setBounds (waveformWell.getCentreX() - ctaW / 2, waveformWell.getCentreY() + 8, ctaW, 28);
-    }
-
-    //==========================================================================
-    void RenderPage::paintOverChildren (juce::Graphics& g)
-    {
-        // Crisp drag-and-drop highlight overlay over the waveform well.
-        const float dropAmt = dropHoverTween.get();
-        if (dropAmt > 0.01f && ! waveformWell.isEmpty())
-        {
-            g.setColour (Theme::accent().withAlpha (0.08f * dropAmt));
-            g.fillRect (waveformWell);
-            g.setColour (Theme::accent().withAlpha (0.85f * dropAmt));
-            g.drawRect (waveformWell, 2);
-        }
-    }
-
-    void RenderPage::drawKpiBar (juce::Graphics& g, juce::Rectangle<int> area) const
-    {
-        g.setColour (Theme::phTile());
-        g.fillRect (area);
-        g.setColour (Theme::phRule());
-        g.drawRect (area, 1);
-
-        struct KpiCell
-        {
-            juce::String label;
-            std::vector<juce::String> values;
-            juce::Colour colour;
-        };
-
-        const auto& source = processorRef.renderState.source;
-        const bool hasSource = source != nullptr && source->ok();
-        const auto& s = processorRef.renderState.settings;
-        const auto& spec = OfflineRender::formatSpec (s.format);
-        const auto dot = juce::String::fromUTF8 (" \xc2\xb7 ");
-
-        std::vector<juce::String> sourceVals { "--" };
-        if (isLoadingFile())
-        {
-            sourceVals = { "LOADING..." };
-        }
-        else if (hasSource)
-        {
-            const auto chLong = source->numChannels == 1 ? juce::String ("MONO") : juce::String ("STEREO");
-            const auto chShort = source->numChannels == 1 ? juce::String ("1CH") : juce::String ("2CH");
-            const auto rateShort = juce::String (source->sampleRate / 1000.0,
-                                                 std::abs (source->sampleRate / 1000.0 - std::round (source->sampleRate / 1000.0)) < 0.01 ? 0 : 1)
-                                 + "K";
-            sourceVals = {
-                chLong + dot + formatRate (source->sampleRate) + dot + formatDuration (source->durationSeconds),
-                rateShort + dot + chShort + dot + formatDuration (source->durationSeconds),
-                rateShort + dot + chShort
-            };
-        }
-
-        const size_t rowCount = processorRef.renderState.tableRows.size();
-        std::vector<juce::String> planVals;
-        juce::Colour planCol = hasInvalidRows() ? Theme::danger() : Theme::phInk();
-        if (hasInvalidRows())
-        {
-            planVals = { "FIX SYNTAX" };
-        }
-        else if (rowCount == 1 && totalPlannedRuns == 1)
-        {
-            planVals = { "1 RUN (SINGLE)", "1 RUN" };
-        }
-        else
-        {
-            planVals = {
-                juce::String (rowCount) + (rowCount == 1 ? " ROW" : " ROWS") + dot
-                    + juce::String (totalPlannedRuns) + (totalPlannedRuns == 1 ? " RUN" : " RUNS"),
-                juce::String (totalPlannedRuns) + " RUNS"
-            };
-            planCol = totalPlannedRuns > 1 ? Theme::accent() : Theme::phInk();
-        }
-
-        const bool outStereo = s.channelLayout == OfflineRender::ChannelLayout::stereo;
-        const std::vector<juce::String> outVals {
-            juce::String (spec.shortLabel) + dot + juce::String (s.oversamplingFactor) + "X" + dot + (outStereo ? "STEREO" : "MONO"),
-            juce::String (spec.shortLabel) + dot + juce::String (s.oversamplingFactor) + "X" + dot + (outStereo ? "ST" : "M"),
-            juce::String (spec.shortLabel) + dot + juce::String (s.oversamplingFactor) + "X"
-        };
-
-        std::vector<juce::String> statusVals { ! hasSource ? "NO FILE" : (hasInvalidRows() ? "INVALID" : "READY") };
-        juce::Colour statusCol = hasInvalidRows() ? Theme::danger() : (hasSource ? Theme::accent() : Theme::phDim());
-
-        if (batchWorker != nullptr)
-        {
-            const auto total = activeRunToRow.size();
-            const int active = juce::jlimit (0, juce::jmax (0, static_cast<int> (total) - 1),
-                                             batchActiveIndex.load (std::memory_order_relaxed));
-            const float p = juce::jlimit (0.0f, 1.0f, displayBatchItemProgress);
-            const int pct = total > 0
-                                ? juce::roundToInt (((static_cast<float> (active) + p) / static_cast<float> (total)) * 100.0f)
-                                : 0;
-            statusVals = { juce::String (active + 1) + "/" + juce::String (total) + dot + juce::String (pct) + "%",
-                           juce::String (pct) + "%" };
-            statusCol = Theme::accent();
-        }
-        else if (renderWorker != nullptr)
-        {
-            statusVals = { juce::String (juce::roundToInt (displayProgress * 100.0f)) + "%" };
-            statusCol = Theme::accent();
-        }
-        else if (const auto& lastBatch = processorRef.renderState.lastBatchResult; lastBatch != nullptr)
-        {
-            if (lastBatch->error.isNotEmpty() || (lastBatch->succeeded == 0 && lastBatch->failed > 0))
-            {
-                statusVals = { lastBatch->failed > 0 ? (juce::String (lastBatch->failed) + " FAILED") : juce::String ("FAILED") };
-                statusCol = Theme::danger();
-            }
-            else if (lastBatch->cancelled)
-            {
-                statusVals = { "CANCELLED" };
-                statusCol = Theme::phDim();
-            }
-            else
-            {
-                statusVals = {
-                    juce::String (lastBatch->succeeded) + "/" + juce::String (lastBatch->itemResults.size()) + " DONE"
-                        + dot + juce::String (lastBatch->totalElapsedSeconds, 1) + "S",
-                    juce::String (lastBatch->succeeded) + " DONE"
-                };
-                statusCol = (lastBatch->failed > 0 || lastBatch->overZeroCount > 0) ? Theme::danger() : Theme::accent();
-            }
-        }
-        else if (const auto preview = currentPreviewResult(); preview != nullptr && preview->ok())
-        {
-            statusVals = {
-                formatPeakDb (preview->peakDb) + " / " + formatPeakDb (preview->rmsDb) + " DBFS",
-                formatPeakDb (preview->peakDb) + " DBFS"
-            };
-            statusCol = preview->peakOverZero   ? Theme::danger()
-                      : preview->heldSamples > 0 ? Theme::warning()
-                                                 : Theme::phInk();
-        }
-
-        const std::array<KpiCell, 4> kpis {{
-            { "SOURCE", std::move (sourceVals), hasSource ? Theme::phInk() : Theme::phDim() },
-            { "QUEUE",  std::move (planVals),   planCol },
-            { "OUTPUT", outVals,                Theme::phInk() },
-            { "STATUS", std::move (statusVals), statusCol }
-        }};
-
-        const auto inner = area.reduced (1).toFloat();
-        const float cellW = inner.getWidth() / static_cast<float> (kpis.size());
-        const auto keyFont = Ui::spaced (Ui::medium (6.6f), 1.1f);
-        const auto valFont = Ui::mono (8.2f);
-
-        for (size_t i = 0; i < kpis.size(); ++i)
-        {
-            const juce::Rectangle<float> cell (inner.getX() + static_cast<float> (i) * cellW,
-                                               inner.getY(), cellW, inner.getHeight());
-            if (i > 0)
-            {
-                g.setColour (Theme::phRule());
-                g.fillRect (std::round (cell.getX()), cell.getY() + 9.0f, 1.0f, cell.getHeight() - 18.0f);
-            }
-
-            const auto padded = cell.reduced (10.0f, 5.0f);
-            Ui::text (g, kpis[i].label, padded.withHeight (14.0f), keyFont, Theme::phDim());
-
-            juce::String chosen = kpis[i].values.back();
-            for (const auto& candidate : kpis[i].values)
-            {
-                if (juce::GlyphArrangement::getStringWidth (valFont, candidate) <= padded.getWidth())
-                {
-                    chosen = candidate;
-                    break;
-                }
-            }
-
-            g.setColour (kpis[i].colour);
-            g.setFont (valFont);
-            g.drawText (chosen, padded.withTrimmedTop (15.0f).toNearestInt(),
-                        juce::Justification::centredLeft, true);
-        }
-    }
-
-    void RenderPage::drawBuildNoticeCard (juce::Graphics& g, juce::Rectangle<int> area) const
-    {
-        if ((! buildFailed && ! buildPending) || area.getHeight() < 46 || area.getWidth() < 120)
-            return;
-
-        const auto statusCol = buildFailed ? Theme::error() : Theme::warning();
-        const juce::String headline = buildFailed ? "Circuit last failed to build"
-                                                  : "Circuit modified since build";
-        const juce::String detail = buildNoticeDetail.isNotEmpty()
-                                        ? buildNoticeDetail
-                                        : (buildFailed ? "Still using the previous build. Click Rebuild."
-                                                       : "Click Rebuild to apply edits before rendering.");
-
-        const float textW = static_cast<float> (juce::jmax (60, area.getWidth() - 38));
-        juce::AttributedString wrapped;
-        wrapped.append (detail, Ui::medium (7.2f), Theme::text().withAlpha (0.76f));
-        juce::TextLayout layout;
-        layout.createLayout (wrapped, textW);
-
-        const int prefH = juce::jlimit (48, area.getHeight(),
-                                        8 + 16 + 2 + juce::roundToInt (std::ceil (layout.getHeight())) + 8);
-        const auto card = area.removeFromBottom (prefH).toFloat();
-        const float radius = Theme::consoleCornerRadius;
-
-        g.setColour (Theme::consoleBackground().withMultipliedAlpha (0.90f));
-        g.fillRoundedRectangle (card, radius);
-        g.setColour (statusCol.withAlpha (0.55f));
-        g.drawRoundedRectangle (card.reduced (0.5f), radius, 1.0f);
-        g.setColour (statusCol);
-        g.fillRect (card.getX() + 1.0f, card.getY() + 1.0f, 2.0f, card.getHeight() - 2.0f);
-
-        if (noticeIcon != nullptr)
-        {
-            noticeIcon->drawWithin (g, juce::Rectangle<float> (card.getX() + 10.0f, card.getY() + 11.0f, 12.0f, 12.0f),
-                                    juce::RectanglePlacement::centred, 1.0f);
-        }
-
-        auto textBox = card.toNearestInt().withTrimmedLeft (28).withTrimmedRight (8).reduced (0, 7);
-        g.setFont (Ui::bold (7.8f));
-        g.setColour (statusCol);
-        g.drawText (headline, textBox.removeFromTop (16), juce::Justification::centredLeft, true);
-
-        textBox.removeFromTop (2);
-        layout.draw (g, textBox.toFloat());
-    }
-
-    void RenderPage::drawEmptyDropZone (juce::Graphics& g, juce::Rectangle<int> area) const
-    {
-        const auto frame = area.reduced (22).toFloat();
-        const float hover = dropHoverTween.get();
-
-        juce::Path border;
-        border.addRectangle (frame);
-        const float dashes[] = { 5.0f, 5.0f };
-        juce::PathStrokeType (1.0f).createDashedStroke (border, border, dashes, 2);
-        g.setColour (Theme::phRule().interpolatedWith (Theme::accent(), hover));
-        g.strokePath (border, juce::PathStrokeType (1.0f));
-
-        const float cy = area.toFloat().getCentreY();
-        const auto heading = juce::Rectangle<float> (frame.getX() + 16.0f, cy - 26.0f, frame.getWidth() - 32.0f, 22.0f);
-
-        if (isLoadingFile())
-        {
-            Ui::text (g, "ANALYSING AUDIO FILE...", heading,
-                      Ui::spaced (Ui::heavy (8.2f), 1.6f), Theme::accent(), juce::Justification::centred);
-            return;
-        }
-
-        Ui::text (g, draggingFiles ? "DROP AUDIO FILE TO LOAD" : "LOAD OR DROP AN AUDIO FILE",
-                  heading, Ui::spaced (Ui::heavy (8.2f), 1.6f),
-                  draggingFiles ? Theme::accent() : Theme::phInk(), juce::Justification::centred);
-    }
-
-    void RenderPage::drawWaveformPane (juce::Graphics& g,
-                                       juce::Rectangle<int> area,
-                                       const OfflineRender::WaveformOverview& overview,
-                                       juce::Colour colour,
-                                       bool isInput,
-                                       float revealProgress,
-                                       float sweepProgress) const
-    {
-        const auto bounds = area.toFloat().reduced (12.0f, 8.0f);
-        if (bounds.getWidth() < 20.0f || bounds.getHeight() < 18.0f)
-            return;
-
-        const bool stereo = overview.channels >= 2 && ! overview.ch1.empty();
-        const int laneCount = stereo ? 2 : 1;
-        const float laneGap = stereo ? 6.0f : 0.0f;
-        const float laneH = (bounds.getHeight() - laneGap) / static_cast<float> (laneCount);
-        const float labelW = stereo ? 18.0f : 0.0f;
-        const float waveX = bounds.getX() + labelW;
-        const float waveW = juce::jmax (1.0f, bounds.getWidth() - labelW);
-
-        const auto layout = processorRef.renderState.settings.channelLayout;
-        const auto laneAlpha = [&] (int lane) -> float
-        {
-            if (! isInput || ! stereo)
-                return 1.0f;
-            if (layout == OfflineRender::ChannelLayout::left)
-                return lane == 0 ? 1.0f : 0.22f;
-            if (layout == OfflineRender::ChannelLayout::right)
-                return lane == 1 ? 1.0f : 0.22f;
-            return 1.0f;
-        };
-
-        const float scalePeak = juce::jmax (1.0f, overview.peakLinear);
-        const bool checkOverZero = ! isInput;
-        const auto& outSpec = OfflineRender::formatSpec (processorRef.renderState.settings.format);
-
-        for (int lane = 0; lane < laneCount; ++lane)
-        {
-            const juce::Rectangle<float> laneRect (waveX, bounds.getY() + static_cast<float> (lane) * (laneH + laneGap),
-                                                   waveW, laneH);
-            const float midY = laneRect.getCentreY();
-            const float halfH = (laneRect.getHeight() * 0.45f) * juce::jlimit (0.0f, 1.0f, revealProgress);
-            const float alpha = laneAlpha (lane);
-
-            if (stereo)
-            {
-                const juce::Rectangle<float> tagRect (bounds.getX(), laneRect.getY(), labelW - 4.0f, laneRect.getHeight());
-                Ui::text (g, lane == 0 ? "L" : "R", tagRect, Ui::mono (7.2f),
-                          Theme::phDim().withMultipliedAlpha (alpha), juce::Justification::centredLeft);
-            }
-
-            g.setColour (Theme::phRule().withAlpha (0.35f * alpha));
-            g.fillRect (laneRect.getX(), laneRect.getY(), laneRect.getWidth(), 1.0f);
-            g.fillRect (laneRect.getX(), laneRect.getBottom() - 1.0f, laneRect.getWidth(), 1.0f);
-            g.setColour (Theme::phRule().withAlpha (0.65f * alpha));
-            g.fillRect (laneRect.getX(), std::round (midY), laneRect.getWidth(), 1.0f);
-
-            const auto& cols = lane == 0 ? overview.ch0 : overview.ch1;
-            const int totalCols = overview.columns;
-            const int drawnCols = juce::jmin (overview.filledColumns, static_cast<int> (cols.size()));
-            if (totalCols <= 0 || drawnCols <= 0)
-                continue;
-
-            const float colW = waveW / static_cast<float> (totalCols);
-            const float barW = juce::jmax (1.0f, std::ceil (colW));
-            const auto normalCol = colour.withAlpha ((isInput ? 0.78f : 0.88f) * alpha);
-            const auto hotCol = Theme::danger().withAlpha (0.95f * alpha);
-
-            for (int c = 0; c < drawnCols; ++c)
-            {
-                const float rawLo = cols[static_cast<size_t> (c)][0];
-                const float rawHi = cols[static_cast<size_t> (c)][1];
-                const float colPeak = juce::jmax (std::abs (rawLo), std::abs (rawHi));
-                const bool over = checkOverZero && (colPeak > 1.0f || (! outSpec.floatingPoint && colPeak >= 1.0f));
-
-                const float lo = juce::jlimit (-1.0f, 1.0f, rawLo / scalePeak);
-                const float hi = juce::jlimit (-1.0f, 1.0f, rawHi / scalePeak);
-                const float yTop = midY - hi * halfH;
-                const float yBot = midY - lo * halfH;
-                const float h = juce::jmax (1.2f, yBot - yTop);
-                const float x = waveX + static_cast<float> (c) * colW;
-                g.setColour (over ? hotCol : normalCol);
-                g.fillRect (x, yTop, barW, h);
-            }
-        }
-
-        if (sweepProgress >= 0.0f && sweepProgress <= 1.0f)
-        {
-            const float cursorX = waveX + waveW * sweepProgress;
-            const float trailW = juce::jmin (48.0f, cursorX - waveX);
-            if (trailW > 1.0f)
-            {
-                juce::ColourGradient grad (Theme::accent().withAlpha (0.0f), cursorX - trailW, bounds.getY(),
-                                           Theme::accent().withAlpha (0.20f), cursorX, bounds.getY(), false);
-                g.setGradientFill (grad);
-                g.fillRect (cursorX - trailW, bounds.getY(), trailW, bounds.getHeight());
-            }
-
-            g.setColour (Theme::accent());
-            g.fillRect (std::round (cursorX), bounds.getY(), 1.5f, bounds.getHeight());
-        }
-    }
-
-    void RenderPage::paint (juce::Graphics& g)
-    {
-        g.fillAll (Theme::phPage());
-
-        const float launch = launchTween.get();
-
-        // 1. Top bar: page title + preset badge + status line.
-        g.setColour (Theme::phRule());
-        g.fillRect (topBar.getX(), topBar.getBottom() - 1, topBar.getWidth(), 1);
-
-        {
-            const auto barSpan = topBar.withRight (renderButton.getX() - 12).withHeight (34);
-            const auto headingFont = Ui::spaced (Ui::heavy (9.2f), 2.0f);
-            const auto subFont = Ui::mono (7.4f);
-            const auto statusFont = Ui::mono (7.2f);
-
-            const float headingW = juce::GlyphArrangement::getStringWidth (headingFont, "OFFLINE RENDER");
-            const juce::String sub = processorRef.presetName.isNotEmpty()
-                                         ? (juce::String::fromUTF8 ("  \xc2\xb7  ") + processorRef.presetName.toUpperCase())
-                                         : juce::String();
-            const int desiredTitleW = juce::roundToInt (std::ceil (
-                headingW + (sub.isNotEmpty() ? juce::GlyphArrangement::getStringWidth (subFont, sub) + 4.0f : 0.0f)));
-
-            int statusW = 0;
-            juce::String shownStatus = status;
-            if (shownStatus.isNotEmpty())
-            {
-                const int maxStatusW = juce::jmax (120, barSpan.getWidth() - juce::jmin (desiredTitleW, barSpan.getWidth() * 62 / 100) - 18);
-                while (juce::GlyphArrangement::getStringWidth (statusFont, shownStatus) > static_cast<float> (maxStatusW)
-                       && shownStatus.contains ("  |  "))
-                    shownStatus = shownStatus.upToLastOccurrenceOf ("  |  ", false, false);
-
-                statusW = juce::jmin (maxStatusW,
-                                      juce::roundToInt (std::ceil (juce::GlyphArrangement::getStringWidth (statusFont, shownStatus))) + 4);
-            }
-
-            const int titleW = juce::jmax (0, barSpan.getWidth() - (statusW > 0 ? statusW + 16 : 0));
-            const auto dynTitle = barSpan.withWidth (titleW);
-
-            Ui::text (g, "OFFLINE RENDER", dynTitle.toFloat(), headingFont, Theme::phInk());
-            if (sub.isNotEmpty() && static_cast<float> (dynTitle.getWidth()) > headingW + 24.0f)
-            {
-                g.setFont (subFont);
-                g.setColour (Theme::phDim());
-                g.drawText (sub, dynTitle.withTrimmedLeft (juce::roundToInt (headingW) + 2),
-                            juce::Justification::centredLeft, true);
-            }
-
-            if (shownStatus.isNotEmpty() && statusW > 40)
-            {
-                const auto dynStatus = barSpan.withTrimmedLeft (barSpan.getWidth() - statusW);
-                g.setFont (statusFont);
-                g.setColour (statusTone == StatusTone::danger  ? Theme::danger()
-                           : statusTone == StatusTone::warning ? Theme::warning()
-                                                               : Theme::phDim());
-                g.drawText (shownStatus, dynStatus, juce::Justification::centredRight, true);
-            }
-        }
-
-        // 2. Left settings rail card.
-        g.setColour (Theme::phTile());
-        g.fillRect (leftRail);
-        g.setColour (Theme::phRule());
-        g.drawRect (leftRail, 1);
-
-        Ui::Sheet::drawHeading (g, sourceHeader.toFloat(), "SOURCE");
-
-        const auto& source = processorRef.renderState.source;
-        if (source != nullptr && source->ok())
-        {
-            auto meta = fileMetaArea.toFloat();
-            g.setColour (Theme::phInk());
-            g.setFont (Ui::medium (7.8f));
-            g.drawText (source->file.getFileName(), meta.removeFromTop (16.0f).toNearestInt(),
-                        juce::Justification::centredLeft, true);
-
-            const juce::String specLine = formatRate (source->sampleRate)
-                                        + juce::String::fromUTF8 (" \xc2\xb7 ")
-                                        + (source->bitsPerSample > 0 ? juce::String (source->bitsPerSample) + "B" : source->formatName.toUpperCase())
-                                        + juce::String::fromUTF8 (" \xc2\xb7 ")
-                                        + (source->numChannels == 1 ? "MONO" : "STEREO")
-                                        + juce::String::fromUTF8 (" \xc2\xb7 ")
-                                        + formatDuration (source->durationSeconds);
-            Ui::text (g, specLine, meta, Ui::mono (6.8f), Theme::phDim(), juce::Justification::centredLeft);
-        }
-        else if (source != nullptr && source->error.isNotEmpty())
-        {
-            Ui::text (g, source->error, fileMetaArea.toFloat(), Ui::medium (7.2f), Theme::warning(),
-                      juce::Justification::centredLeft);
-        }
-        else
-        {
-            Ui::text (g, "No file loaded. Drop or choose audio.", fileMetaArea.toFloat(),
-                      Ui::medium (7.2f), Theme::phDim(), juce::Justification::centredLeft);
-        }
-
-        Ui::Sheet::drawHeading (g, outputHeader.toFloat(), "OUTPUT");
-        Ui::Sheet::drawLabel (g, formatRow.toFloat().withWidth (62.0f), "FORMAT");
-        Ui::Sheet::drawLabel (g, rateRow.toFloat().withWidth (62.0f), "RATE");
-        Ui::Sheet::drawLabel (g, osLabelRow.toFloat(), "OVERSAMPLING");
-        Ui::Sheet::drawLabel (g, channelLabelRow.toFloat(), "CHANNELS");
-        Ui::text (g, channelRoutingSummary(), channelNoteRow.toFloat(), Ui::mono (6.5f),
-                  Theme::phDim(), juce::Justification::centredLeft);
-
-        Ui::Sheet::drawHeading (g, signalHeader.toFloat(), "SIGNAL");
-        Ui::Sheet::drawLabel (g, tailRow.toFloat().withTrimmedRight (100.0f), "TAIL");
-        Ui::Sheet::drawLabel (g, levelUnitLabelRow.toFloat(), "IN / OUT UNIT");
-        Ui::Sheet::drawLabel (g, cabinetRow.toFloat().withTrimmedRight (60.0f), "CABINET IR");
-        if (cabinetAvailable && cabinetFileName.isNotEmpty())
-        {
-            const auto cabNote = juce::Rectangle<float> (static_cast<float> (cabinetRow.getX()),
-                                                         static_cast<float> (cabinetRow.getBottom() + 2),
-                                                         static_cast<float> (cabinetRow.getWidth()), 13.0f);
-            Ui::text (g, cabinetFileName.toUpperCase(), cabNote, Ui::mono (6.4f),
-                      Theme::phDim(), juce::Justification::centredLeft);
-        }
-
-        drawBuildNoticeCard (g, buildNoticeArea);
-
-        // 3. KPI strip.
-        drawKpiBar (g, kpiBar);
-        if (launch < 1.0f)
-        {
-            g.setColour (Theme::accent().withAlpha (0.75f * (1.0f - launch)));
-            g.fillRect (static_cast<float> (kpiBar.getX()), static_cast<float> (kpiBar.getY()),
-                        static_cast<float> (kpiBar.getWidth()) * launch, 2.0f);
-        }
-
-        // 4. Parameter Matrix Card.
-        g.setColour (Theme::phWell());
-        g.fillRect (matrixCard);
-        g.setColour (Theme::phRule());
-        g.drawRect (matrixCard, 1);
-
-        g.setColour (Theme::phTile());
-        g.fillRect (matrixToolbar);
-        g.setColour (Theme::phRule());
-        g.fillRect (matrixToolbar.getX(), matrixToolbar.getBottom(), matrixToolbar.getWidth(), 1);
-
-        const juce::String mTitle = "PARAMETER MATRIX";
-        const auto mTitleFont = Ui::spaced (Ui::heavy (7.5f), 1.4f);
-        Ui::text (g, mTitle, matrixToolbar.toFloat().reduced (10.0f, 0.0f), mTitleFont, Theme::phInk());
-
-        const float mTitleW = juce::GlyphArrangement::getStringWidth (mTitleFont, mTitle);
-        const juce::String countBadge = hasInvalidRows()
-                                            ? juce::String ("FIX ERRORS")
-                                            : (juce::String (totalPlannedRuns) + (totalPlannedRuns == 1 ? " RUN" : " RUNS"));
-        Ui::text (g, juce::String::fromUTF8 ("  \xc2\xb7  ") + countBadge,
-                  matrixToolbar.toFloat().withTrimmedLeft (12.0f + mTitleW).withRight (static_cast<float> (addRowButton.getX() - 8)),
-                  Ui::mono (7.0f),
-                  hasInvalidRows() ? Theme::danger() : (totalPlannedRuns > 1 ? Theme::accent() : Theme::phDim()));
-
-        // Overall batch progress rail along bottom of matrix toolbar while rendering multiple files.
-        if (batchWorker != nullptr && ! activeRunToRow.empty())
-        {
-            const int active = juce::jlimit (0, static_cast<int> (activeRunToRow.size()) - 1,
-                                             batchActiveIndex.load (std::memory_order_relaxed));
-            const float overall = (static_cast<float> (active) + juce::jlimit (0.0f, 1.0f, displayBatchItemProgress))
-                                / static_cast<float> (activeRunToRow.size());
-            g.setColour (Theme::accent());
-            g.fillRect (static_cast<float> (matrixToolbar.getX()),
-                        static_cast<float> (matrixToolbar.getBottom() - 1),
-                        static_cast<float> (matrixToolbar.getWidth()) * overall, 2.0f);
-        }
-
-        // Matrix footer: live cell expansion preview, validation error, or plain-English guide.
-        g.setColour (Theme::phTile());
-        g.fillRect (matrixFooter);
-        g.setColour (Theme::phRule());
-        g.fillRect (matrixFooter.getX(), matrixFooter.getY(), matrixFooter.getWidth(), 1);
-
-        const auto footerBox = matrixFooter.reduced (10, 0);
-        const bool showingError = hasInvalidRows() && activeCellHint.isEmpty();
-
-        if (activeCellHint.isNotEmpty() || showingError)
-        {
-            const juce::String footerText = activeCellHint.isNotEmpty() ? activeCellHint : firstValidationError;
-            const bool hintIsError = showingError
-                                  || (activeCellHint.isNotEmpty() && ! activeCellHint.contains (juce::String::fromUTF8 ("\xe2\x86\x92")));
-            g.setFont (Ui::mono (6.8f));
-            g.setColour (hintIsError ? Theme::danger() : Theme::accent());
-            g.drawText (footerText, footerBox, juce::Justification::centredLeft, true);
-        }
-        else
-        {
-            // Styled plain-English quick reference with distinct code-expression highlights.
-            struct Chunk { const char* text; bool isExpr; };
-            static constexpr Chunk chunks[] = {
-                { "Single: ",   false }, { "5",          true  },
-                { "   |   List: ", false }, { "2, 5, 8", true  },
-                { "   |   Range: ", false }, { "5-9-.5", true  },
-                { " (5 to 9, step 0.5)   |   Switch: ", false }, { "ON, OFF, ALL", true }
-            };
-
-            const auto labelFont = Ui::medium (7.0f);
-            const auto exprFont = Ui::mono (7.0f);
-            float cx = static_cast<float> (footerBox.getX());
-            const float maxX = static_cast<float> (footerBox.getRight());
-            const float fy = static_cast<float> (footerBox.getY());
-            const float fh = static_cast<float> (footerBox.getHeight());
-
-            for (const auto& chunk : chunks)
-            {
-                const auto& f = chunk.isExpr ? exprFont : labelFont;
-                const juce::String s (chunk.text);
-                const float w = juce::GlyphArrangement::getStringWidth (f, s);
-                if (cx + w > maxX)
-                    break;
-                g.setFont (f);
-                g.setColour (chunk.isExpr ? Theme::accent() : Theme::phDim());
-                g.drawText (s, juce::Rectangle<float> (cx, fy, w + 2.0f, fh).toNearestInt(),
-                            juce::Justification::centredLeft, false);
-                cx += w;
-            }
-        }
-
-        // 5. Right-side Rendered Outputs List Panel (always visible: shows planned & rendered captures).
-        g.setColour (Theme::phWell());
-        g.fillRect (outputsPanel);
-        g.setColour (Theme::phRule());
-        g.drawRect (outputsPanel, 1);
-
-        g.setColour (Theme::phTile());
-        g.fillRect (outputsHeader);
-        g.setColour (Theme::phRule());
-        g.fillRect (outputsHeader.getX(), outputsHeader.getBottom(), outputsHeader.getWidth(), 1);
-
-        {
-            const juce::String title = "OUTPUTS  (" + juce::String (plannedEntries.size()) + ")";
-            const int rightPad = jumpClippedButton.isVisible() ? 92 : 10;
-            Ui::text (g, title, outputsHeader.toFloat().withTrimmedLeft (10.0f).withTrimmedRight (static_cast<float> (rightPad)),
-                      Ui::spaced (Ui::heavy (7.4f), 1.4f), Theme::phInk());
-
-            if (plannedEntries.empty())
-            {
-                Ui::text (g, hasInvalidRows() ? "Fix matrix syntax to preview outputs."
-                                              : "Add rows above to queue renders.",
-                          outputsBodyArea.reduced (14).toFloat(), Ui::medium (7.4f),
-                          hasInvalidRows() ? Theme::danger() : Theme::phDim(), juce::Justification::centred);
-            }
-        }
-
-        // 6. Waveform Visualiser Well.
-        g.setColour (Theme::phWell());
-        g.fillRect (waveformWell);
-        g.setColour (Theme::phRule());
-        g.drawRect (waveformWell, 1);
-
-        const bool hasSource = source != nullptr && source->ok();
-        if (! hasSource)
-        {
-            drawEmptyDropZone (g, waveformWell.reduced (1));
-            return;
-        }
-
-        const auto drawSubHeader = [&] (juce::Rectangle<int> h, const juce::String& left,
-                                        const juce::String& right, int rightPad, juce::Colour rightCol)
-        {
-            g.setColour (Theme::phTile());
-            g.fillRect (h);
-            g.setColour (Theme::phRule());
-            g.fillRect (h.getX(), h.getBottom() - 1, h.getWidth(), 1);
-
-            const auto line = h.toFloat().reduced (10.0f, 0.0f);
-            Ui::text (g, left, line, Ui::spaced (Ui::heavy (7.4f), 1.4f), Theme::phInk());
-
-            if (right.isNotEmpty())
-                Ui::text (g, right, line.withTrimmedRight (static_cast<float> (rightPad)),
-                          Ui::mono (7.0f), rightCol, juce::Justification::centredRight);
-        };
-
-        const juce::String inRight = source->file.getFileName().toUpperCase()
-                                   + juce::String::fromUTF8 ("  \xc2\xb7  ")
-                                   + formatLinearPeakDb (source->overview.peakLinear);
-        drawSubHeader (inputHeader, "INPUT WAVEFORM", inRight, 0, Theme::phDim());
-        drawWaveformPane (g, inputPlotArea, source->overview,
-                          Theme::phInk(), true, inputRevealTween.get() * (0.85f + 0.15f * launch), -1.0f);
-
-        g.setColour (Theme::phRule());
-        g.fillRect (waveformWell.getX() + 1, outputHeaderBar.getY() - 1, waveformWell.getWidth() - 2, 1);
-
-        const auto preview = currentPreviewResult();
-        const auto previewFileName = currentPreviewLabel();
-
-        juce::String outRight;
-        juce::Colour outRightCol = Theme::phDim();
-
-        if (batchWorker != nullptr)
-        {
-            const int active = juce::jlimit (0, juce::jmax (0, static_cast<int> (activeRunNames.size()) - 1),
-                                             batchActiveIndex.load (std::memory_order_relaxed));
-            const juce::String curName = active < static_cast<int> (activeRunNames.size())
-                                             ? activeRunNames[static_cast<size_t> (active)].toUpperCase()
-                                             : juce::String();
-            outRight = "RENDERING " + juce::String (active + 1) + "/" + juce::String (activeRunNames.size())
-                     + (curName.isNotEmpty() ? (juce::String::fromUTF8 ("  \xc2\xb7  ") + curName) : juce::String())
-                     + juce::String::fromUTF8 ("  \xc2\xb7  ")
-                     + juce::String (juce::roundToInt (displayBatchItemProgress * 100.0f)) + "%";
-            outRightCol = Theme::accent();
-        }
-        else if (renderWorker != nullptr)
-        {
-            outRight = "RENDERING " + juce::String (juce::roundToInt (displayProgress * 100.0f)) + "%";
-            outRightCol = Theme::accent();
-        }
-        else if (preview != nullptr && preview->ok())
-        {
-            const bool stale = preview->builtCount != 0 && preview->builtCount != processorRef.getBuildCount();
-            juce::StringArray parts;
-            parts.add (previewFileName);
-            parts.add (formatPeakDb (preview->peakDb) + " / " + formatPeakDb (preview->rmsDb) + " DBFS");
-            if (stale)
-                parts.add ("PREVIOUS BUILD");
-            outRight = parts.joinIntoString (juce::String::fromUTF8 ("  \xc2\xb7  "));
-            outRightCol = preview->peakOverZero ? Theme::danger()
-                        : stale                 ? Theme::warning()
-                                                : Theme::phDim();
-        }
-        else if (preview != nullptr && preview->error.isNotEmpty())
-        {
-            outRight = "FAILED";
-            outRightCol = Theme::error();
-        }
-
-        const int rightPad = revealButton.isVisible() ? 68 : 0;
-        drawSubHeader (outputHeaderBar, "RENDERED OUTPUT", outRight, rightPad, outRightCol);
-
-        const auto outPlot = outputPlotArea;
-        if (isRendering())
-        {
-            const float prog = juce::jlimit (0.0f, 1.0f, batchWorker != nullptr ? displayBatchItemProgress : displayProgress);
-            g.setColour (Theme::phTrack());
-            g.fillRect (outPlot.getX(), outPlot.getY(), outPlot.getWidth(), 2);
-            g.setColour (Theme::accent());
-            g.fillRect (static_cast<float> (outPlot.getX()), static_cast<float> (outPlot.getY()),
-                        static_cast<float> (outPlot.getWidth()) * prog, 2.0f);
-
-            drawWaveformPane (g, outPlot.withTrimmedTop (2), cachedLiveOverview,
-                              Theme::accent(), false, 1.0f, prog);
-        }
-        else if (preview != nullptr && preview->ok())
-        {
-            drawWaveformPane (g, outPlot, preview->outputOverview,
-                              Theme::accent(), false, outputRevealTween.get(), -1.0f);
-
-            const float rev = outputRevealTween.get();
-            if (rev < 1.0f)
-            {
-                g.setColour (Theme::accent().withAlpha (0.85f * (1.0f - rev)));
-                g.fillRect (outPlot.getX(), outPlot.getY(), outPlot.getWidth(), 2);
-            }
-
-            juce::StringArray notes;
-            bool dangerNote = false;
-            if (preview->peakOverZero)
-            {
-                notes.add (preview->clipped ? "CLIPPED (> 0 DBFS)" : "PEAK OVER 0 DBFS");
-                dangerNote = true;
-            }
-            if (preview->heldSamples > 0)
-                notes.add (juce::String (preview->heldSamples) + " HELD SAMPLES");
-            if (preview->cabinetWarning.isNotEmpty())
-                notes.add (preview->cabinetWarning.toUpperCase());
-
-            if (! notes.isEmpty())
-            {
-                const auto badgeArea = outPlot.reduced (12, 6).removeFromBottom (16);
-                Ui::text (g, notes.joinIntoString ("  |  "), badgeArea.toFloat(),
-                          Ui::mono (6.8f), dangerNote ? Theme::danger() : Theme::warning(),
-                          juce::Justification::centredRight);
-            }
-        }
-        else if (preview != nullptr && preview->error.isNotEmpty())
-        {
-            Ui::text (g, preview->error, outPlot.reduced (20).toFloat(),
-                      Ui::medium (8.0f), Theme::error(), juce::Justification::centred);
-        }
-        else
-        {
-            const juce::String prompt = totalPlannedRuns > 1
-                                            ? ("Click RENDER " + juce::String (totalPlannedRuns) + " to process all matrix settings.")
-                                            : "Click RENDER to process through the current circuit.";
-            Ui::text (g, prompt, outPlot.reduced (20).toFloat(), Ui::medium (7.8f), Theme::phDim(),
-                      juce::Justification::centred);
-        }
     }
 } // namespace Celine

@@ -1,5 +1,6 @@
 #include "LeanControls.h"
 
+#include <CelineEngine/Components/Finite.h>
 #include <CelineUI/EmbeddedAssets.h>
 
 #include <cmath>
@@ -30,6 +31,42 @@ namespace Celine
             editor->selectAll();
             return editor;
         }
+
+        void clearEditorCallbacks (juce::TextEditor& editor) noexcept
+        {
+            editor.onReturnKey = nullptr;
+            editor.onEscapeKey = nullptr;
+            editor.onFocusLost = nullptr;
+        }
+
+        /** Detaches an inline TextEditor immediately and defers its destruction to the next
+            message loop turn so JUCE's onReturnKey/onFocusLost callback cannot access a freed
+            editor on return. Returns the trimmed text that was in the editor. */
+        juce::String dismissInlineEditor (juce::Component& parent,
+                                          std::unique_ptr<juce::TextEditor>& typing,
+                                          std::unique_ptr<Lean::ClickAway>& clickAway)
+        {
+            const auto text = typing->getText().trim();
+            clickAway.reset();
+            clearEditorCallbacks (*typing);
+            typing->setVisible (false);
+            parent.removeChildComponent (typing.get());
+            auto doomed = std::shared_ptr<juce::TextEditor> (typing.release());
+            juce::MessageManager::callAsync ([doomed] {});
+            return text;
+        }
+
+        void commitParsedParameter (juce::RangedAudioParameter& parameter,
+                                    juce::ParameterAttachment& attachment,
+                                    double parsed)
+        {
+            if (! CircuitComponents::Finite::isFinite (parsed))
+                return;
+
+            const auto& range = parameter.getNormalisableRange();
+            const float clamped = juce::jlimit (range.start, range.end, static_cast<float> (parsed));
+            attachment.setValueAsCompleteGesture (clamped);
+        }
     } // namespace
 
     //==========================================================================
@@ -58,6 +95,12 @@ namespace Celine
 
     LeanLevelField::~LeanLevelField()
     {
+        clickAway.reset();
+        if (typing != nullptr)
+        {
+            clearEditorCallbacks (*typing);
+            typing.reset();
+        }
         endDrag();
     }
 
@@ -149,6 +192,9 @@ namespace Celine
             return;
         }
 
+        if (e.getNumberOfClicks() > 1)
+            return;
+
         lastY = e.position.y;
         exact = parameter.getValue();
         dragging = true;
@@ -184,7 +230,10 @@ namespace Celine
     void LeanLevelField::mouseDoubleClick (const juce::MouseEvent& e)
     {
         if (! e.mods.isPopupMenu() && isEnabled())
+        {
+            endDrag();
             attachment->setValueAsCompleteGesture (parameter.convertFrom0to1 (parameter.getDefaultValue()));
+        }
     }
 
     void LeanLevelField::visibilityChanged()
@@ -233,7 +282,8 @@ namespace Celine
 
         addAndMakeVisible (*typing);
         typing->setBounds (getLocalBounds());
-        typing->grabKeyboardFocus();
+        if (isShowing())
+            typing->grabKeyboardFocus();
 
         clickAway = std::make_unique<Lean::ClickAway> (*this, [this] { endTyping (true); });
         repaint();
@@ -244,20 +294,9 @@ namespace Celine
         if (typing == nullptr)
             return;
 
-        const auto text = typing->getText().trim();
-        clickAway.reset();
-        typing.reset();
-
-        if (commit && text.isNotEmpty())
-        {
-            const double parsed = parseValue ? parseValue (text) : text.getDoubleValue();
-            if (std::isfinite (parsed))
-            {
-                const auto& range = parameter.getNormalisableRange();
-                const float clamped = juce::jlimit (range.start, range.end, static_cast<float> (parsed));
-                attachment->setValueAsCompleteGesture (clamped);
-            }
-        }
+        const auto text = dismissInlineEditor (*this, typing, clickAway);
+        if (commit && text.isNotEmpty() && text.containsAnyOf ("0123456789"))
+            commitParsedParameter (parameter, *attachment, parseValue ? parseValue (text) : text.getDoubleValue());
 
         repaint();
     }
@@ -289,6 +328,12 @@ namespace Celine
 
     LeanKnob::~LeanKnob()
     {
+        clickAway.reset();
+        if (typing != nullptr)
+        {
+            clearEditorCallbacks (*typing);
+            typing.reset();
+        }
         endDrag();
     }
 
@@ -409,6 +454,9 @@ namespace Celine
             return;
         }
 
+        if (e.getNumberOfClicks() > 1)
+            return;
+
         lastY = e.position.y;
         exact = parameter.getValue();
         dragging = true;
@@ -444,7 +492,10 @@ namespace Celine
     void LeanKnob::mouseDoubleClick (const juce::MouseEvent& e)
     {
         if (! e.mods.isPopupMenu() && isEnabled())
+        {
+            endDrag();
             attachment->setValueAsCompleteGesture (parameter.convertFrom0to1 (parameter.getDefaultValue()));
+        }
     }
 
     void LeanKnob::visibilityChanged()
@@ -493,7 +544,8 @@ namespace Celine
 
         addAndMakeVisible (*typing);
         typing->setBounds (readoutBounds().expanded (2, 2));
-        typing->grabKeyboardFocus();
+        if (isShowing())
+            typing->grabKeyboardFocus();
 
         clickAway = std::make_unique<Lean::ClickAway> (*this, [this] { endTyping (true); });
         repaint();
@@ -504,20 +556,9 @@ namespace Celine
         if (typing == nullptr)
             return;
 
-        const auto text = typing->getText().trim();
-        clickAway.reset();
-        typing.reset();
-
-        if (commit && text.isNotEmpty())
-        {
-            const double parsed = parseValue ? parseValue (text) : (text.getDoubleValue() / 100.0);
-            if (std::isfinite (parsed))
-            {
-                const auto& range = parameter.getNormalisableRange();
-                const float clamped = juce::jlimit (range.start, range.end, static_cast<float> (parsed));
-                attachment->setValueAsCompleteGesture (clamped);
-            }
-        }
+        const auto text = dismissInlineEditor (*this, typing, clickAway);
+        if (commit && text.isNotEmpty() && text.containsAnyOf ("0123456789"))
+            commitParsedParameter (parameter, *attachment, parseValue ? parseValue (text) : (text.getDoubleValue() / 100.0));
 
         repaint();
     }
@@ -620,6 +661,9 @@ namespace Celine
             return;
         }
 
+        if (e.getNumberOfClicks() > 1)
+            return;
+
         // Smooth relative vertical drag (no sudden jump on click).
         lastY = e.position.y;
         exact = parameter.getValue();
@@ -657,7 +701,10 @@ namespace Celine
     void LeanFader::mouseDoubleClick (const juce::MouseEvent& e)
     {
         if (! e.mods.isPopupMenu() && isEnabled())
+        {
+            endDrag();
             attachment->setValueAsCompleteGesture (parameter.convertFrom0to1 (parameter.getDefaultValue()));
+        }
     }
 
     void LeanFader::visibilityChanged()

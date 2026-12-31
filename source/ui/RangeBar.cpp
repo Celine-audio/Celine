@@ -32,7 +32,7 @@ namespace Celine
     {
         // The dots stay inside the bar: their centres run a radius in from either end.
         constexpr float inset = 6.0f;
-        const float length = static_cast<float> (vertical ? getHeight() : getWidth()) - 2.0f * inset;
+        const float length = juce::jmax (0.0f, static_cast<float> (vertical ? getHeight() : getWidth()) - 2.0f * inset);
         return inset + length * static_cast<float> (value);
     }
 

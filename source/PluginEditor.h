@@ -131,9 +131,6 @@ private:
         pane (DESIGN's framing then kept for the way back). */
     void frameDrawing();
 
-    /** The mouse lines of the inspector's shortcut list. */
-    void applyMouseHints();
-
     /** The floating actions, by this point on the canvas; and away. */
     void showActions (juce::Point<int> atOnCanvas);
     void hideActions();
@@ -199,6 +196,8 @@ private:
     void refreshPlayName();
 
     void rebuildCircuit();
+    void applyBuildResult (const SchematicModel::BuildResult& result, const juce::String& successOverride = {});
+    void applyConsoleWorkflowVisibility();
     void markPending();
     /** A strip control moved: update the parts it works, and redraw. */
     void writeControlPositionToSchematic (const std::vector<int>& elementIds, float position);
@@ -281,9 +280,13 @@ private:
     // ==========================================================================
     // Undo (see SchematicHistory).
     void recordUndoState();
+    void applyHistoryState (const juce::ValueTree& state, const juce::String& label);
     void undo();
     void redo();
     void updateActionButtons();
+
+    /** Resets view, selection, history, and side pages after the schematic is replaced. */
+    void resetEditorAfterSheetChange (bool rebuild);
 
     SchematicModel::SchematicHistory history;
 
@@ -343,9 +346,6 @@ private:
 
     /** Toggles the real-time audio engine on/off (design-only mode). */
     Celine::AudioEngineButton audioEngineButton;
-
-    /** Vertical 1px hairlines dividing logical toolbar groups. */
-    std::vector<int> toolbarDividers;
 
     /** Save and Load. */
     std::unique_ptr<Celine::IconButton> saveButton, loadButton;
@@ -544,7 +544,7 @@ private:
        public:
         SidePaneBuildNotice();
 
-        void setState (bool failed, bool pending, const juce::String& detail);
+        bool setState (bool failed, bool pending, const juce::String& detail);
         void applyColours();
         bool hasNotice() const noexcept { return failed || pending; }
         bool isError() const noexcept { return failed; }
@@ -569,8 +569,8 @@ private:
     Celine::ModelLibraryPanel libraryPanel;
     Celine::Workflow workflow = Celine::Workflow::design;
 
-    /** Whether the inspector and the console were up when DESIGN was left, to put them back. */
-    bool inspectorWasShowing = false, consoleWasShowing = false;
+    /** Whether the console was up when DESIGN was left, to put it back. */
+    bool consoleWasShowing = false;
 
     /** The probes' and scopes' live traces, and the button they fold to; both only while
         the sheet has one. `traceHome` is where the window sits open. */

@@ -51,6 +51,7 @@ namespace Celine
 
         void paint(juce::Graphics&) override;
         void resized() override;
+        void visibilityChanged() override;
 
        private:
         /** STANDBY: a field reading PLAY, lit, while the amp plays, STANDBY while bypassed. */
@@ -69,6 +70,7 @@ namespace Celine
             void paint(juce::Graphics&) override;
         };
 
+        void analyseCabinetPlotIfNeeded();
         SchematicModel::Element* outputTerminal() const;
         void stepCabinet(int direction);
         void chooseCabinet();
@@ -98,6 +100,7 @@ namespace Celine
         juce::String sheetName, sheetKind;
         juce::File analysedCabinetFile;
         juce::Time analysedCabinetStamp;
+        bool cabinetPlotDirty = true;
 
         // Layout, worked out in resized() and drawn in paint().
         juce::Rectangle<int> inputColumn, channelsColumn, outputColumn, head, grille, plate, panel, jack, foot,

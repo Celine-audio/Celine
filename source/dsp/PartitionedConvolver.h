@@ -3,6 +3,7 @@
 #include <juce_dsp/juce_dsp.h>
 
 #include <atomic>
+#include <mutex>
 #include <vector>
 
 /** Zero-latency FIR convolution whose filter can be swapped while running without
@@ -90,9 +91,10 @@ private:
     // Audio thread only.
     std::vector<Complex> timeScratch, freqScratch, accumulator;
 
-    // Message thread only: scratch and staging buffers for setImpulseResponse, filled
-    // off swapLock and swapped into headPending/tailPending under the lock.
-    std::vector<Complex> designTime, designFreq;
+    // Non-audio-thread staging buffers for setImpulseResponse, guarded by designLock and
+    // swapped into headPending/tailPending under swapLock.
+    std::mutex designLock;
+    std::vector<Complex> designTime;
     std::vector<float> designHead;
     std::vector<Complex> designTail;
 
@@ -117,6 +119,7 @@ private:
 
     juce::SpinLock swapLock;
     std::atomic<bool> pendingReady { false };
+    std::atomic<bool> pendingDiscardFlag { false };
     std::atomic<bool> loaded { false };
     std::atomic<bool> clearHistoryRequested { false };
 

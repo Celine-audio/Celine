@@ -1,7 +1,16 @@
 #include "ModelLibrary.h"
 
+#include <CelineEngine/Components/Finite.h>
+
 #include <cerrno>
 #include <cstdlib>
+#if defined (_WIN32)
+ #include <locale.h>
+#elif defined (__APPLE__)
+ #include <xlocale.h>
+#else
+ #include <locale.h>
+#endif
 
 namespace SchematicModel
 {
@@ -94,8 +103,11 @@ namespace SchematicModel
         {
             if (value.isDouble() || value.isInt() || value.isInt64())
             {
-                out = static_cast<double>(value);
-                return std::isfinite(out);
+                const double parsed = static_cast<double>(value);
+                if (! CircuitComponents::Finite::isFinite(parsed))
+                    return false;
+                out = parsed;
+                return true;
             }
 
             if (! value.isString())
@@ -105,12 +117,67 @@ namespace SchematicModel
             if (text.isEmpty())
                 return false;
 
-            const auto* start = text.toRawUTF8();
+            // Validate strict decimal/scientific syntax and parse locale-independently
+            // (DAW hosts may set LC_NUMERIC to a comma-decimal locale).
+            int i = 0;
+            const int len = text.length();
+            if (i < len && (text[i] == '+' || text[i] == '-'))
+                ++i;
+            bool anyDigit = false;
+            while (i < len && juce::CharacterFunctions::isDigit(text[i]))
+            {
+                anyDigit = true;
+                ++i;
+            }
+            if (i < len && text[i] == '.')
+            {
+                ++i;
+                while (i < len && juce::CharacterFunctions::isDigit(text[i]))
+                {
+                    anyDigit = true;
+                    ++i;
+                }
+            }
+            if (! anyDigit)
+                return false;
+            if (i < len && (text[i] == 'e' || text[i] == 'E'))
+            {
+                ++i;
+                if (i < len && (text[i] == '+' || text[i] == '-'))
+                    ++i;
+                bool anyExp = false;
+                while (i < len && juce::CharacterFunctions::isDigit(text[i]))
+                {
+                    anyExp = true;
+                    ++i;
+                }
+                if (! anyExp)
+                    return false;
+            }
+            if (i != len)
+                return false;
+
+            const auto utf8 = text.toStdString();
             char* end = nullptr;
             errno = 0;
-            const double parsed = std::strtod(start, &end);
+           #if defined (_WIN32)
+            static const _locale_t cLocale = _create_locale(LC_NUMERIC, "C");
+            const double parsed = cLocale != nullptr ? _strtod_l(utf8.c_str(), &end, cLocale) : std::strtod(utf8.c_str(), &end);
+           #else
+            static const locale_t cLocale = newlocale(LC_NUMERIC_MASK, "C", static_cast<locale_t>(nullptr));
+            const double parsed = cLocale != nullptr ? strtod_l(utf8.c_str(), &end, cLocale) : std::strtod(utf8.c_str(), &end);
+           #endif
+            if (end == utf8.c_str() || *end != '\0' || ! CircuitComponents::Finite::isFinite(parsed))
+                return false;
 
-            if (end == start || *end != '\0' || errno == ERANGE || ! std::isfinite(parsed))
+            bool nonZeroMantissa = false;
+            for (int k = 0; k < len && text[k] != 'e' && text[k] != 'E'; ++k)
+                if (text[k] >= '1' && text[k] <= '9')
+                {
+                    nonZeroMantissa = true;
+                    break;
+                }
+            if (nonZeroMantissa && parsed == 0.0)
                 return false;
 
             out = parsed;
@@ -143,8 +210,8 @@ namespace SchematicModel
     {
         // FNV-1a 64-bit over canonical type, kind, and sorted parameters.
         // Defaults are filled for omitted known parameters, -0.0 is normalised to +0.0,
-        // and values are formatted to 13 significant digits so JUCE's 16-digit XML
-        // serialisation round-trips with generous margin without producing false diffs.
+        // and values are formatted to 15 significant digits (%.14e) so 13-digit differences
+        // stay distinct while JUCE's 16-digit XML serialisation round-trips with zero drift.
         juce::uint64 h = 14695981039346656037ULL;
         const auto mixBytes = [&h] (const void* data, size_t size)
         {
@@ -172,7 +239,7 @@ namespace SchematicModel
                 v = 0.0; // normalise -0.0 to +0.0
 
             char buf[32] = {};
-            std::snprintf(buf, sizeof(buf), "%.16e", v);
+            std::snprintf(buf, sizeof(buf), "%.14e", v);
 
             // Normalise decimal separator in case a host altered LC_NUMERIC.
             for (char* p = buf; *p != '\0'; ++p)
@@ -328,7 +395,14 @@ namespace SchematicModel
 
             file = newFile;
             baselineIds.clear();
-            changed = readLocked();
+            for (auto& typeSlots : slots)
+                for (auto& slot : typeSlots)
+                    if (slot.origin == Origin::library)
+                    {
+                        slot.origin = Origin::sheet;
+                        changed = true;
+                    }
+            changed = readLocked() || changed;
         }
 
         if (changed)
@@ -478,14 +552,18 @@ namespace SchematicModel
         if (rejectDiskKey.isNotEmpty() && diskKeys.contains(rejectDiskKey) && ! deletedIds.contains(rejectDiskKey))
             return false;
 
-        if (hasDiskTree && ! authorDirty)
-            author = diskAuthor;
+        const juce::String mergedAuthor = (hasDiskTree && ! authorDirty) ? diskAuthor : author;
 
         juce::ValueTree tree(libraryTag);
-        tree.setProperty("author", author, nullptr);
+        tree.setProperty("author", mergedAuthor, nullptr);
 
         juce::StringArray writtenKeys;
         juce::StringArray mergedBaseline;
+
+        // Stage disk-merge slot mutations and apply them only after writeTo(file) succeeds,
+        // so a failed disk save leaves in-memory state cleanly intact for caller rollback.
+        std::vector<UserModel> diskToAdopt;
+        std::vector<std::pair<size_t, size_t>> slotsToDemote;
 
         // 1. Walk disk models in order: drop locally deleted ones, write local dirty edits
         //    in-place so editing a model never shuffles library order, and adopt untouched disk state.
@@ -511,12 +589,7 @@ namespace SchematicModel
                 writtenKeys.add(key);
                 mergedBaseline.add(key);
                 tree.appendChild(diskModel.toValueTree(), nullptr);
-
-                // Keep in-memory slots aligned with accepted disk state.
-                if (auto* existing = findLibraryLocked(diskModel.type, diskModel.id))
-                    existing->model = diskModel;
-                else if (! promoteMatchingSheetLocked(diskModel))
-                    slots[static_cast<size_t>(diskModel.type)].push_back({diskModel, Origin::library});
+                diskToAdopt.push_back(diskModel);
             }
         }
 
@@ -524,8 +597,9 @@ namespace SchematicModel
         for (size_t t = 0; t < slots.size(); ++t)
         {
             const auto type = static_cast<ElementType>(t);
-            for (auto& slot : slots[t])
+            for (size_t s = 0; s < slots[t].size(); ++s)
             {
+                const auto& slot = slots[t][s];
                 if (slot.origin != Origin::library)
                     continue;
 
@@ -536,7 +610,7 @@ namespace SchematicModel
                 // Untouched model that existed in baseline but is now gone from disk -> deleted by another instance.
                 if (hasDiskTree && ! dirtyIds.contains(key) && baselineIds.contains(key) && ! diskKeys.contains(key))
                 {
-                    slot.origin = Origin::sheet;
+                    slotsToDemote.emplace_back(t, s);
                     continue;
                 }
 
@@ -553,6 +627,17 @@ namespace SchematicModel
         {
             if (xml->writeTo(file))
             {
+                author = mergedAuthor;
+                for (const auto& [t, s] : slotsToDemote)
+                    slots[t][s].origin = Origin::sheet;
+                for (const auto& diskModel : diskToAdopt)
+                {
+                    if (auto* existing = findLibraryLocked(diskModel.type, diskModel.id))
+                        existing->model = diskModel;
+                    else if (! promoteMatchingSheetLocked(diskModel))
+                        slots[static_cast<size_t>(diskModel.type)].push_back({diskModel, Origin::library});
+                }
+
                 baselineIds = std::move(mergedBaseline);
                 dirtyIds.clear();
                 deletedIds.clear();

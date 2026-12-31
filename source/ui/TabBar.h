@@ -49,6 +49,7 @@ namespace Celine
             if (style != newStyle)
             {
                 style = newStyle;
+                fitToWidth();
                 repaint();
             }
         }

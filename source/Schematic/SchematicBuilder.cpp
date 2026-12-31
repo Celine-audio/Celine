@@ -1,6 +1,8 @@
 #include "SchematicBuilder.h"
 #include "ModelLibrary.h"
 
+#include <CelineEngine/Components/Finite.h>
+
 #include <cmath>
 
 namespace SchematicModel
@@ -307,19 +309,19 @@ namespace SchematicModel
 
             for (const auto& element : schematic.getElements())
             {
-                if (element.hasNumericValue() && (! std::isfinite(element.value) || element.value <= 0.0))
+                if (element.hasNumericValue() && (! CircuitComponents::Finite::isFinite(element.value) || element.value <= 0.0))
                 {
                     result.add(Severity::Error, "Part has no value.", {}, &element);
                     ++unset;
                 }
                 else if (element.hasSecondValue() && ! element.isSecondValueRail()
-                         && (! std::isfinite(element.valueB) || element.valueB <= 0.0))
+                         && (! CircuitComponents::Finite::isFinite(element.valueB) || element.valueB <= 0.0))
                 {
                     result.add(Severity::Error, "Part is missing a value.", {}, &element);
                     ++unset;
                 }
                 else if (element.isSecondValueRail()
-                         && (! std::isfinite(element.valueB) || element.valueB > 0.0))
+                         && (! CircuitComponents::Finite::isFinite(element.valueB) || element.valueB > 0.0))
                 {
                     // Can't be entered in the inspector, but a file may contain it.
                     result.add(Severity::Error, "Negative supply is above ground.", {}, &element);
@@ -342,14 +344,15 @@ namespace SchematicModel
             // a sheet can carry anything.
             // Out-of-range user model values block the build; extreme-but-legal values warn once per model.
             int badModels = 0;
-            juce::StringArray warnedModelIds;
+            std::set<std::pair<ElementType, int>> warnedModelSlots;
 
             for (const auto& element : schematic.getElements())
             {
                 if (! isUserModelIndex(element.type, element.modelIndex) || element.unresolvedModelId.isNotEmpty())
                     continue;
 
-                const auto model = ModelLibrary::instance().get(element.type, element.modelIndex - getFactoryModelCount(element.type));
+                const int slot = element.modelIndex - getFactoryModelCount(element.type);
+                const auto model = ModelLibrary::instance().get(element.type, slot);
 
                 if (! model.has_value())
                     continue;
@@ -360,9 +363,8 @@ namespace SchematicModel
                                "Model " + model->name + " can't be built: " + describeSpiceRange(*bad) + ".", {}, &element);
                     ++badModels;
                 }
-                else if (! warnedModelIds.contains(model->id))
+                else if (warnedModelSlots.emplace(element.type, slot).second)
                 {
-                    warnedModelIds.add(model->id);
                     for (const auto& parameter : getSpiceParameters(element.type))
                     {
                         if (const auto found = model->parameters.find(parameter.name); found != model->parameters.end())
@@ -883,7 +885,7 @@ namespace SchematicModel
     {
         BuildResult result;
 
-        if (! std::isfinite(sampleRate) || sampleRate <= 0.0 || channelCount <= 0)
+        if (! CircuitComponents::Finite::isFinite(sampleRate) || sampleRate <= 0.0 || channelCount <= 0)
         {
             result.error = "Invalid audio configuration for circuit build.";
             result.add(Diagnostic::Severity::Error, result.error);

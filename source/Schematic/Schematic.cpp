@@ -1,6 +1,8 @@
 #include "Schematic.h"
 #include "ModelLibrary.h"
 
+#include <CelineEngine/Components/Finite.h>
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -20,16 +22,31 @@ namespace SchematicModel
         int healIds(std::vector<Item>& items)
         {
             constexpr int maxId = std::numeric_limits<int>::max();
+            constexpr int safeCeiling = maxId - 1000000;
             int next = 1;
+            bool nearOverflow = false;
 
             for (const auto& item : items)
-                if (item.id > 0 && item.id < maxId)
+            {
+                if (item.id >= safeCeiling)
+                    nearOverflow = true;
+                else if (item.id > 0)
                     next = std::max(next, item.id + 1);
+            }
+
+            // If a crafted/damaged file carries ids near INT_MAX, renumber contiguously from
+            // 1..N so subsequent monotonic nextElementId++ / nextWireId++ can never collide.
+            if (nearOverflow)
+            {
+                int id = 1;
+                for (auto& item : items)
+                    item.id = id++;
+                return id;
+            }
 
             std::unordered_set<int> seen;
             seen.reserve(items.size());
 
-            // Pre-populate unique valid ids so a fallback search after overflow never collides.
             std::vector<size_t> toFix;
 
             for (size_t i = 0; i < items.size(); ++i)
@@ -39,40 +56,19 @@ namespace SchematicModel
                     toFix.push_back(i);
             }
 
-            auto allocateId = [&]
-            {
-                if (next < maxId && ! seen.count(next))
-                {
-                    const int id = next++;
-                    seen.insert(id);
-                    return id;
-                }
-
-                // Overflow or collision near INT_MAX: find the lowest unused positive id.
-                int candidate = 1;
-                while (candidate < maxId && seen.count(candidate))
-                    ++candidate;
-
-                seen.insert(candidate);
-                return candidate;
-            };
-
             for (const size_t idx : toFix)
-                items[idx].id = allocateId();
+            {
+                const int id = next++;
+                items[idx].id = id;
+                seen.insert(id);
+            }
 
-            if (next < maxId && ! seen.count(next))
-                return next;
-
-            int freeId = 1;
-            while (freeId < maxId && seen.count(freeId))
-                ++freeId;
-
-            return freeId;
+            return next;
         }
 
         double finiteOr(double v, double fallback) noexcept
         {
-            return std::isfinite(v) ? v : fallback;
+            return CircuitComponents::Finite::isFinite(v) ? v : fallback;
         }
 
         /** Union-find over connection points, rebuilt on every extraction. */
@@ -1144,9 +1140,9 @@ namespace SchematicModel
                         else if (carried->sheetOnly)
                             carriedUsed.addIfNotAlreadyThere(getModelName(element.type, element.modelIndex));
                     }
-                    else if (hash.isEmpty() && findModelById(element.type, id) >= 0)
+                    else if (const int foundIdx = hash.isEmpty() ? findModelById(element.type, id) : -1; foundIdx >= 0)
                     {
-                        element.modelIndex = findModelById(element.type, id);
+                        element.modelIndex = foundIdx;
                     }
                     else
                     {
@@ -1189,10 +1185,10 @@ namespace SchematicModel
                 const int taper = node.getProperty("taper", node.getProperty("log", false) ? 1 : 0);
                 element.taper = static_cast<Taper>(juce::jlimit(0, numTapers - 1, taper));
 
-                // Missing means auto-scale.
+                // Missing means auto-scale; clamp to safe finite float range.
                 element.scopeAutoScale = node.getProperty("scopeAuto", true);
-                element.scopeMin = finiteOr(static_cast<double>(node.getProperty("scopeMin", -5.0)), -5.0);
-                element.scopeMax = finiteOr(static_cast<double>(node.getProperty("scopeMax", 5.0)), 5.0);
+                element.scopeMin = juce::jlimit(-1.0e6, 1.0e6, finiteOr(static_cast<double>(node.getProperty("scopeMin", -5.0)), -5.0));
+                element.scopeMax = juce::jlimit(-1.0e6, 1.0e6, finiteOr(static_cast<double>(node.getProperty("scopeMax", 5.0)), 5.0));
 
                 // Clamped: the time base divides into the column count.
                 element.scopeSeconds = juce::jlimit(

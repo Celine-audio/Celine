@@ -392,3 +392,33 @@ TEST_CASE ("Swapping the cabinet under a running audio thread", "[cab]")
 
     folder.deleteRecursively();
 }
+
+TEST_CASE ("PartitionedConvolver mid-frame discardHistory clears pending history immediately", "[cab]")
+{
+    PartitionedConvolver convolver;
+    convolver.prepare (1, 128);
+
+    // Delay IR (impulse at sample 64): feeding an impulse in the first 32 samples leaves
+    // energy sitting inside the current FFT frame / overlap-add buffer.
+    juce::AudioBuffer<float> delayIr (1, 128);
+    delayIr.clear();
+    delayIr.setSample (0, 64, 1.0f);
+    convolver.setImpulseResponse (delayIr, true);
+
+    juce::AudioBuffer<float> first (1, 32);
+    first.clear();
+    first.setSample (0, 0, 1.0f);
+    convolver.process (first);
+
+    // Swap IR mid-frame with discardHistory = true (e.g., silent IR or fresh unit impulse).
+    juce::AudioBuffer<float> unitIr (1, 128);
+    unitIr.clear();
+    unitIr.setSample (0, 0, 1.0f);
+    convolver.setImpulseResponse (unitIr, true);
+
+    // Process 256 samples of silence: zero stale energy from the pre-swap impulse should leak.
+    juce::AudioBuffer<float> silence (1, 256);
+    silence.clear();
+    convolver.process (silence);
+    CHECK (silence.getMagnitude (0, 256) == 0.0f);
+}

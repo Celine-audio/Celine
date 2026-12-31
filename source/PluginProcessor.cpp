@@ -1,10 +1,12 @@
 #include "PluginProcessor.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
+#include <CelineEngine/Components/Finite.h>
 #include "PluginEditor.h"
 #include "Schematic/ExampleSchematics.h"
 #include "Schematic/ModelLibrary.h"
 #include "PresetLibrary.h"
+#include "dsp/CabinetIrLoader.h"
 
 //==============================================================================
 PluginProcessor::PluginProcessor()
@@ -158,7 +160,8 @@ bool PluginProcessor::isMidiEffect() const
 
 double PluginProcessor::getTailLengthSeconds() const
 {
-    if (! cabinetActive.load (std::memory_order_relaxed))
+    if (! audioEngineEnabled.load (std::memory_order_relaxed)
+        || ! cabinetActive.load (std::memory_order_acquire))
         return 0.0;
 
     const auto rate = atomicSampleRate.load (std::memory_order_relaxed);
@@ -201,13 +204,24 @@ void PluginProcessor::changeProgramName (int index, const juce::String& newName)
 
 SchematicModel::BuildResult PluginProcessor::rebuild()
 {
-    return rebuildAt (oversamplingFactor, nullptr);
+    int pendingLatency = -1;
+    SchematicModel::BuildResult result;
+    {
+        const std::scoped_lock docLock (documentLock);
+        result = rebuildAtLocked (oversamplingFactor, nullptr, pendingLatency);
+    }
+
+    if (pendingLatency >= 0)
+        setLatencySamples (pendingLatency);
+
+    return result;
 }
 
 PluginProcessor::PreparedOversampler PluginProcessor::makeOversampler (int factor) const
 {
     PreparedOversampler prepared;
     prepared.channels = static_cast<size_t> (juce::jlimit (1, 2, getTotalNumOutputChannels()));
+    prepared.maxBlockSize = juce::jmax (1, preparedBlockSize);
 
     if (factor > 1)
     {
@@ -217,7 +231,7 @@ PluginProcessor::PreparedOversampler PluginProcessor::makeOversampler (int facto
         prepared.filters = std::make_unique<juce::dsp::Oversampling<float>> (
             prepared.channels, stages, juce::dsp::Oversampling<float>::filterHalfBandPolyphaseIIR, true, false);
 
-        prepared.filters->initProcessing (static_cast<size_t> (preparedBlockSize));
+        prepared.filters->initProcessing (static_cast<size_t> (prepared.maxBlockSize));
         prepared.filters->reset();
 
         prepared.latency = juce::roundToInt (prepared.filters->getLatencyInSamples());
@@ -226,7 +240,7 @@ PluginProcessor::PreparedOversampler PluginProcessor::makeOversampler (int facto
     return prepared;
 }
 
-void PluginProcessor::installOversamplerNow (PreparedOversampler& fresh, int factor)
+void PluginProcessor::installOversamplerNowLocked (PreparedOversampler& fresh, int factor, int& latencyOut)
 {
     // Swapped under the lock so the audio thread never uses a destroyed oversampler. The
     // old one is freed with `fresh`, off-lock.
@@ -238,21 +252,23 @@ void PluginProcessor::installOversamplerNow (PreparedOversampler& fresh, int fac
         {
             fadingOversampler = std::move (oversampler);
             fadingOversamplerChannels = oversamplerChannels;
+            fadingOversamplerMaxBlockSize = oversamplerMaxBlockSize;
             fadingOwnOversampler = true;
         }
 
         fresh.filters.swap (oversampler);
         oversamplerChannels = fresh.channels;
+        oversamplerMaxBlockSize = fresh.maxBlockSize;
     }
 
     oversamplingFactor = factor;
 
-    // After the swap, so the reported latency matches the running filters.
+    // Published after documentLock is released; zero latency while audio engine is disabled.
     currentLatency.store (fresh.latency, std::memory_order_relaxed);
-    setLatencySamples (fresh.latency);
+    latencyOut = audioEngineEnabled.load (std::memory_order_relaxed) ? fresh.latency : 0;
 }
 
-void PluginProcessor::setAudioEngineEnabled (bool enabled)
+void PluginProcessor::setAudioEngineEnabledLocked (bool enabled, int& latencyOut)
 {
     const bool wasEnabled = audioEngineEnabled.exchange (enabled, std::memory_order_relaxed);
     if (wasEnabled == enabled)
@@ -271,14 +287,34 @@ void PluginProcessor::setAudioEngineEnabled (bool enabled)
             fadingOwnOversampler = false;
             fadeOutRemaining = 0;
             fadeInRemaining = 0;
+
+            for (auto& trace : scopeTraces)
+                trace.live.store (false, std::memory_order_relaxed);
+            inspectedLive.store (false, std::memory_order_release);
         }
 
-        setLatencySamples (0);
+        cabinet.requestClearHistory();
+        resetDspOnNextBlock.store (true, std::memory_order_release);
+        latencyOut = 0;
     }
     else
     {
-        setLatencySamples (currentLatency.load (std::memory_order_relaxed));
+        cabinet.requestClearHistory();
+        resetDspOnNextBlock.store (true, std::memory_order_release);
+        latencyOut = currentLatency.load (std::memory_order_relaxed);
     }
+}
+
+void PluginProcessor::setAudioEngineEnabled (bool enabled)
+{
+    int pendingLatency = -1;
+    {
+        const std::scoped_lock docLock (documentLock);
+        setAudioEngineEnabledLocked (enabled, pendingLatency);
+    }
+
+    if (pendingLatency >= 0)
+        setLatencySamples (pendingLatency);
 }
 
 void PluginProcessor::cancelRebuildFade()
@@ -296,9 +332,53 @@ void PluginProcessor::cancelRebuildFade()
     }
 }
 
-SchematicModel::BuildResult PluginProcessor::rebuildAt (int factor, PreparedOversampler* fresh)
+void PluginProcessor::rebuildFallbackFromBuiltLocked()
 {
-    const std::scoped_lock docLock (documentLock);
+    if (! builtSchematic.isValid() || ! audioEngineEnabled.load (std::memory_order_relaxed))
+        return;
+
+    SchematicModel::Schematic previous;
+    previous.restoreFromValueTree (builtSchematic);
+
+    const auto channelCount = juce::jmax (1, getTotalNumOutputChannels());
+    const double rate = currentSampleRate * oversamplingFactor;
+    auto rebuilt = SchematicModel::buildCircuits (previous, rate, channelCount);
+
+    if (! rebuilt.isValid())
+        return;
+
+    if (rebuilt.controls.size() > static_cast<size_t> (maxLiveControls))
+    {
+        for (auto& circuit : rebuilt.circuits)
+        {
+            for (size_t i = static_cast<size_t> (maxLiveControls); i < rebuilt.controls.size(); ++i)
+                if (const auto* part = previous.findElement (rebuilt.controls[i].primaryElementId()))
+                    rebuilt.controls[i].apply (*circuit, part->getControlPosition());
+
+            circuit->reset();
+        }
+    }
+
+    auto incomingControls = rebuilt.controls;
+    auto incomingProbes = rebuilt.probes;
+    auto incomingCurrentProbes = rebuilt.currentProbes;
+    std::vector<std::unique_ptr<Circuit>> outgoingCircuits;
+
+    {
+        const juce::SpinLock::ScopedLockType lock (circuitLock);
+        outgoingCircuits.swap (circuits);
+        circuits.swap (rebuilt.circuits);
+        controls.swap (incomingControls);
+        probes.swap (incomingProbes);
+        currentProbes.swap (incomingCurrentProbes);
+        prepareScopesLocked (rate);
+    }
+
+    messageControls = rebuilt.controls;
+}
+
+SchematicModel::BuildResult PluginProcessor::rebuildAtLocked (int factor, PreparedOversampler* fresh, int& latencyOut)
+{
     const auto channelCount = juce::jmax (1, getTotalNumOutputChannels());
 
     // The expensive work (stamping, factorising, bias solve) happens here, off-lock, with
@@ -351,7 +431,7 @@ SchematicModel::BuildResult PluginProcessor::rebuildAt (int factor, PreparedOver
         }
 
         if (fresh != nullptr && ! hasRunningCircuit)
-            installOversamplerNow (*fresh, factor);
+            installOversamplerNowLocked (*fresh, factor, latencyOut);
 
         return result;
     }
@@ -404,18 +484,22 @@ SchematicModel::BuildResult PluginProcessor::rebuildAt (int factor, PreparedOver
                 outgoingFilters = std::move (oversampler);
                 oversampler = std::move (fresh->filters);
                 oversamplerChannels = fresh->channels;
+                oversamplerMaxBlockSize = fresh->maxBlockSize;
             }
         }
         else if (circuits.empty())
         {
-            // Nothing playing (first build, or after a failure): no fade out needed.
+            // Nothing playing (first build, re-enable, or after a failure): no fade out needed.
             circuits.swap (result.circuits);
+            if (resetDspOnNextBlock.load (std::memory_order_relaxed))
+                fadeInRemaining = fadeLength;
 
             if (fresh != nullptr)
             {
                 outgoingFilters = std::move (oversampler);
                 oversampler = std::move (fresh->filters);
                 oversamplerChannels = fresh->channels;
+                oversamplerMaxBlockSize = fresh->maxBlockSize;
             }
         }
         else if (fadeOutRemaining > 0)
@@ -436,11 +520,13 @@ SchematicModel::BuildResult PluginProcessor::rebuildAt (int factor, PreparedOver
                 {
                     fadingOversampler = std::move (oversampler);
                     fadingOversamplerChannels = oversamplerChannels;
+                    fadingOversamplerMaxBlockSize = oversamplerMaxBlockSize;
                 }
 
                 fadingOwnOversampler = true;
                 oversampler = std::move (fresh->filters);
                 oversamplerChannels = fresh->channels;
+                oversamplerMaxBlockSize = fresh->maxBlockSize;
             }
         }
         else
@@ -461,8 +547,10 @@ SchematicModel::BuildResult PluginProcessor::rebuildAt (int factor, PreparedOver
             {
                 fadingOversampler = std::move (oversampler);
                 fadingOversamplerChannels = oversamplerChannels;
+                fadingOversamplerMaxBlockSize = oversamplerMaxBlockSize;
                 oversampler = std::move (fresh->filters);
                 oversamplerChannels = fresh->channels;
+                oversamplerMaxBlockSize = fresh->maxBlockSize;
             }
 
             fadeOutRemaining = juce::jmax (1, fadeLength - fadeInRemaining);
@@ -475,6 +563,10 @@ SchematicModel::BuildResult PluginProcessor::rebuildAt (int factor, PreparedOver
         // Swapped with the circuits: probe node names belong to the circuit they came from.
         probes.swap (incomingProbes);
         currentProbes.swap (incomingCurrentProbes);
+
+        // Update scope timing in the same circuitLock critical section so probes and column
+        // timing are never observed out of sync by the audio thread.
+        prepareScopesLocked (rate);
     }
 
     // Message-thread copy updated off-lock so getLiveControls() and adoptControlPositions()
@@ -491,12 +583,10 @@ SchematicModel::BuildResult PluginProcessor::rebuildAt (int factor, PreparedOver
     {
         oversamplingFactor = factor;
 
-        // Report the new latency now; the shift happens under the fade out.
+        // Caller publishes latency outside documentLock so host callbacks cannot deadlock.
         currentLatency.store (fresh->latency, std::memory_order_relaxed);
-        setLatencySamples (engineOn ? fresh->latency : 0);
+        latencyOut = engineOn ? fresh->latency : 0;
     }
-
-    prepareScopes();
 
     // Report controls that don't fit the parameter pool.
     if (static_cast<int> (result.controls.size()) > maxLiveControls)
@@ -611,75 +701,92 @@ SchematicModel::BuildResult PluginProcessor::setOversamplingFactor (int factor)
 {
     factor = normaliseOversamplingFactor (factor);
 
-    // A new factor needs new circuits (the discretisation depends on the timestep). They
-    // swap in with the filters, through the rebuild fade.
-    auto filters = makeOversampler (factor);
-    return rebuildAt (factor, &filters);
+    int pendingLatency = -1;
+    SchematicModel::BuildResult result;
+    {
+        const std::scoped_lock docLock (documentLock);
+        // A new factor needs new circuits (the discretisation depends on the timestep). They
+        // swap in with the filters, through the rebuild fade.
+        auto filters = makeOversampler (factor);
+        result = rebuildAtLocked (factor, &filters, pendingLatency);
+    }
+
+    if (pendingLatency >= 0)
+        setLatencySamples (pendingLatency);
+
+    return result;
 }
 
 void PluginProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
-    if (! std::isfinite (sampleRate) || sampleRate <= 0.0)
+    if (! CircuitComponents::Finite::isFinite (sampleRate) || sampleRate <= 0.0)
         return;
 
-    currentSampleRate = sampleRate;
-    atomicSampleRate.store (sampleRate, std::memory_order_relaxed);
-    preparedBlockSize = juce::jmax (1, samplesPerBlock);
-
-    inputGainSmoother.reset (sampleRate, gainSmoothSeconds);
-    inputGainSmoother.setCurrentAndTargetValue (
-        juce::Decibels::decibelsToGain (inputGainValue->load (std::memory_order_relaxed)));
-
-    outputGainSmoother.reset (sampleRate, gainSmoothSeconds);
-    outputGainSmoother.setCurrentAndTargetValue (
-        juce::Decibels::decibelsToGain (outputGainValue->load (std::memory_order_relaxed)));
-
-    // At the host rate, sized for the longest response at the highest rate. Allocates,
-    // so only here.
-    cabinet.prepare (juce::jmax (1, getTotalNumOutputChannels()), maximumCabinetSamples);
-
-    // prepare() reset the convolver: forget the file so refreshCabinet() reloads it.
-    loadedCabinetFile = juce::File{};
-    cabinetLength.store (0);
-
-    // A file at another rate is resampled again in the background.
-    inputFile.prepare (sampleRate);
-
-    // Swap in directly: audio is stopped, nothing to fade.
+    int pendingLatency = -1;
     {
-        auto filters = makeOversampler (oversamplingFactor);
-        installOversamplerNow (filters, oversamplingFactor);
+        const std::scoped_lock docLock (documentLock);
+
+        currentSampleRate = sampleRate;
+        atomicSampleRate.store (sampleRate, std::memory_order_relaxed);
+        preparedBlockSize = juce::jmax (1, samplesPerBlock);
+
+        inputGainSmoother.reset (sampleRate, gainSmoothSeconds);
+        inputGainSmoother.setCurrentAndTargetValue (
+            juce::Decibels::decibelsToGain (inputGainValue->load (std::memory_order_relaxed)));
+
+        outputGainSmoother.reset (sampleRate, gainSmoothSeconds);
+        outputGainSmoother.setCurrentAndTargetValue (
+            juce::Decibels::decibelsToGain (outputGainValue->load (std::memory_order_relaxed)));
+
+        // At the host rate, sized for the longest response at the highest rate. Allocates,
+        // so only here.
+        cabinet.prepare (juce::jmax (1, getTotalNumOutputChannels()), maximumCabinetSamples);
+
+        // prepare() reset the convolver: forget the file so refreshCabinet() reloads it.
+        loadedCabinetFile = juce::File{};
+        cabinetLength.store (0);
+
+        // A file at another rate is resampled again in the background.
+        inputFile.prepare (sampleRate);
+
+        // Swap in directly: audio is stopped, nothing to fade.
+        {
+            auto filters = makeOversampler (oversamplingFactor);
+            installOversamplerNowLocked (filters, oversamplingFactor, pendingLatency);
+        }
+
+        const auto built = rebuildAtLocked (oversamplingFactor, nullptr, pendingLatency);
+        cancelRebuildFade();
+
+        // If the open drawing has errors, re-discretise the last valid built schematic at the
+        // new rate/channel layout and reload the cabinet wiped by cabinet.prepare().
+        if (! built.isValid())
+        {
+            rebuildFallbackFromBuiltLocked();
+            refreshCabinet();
+        }
+
+        bypassFade.prepare (juce::jmax (1, getTotalNumOutputChannels()), preparedBlockSize,
+                            maximumOversamplingLatency, sampleRate);
+        bypassFade.reset (bypassValue->load (std::memory_order_relaxed) > 0.5f);
     }
 
-    const auto built = rebuild();
-    cancelRebuildFade();
+    if (pendingLatency >= 0)
+        setLatencySamples (pendingLatency);
 
-    // rebuild() refreshes the cabinet on success; if the sheet didn't build, still reload
-    // the cabinet after cabinet.prepare() wiped it so an existing running circuit keeps it.
-    if (! built.isValid())
-        refreshCabinet();
-
-    // After rebuild() fills `probes`; column widths depend on the sample rate.
-    prepareScopes();
-
-    // Sized for the largest latency of any factor. Starts at the current bypass state.
     jassert (getLatencySamples() <= maximumOversamplingLatency);
-
-    bypassFade.prepare (juce::jmax (1, getTotalNumOutputChannels()), preparedBlockSize,
-                        maximumOversamplingLatency, sampleRate);
-    bypassFade.reset (bypassValue->load (std::memory_order_relaxed) > 0.5f);
 }
 
 void PluginProcessor::prepareScopes()
 {
-    // Takes the circuit lock (the audio thread only tries it). Callers must not hold it:
-    // SpinLock isn't recursive.
+    const std::scoped_lock docLock (documentLock);
+    const double rate = currentSampleRate * oversamplingFactor;
     const juce::SpinLock::ScopedLockType lock (circuitLock);
+    prepareScopesLocked (rate);
+}
 
-    // Samples per column at the circuit's actual (oversampled) rate, so the time span
-    // doesn't change with the factor.
-    const auto rate = currentSampleRate * oversamplingFactor;
-
+void PluginProcessor::prepareScopesLocked (double rate)
+{
     const auto count = juce::jmin (static_cast<int> (probes.size()), maxScopes);
 
     for (int i = 0; i < maxScopes; ++i)
@@ -704,7 +811,7 @@ void PluginProcessor::prepareScopes()
     for (int i = 0; i < maxScopes; ++i)
     {
         auto& trace = scopeTraces[static_cast<size_t> (i)];
-        const bool used = i < count;
+        const bool used = i < count && audioEngineEnabled.load (std::memory_order_relaxed);
 
         // No need to zero all 2048 minimum/maximum entries under circuitLock: both the UI
         // and sampleScopes() only read indices within `filled`, which is reset to 0 here.
@@ -732,6 +839,8 @@ void PluginProcessor::prepareScopes()
 
 void PluginProcessor::refreshScopeTiming()
 {
+    const std::scoped_lock docLock (documentLock);
+
     // Resolve every trace element's window from the schematic BEFORE taking circuitLock
     // so we don't scan the schematic while holding the audio spinlock.
     std::array<std::pair<int, double>, maxScopes> windows {};
@@ -743,22 +852,20 @@ void PluginProcessor::refreshScopeTiming()
             windows[static_cast<size_t> (windowCount++)] = { element.id, element.scopeSeconds };
     }
 
-    // Update each probe's time base before prepareScopes reads them. Under the lock: the
-    // audio thread reads this vector.
-    {
-        const juce::SpinLock::ScopedLockType lock (circuitLock);
+    const double rate = currentSampleRate * oversamplingFactor;
 
-        for (auto& probe : probes)
-            for (int i = 0; i < windowCount; ++i)
-                if (windows[static_cast<size_t> (i)].first == probe.elementId)
-                {
-                    probe.windowSeconds = windows[static_cast<size_t> (i)].second;
-                    break;
-                }
-    }
+    // Update each probe's time base and scope geometry under a single circuitLock acquisition.
+    const juce::SpinLock::ScopedLockType lock (circuitLock);
 
-    // Outside the lock: prepareScopes() takes it itself.
-    prepareScopes();
+    for (auto& probe : probes)
+        for (int i = 0; i < windowCount; ++i)
+            if (windows[static_cast<size_t> (i)].first == probe.elementId)
+            {
+                probe.windowSeconds = windows[static_cast<size_t> (i)].second;
+                break;
+            }
+
+    prepareScopesLocked (rate);
 }
 
 void PluginProcessor::setInspectedElement (int elementId) noexcept
@@ -941,60 +1048,10 @@ void PluginProcessor::sampleScopes (Circuit& circuit) noexcept
     }
 }
 
-namespace
-{
-    /** Resamples a response to a new rate, the same way JUCE's convolution loader did, so
-        existing cabinets sound the same. */
-    juce::AudioBuffer<float> resampleTo (const juce::AudioBuffer<float>& source,
-                                         double sourceRate, double destinationRate)
-    {
-        if (sourceRate <= 0.0 || destinationRate <= 0.0
-            || juce::approximatelyEqual (sourceRate, destinationRate))
-            return source;
-
-        const auto ratio = sourceRate / destinationRate;
-
-        juce::AudioBuffer<float> original = source;
-        juce::MemoryAudioSource memory (original, false);
-        juce::ResamplingAudioSource resampler (&memory, false, source.getNumChannels());
-
-        const auto length = juce::roundToInt (juce::jmax (1.0, source.getNumSamples() / ratio));
-
-        resampler.setResamplingRatio (ratio);
-        resampler.prepareToPlay (length, sourceRate);
-
-        juce::AudioBuffer<float> result (source.getNumChannels(), length);
-        resampler.getNextAudioBlock ({ &result, 0, result.getNumSamples() });
-
-        return result;
-    }
-
-    /** Scales a response so its loudest channel has an eighth of unit energy, as
-        juce::dsp::Convolution's Normalise::yes does. */
-    void normalise (juce::AudioBuffer<float>& buffer)
-    {
-        float loudest = 0.0f;
-
-        for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
-        {
-            const auto* samples = buffer.getReadPointer (channel);
-            float sum = 0.0f;
-
-            for (int i = 0; i < buffer.getNumSamples(); ++i)
-                sum += samples[i] * samples[i];
-
-            loudest = juce::jmax (loudest, sum);
-        }
-
-        if (loudest < 1.0e-8f)
-            return;
-
-        buffer.applyGain (0.125f / std::sqrt (loudest));
-    }
-}
-
 juce::String PluginProcessor::refreshCabinet()
 {
+    const std::scoped_lock docLock (documentLock);
+
     // The first Output terminal with something set; it owns the cabinet.
     const SchematicModel::Element* output = nullptr;
 
@@ -1009,15 +1066,20 @@ juce::String PluginProcessor::refreshCabinet()
 
     if (output == nullptr || ! output->cabEnabled || output->cabFile.isEmpty())
     {
-        cabinetActive = false;
-        loadedCabinetFile = juce::File{};
+        cabinetActive.store (false, std::memory_order_release);
+        if (output == nullptr || output->cabFile.isEmpty())
+        {
+            loadedCabinetFile = juce::File{};
+            cabinetLength.store (0, std::memory_order_relaxed);
+        }
         return {};
     }
 
     if (! juce::File::isAbsolutePath (output->cabFile))
     {
-        cabinetActive = false;
+        cabinetActive.store (false, std::memory_order_release);
         loadedCabinetFile = juce::File{};
+        cabinetLength.store (0, std::memory_order_relaxed);
         return "Cab impulse response not found: " + output->cabFile
              + " -- the switch is still on, and audio passes through without it.";
     }
@@ -1026,8 +1088,9 @@ juce::String PluginProcessor::refreshCabinet()
 
     if (! file.existsAsFile())
     {
-        cabinetActive = false;
+        cabinetActive.store (false, std::memory_order_release);
         loadedCabinetFile = juce::File{};
+        cabinetLength.store (0, std::memory_order_relaxed);
 
         // The setting stays on, so the cabinet is used again if the file returns.
         return "Cab impulse response not found: " + file.getFullPathName()
@@ -1045,46 +1108,17 @@ juce::String PluginProcessor::refreshCabinet()
         return {};
     }
 
-    // Read here, so a bad file is an error this function can report.
-    juce::AudioFormatManager formats;
-    formats.registerBasicFormats();
-
-    const std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
-
-    if (reader == nullptr || ! std::isfinite (reader->sampleRate) || reader->sampleRate <= 0.0
-        || reader->numChannels < 1 || reader->lengthInSamples < 1)
+    auto loaded = CabinetIrLoader::loadImpulseResponse (file, currentSampleRate);
+    if (! loaded.ok())
     {
-        cabinetActive = false;
+        cabinetActive.store (false, std::memory_order_release);
         loadedCabinetFile = juce::File{};
-        return file.getFileName() + " is not an audio file this build can read.";
+        cabinetLength.store (0, std::memory_order_relaxed);
+        return loaded.error;
     }
 
-    // Read enough source frames to cover the duration cap at the file's own rate (plus a
-    // small margin for resampling), bounded so a corrupt header cannot allocate gigabytes.
-    const auto maxSourceFrames = juce::jlimit<juce::int64> (
-        maximumCabinetSamples, 65536,
-        (juce::int64) std::ceil ((double) cabinetImpulseSamples * reader->sampleRate / cabinetReferenceRate) + 16);
-
-    juce::AudioBuffer<float> response (juce::jlimit (1, 2, (int) reader->numChannels),
-                                       (int) juce::jmin (reader->lengthInSamples, maxSourceFrames));
-    reader->read (&response, 0, response.getNumSamples(), 0, true, reader->numChannels > 1);
-
-    response = resampleTo (response, reader->sampleRate, currentSampleRate);
-
-    // The tap cap is a duration (2048 taps at 48 kHz), applied after resampling, and
-    // bounded by what the convolver was prepared for.
-    const auto taps = juce::jlimit (1, maximumCabinetSamples,
-                                    juce::roundToInt (cabinetImpulseSamples
-                                                      * currentSampleRate / cabinetReferenceRate));
-
-    if (response.getNumSamples() > taps)
-        response.setSize (response.getNumChannels(), taps, true, true, true);
-
-    // Normalised, matching JUCE's convolver, so levels stay the same.
-    normalise (response);
-
-    cabinet.setImpulseResponse (response, ! wasActive);
-    cabinetLength.store (response.getNumSamples());
+    cabinet.setImpulseResponse (loaded.impulse, ! wasActive);
+    cabinetLength.store (loaded.impulse.getNumSamples(), std::memory_order_relaxed);
 
     loadedCabinetFile = file;
     cabinetActive.store (true, std::memory_order_release);
@@ -1315,6 +1349,22 @@ void PluginProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     BlockState state;
     state.bypassed = bypassValue->load (std::memory_order_relaxed) > 0.5f;
 
+    // After re-enabling the audio engine, keep output silent until the rebuilt circuit is
+    // installed, then flush stale oversampler and dry-delay state before resuming cleanly.
+    if (resetDspOnNextBlock.load (std::memory_order_acquire))
+    {
+        if (! circuitReady)
+        {
+            buffer.clear();
+            return;
+        }
+
+        if (oversampler != nullptr)
+            oversampler->reset();
+        bypassFade.reset (state.bypassed);
+        resetDspOnNextBlock.store (false, std::memory_order_relaxed);
+    }
+
     if (circuitReady)
     {
         state.mode = static_cast<ChannelMode> (channelModeParameter->getIndex());
@@ -1359,13 +1409,19 @@ void PluginProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     // The latency the host compensates for, matched by the bypass dry path.
     const auto latency = currentLatency.load (std::memory_order_relaxed);
 
+    const int maxSafeBlock = juce::jmax (1, juce::jmin (preparedBlockSize, bypassFade.getMaxBlockSize()));
+
     for (int start = 0, count = 0; start < numSamples; start += count)
     {
         // During a rebuild fade out: the old circuit, cut so the piece ends where silence
         // begins.
         const bool outgoing = circuitReady && fadeOutRemaining > 0;
+        const bool useFadingFilters = outgoing && fadingOwnOversampler;
+        const int filterBlockCap = circuitReady
+                                       ? (useFadingFilters ? fadingOversamplerMaxBlockSize : oversamplerMaxBlockSize)
+                                       : maxSafeBlock;
 
-        count = juce::jmin (preparedBlockSize, numSamples - start);
+        count = juce::jmin (juce::jmin (maxSafeBlock, juce::jmax (1, filterBlockCap)), numSamples - start);
 
         if (outgoing)
             count = juce::jmin (count, fadeOutRemaining);
@@ -1392,7 +1448,6 @@ void PluginProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         applySmoothedGain (view, inputGainSmoother);
 
         auto& set = outgoing ? fadingCircuits : circuits;
-        const bool useFadingFilters = outgoing && fadingOwnOversampler;
         auto* filters = useFadingFilters ? fadingOversampler.get() : oversampler.get();
         const auto filterChannels = useFadingFilters ? fadingOversamplerChannels : oversamplerChannels;
 
@@ -1467,64 +1522,80 @@ juce::ValueTree PluginProcessor::createDocument()
     return document;
 }
 
+bool PluginProcessor::restoreDocumentLocked (const juce::ValueTree& document, int& latencyOut)
+{
+    // Every load route goes through here; anything that isn't ours is refused.
+    if (! document.hasType (documentType))
+        return false;
+
+    const auto drawing = document.getChildWithName ("SCHEMATIC");
+
+    if (! drawing.isValid())
+        return false;
+
+    // Older sheets may carry removed options (capacitance, Early effect, Newton
+    // prediction, fastMath switches); they are ignored.
+
+    // Set before rebuilding, so the circuits are built at the right rate.
+    const int documentFactor = normaliseOversamplingFactor (static_cast<int> (document.getProperty ("oversampling", 1)));
+    auto documentFilters = makeOversampler (documentFactor);
+
+    if (const auto parameters = document.getChildWithName (apvts.state.getType()); parameters.isValid())
+        apvts.replaceState (parameters.createCopy());
+
+    schematic.restoreFromValueTree (drawing);
+
+    // Kept aside and restored after this rebuild, so the editor's next rebuild still
+    // reports them.
+    auto pending = schematic.takeLoadWarnings();
+    auto pendingNotes = schematic.takeLoadNotes();
+
+    // Only a document from a newer build is flagged; the editor reports it (see
+    // PluginEditor::schematicChangedExternally()).
+    const auto saved = document.getProperty (documentVersionProperty, "").toString();
+    documentFromNewerBuild = saved.isNotEmpty() && compareVersions (saved, getBuildVersion()) > 0;
+
+    // Through the rebuild fade, so restoring while playing doesn't pop.
+    const auto built = rebuildAtLocked (documentFactor, &documentFilters, latencyOut);
+
+    for (const auto& warning : pending)
+        schematic.addLoadWarning (warning);
+
+    for (const auto& note : pendingNotes)
+        schematic.addLoadNote (note);
+
+    // The restored parameters are the truth; make the parts agree and keep builtSchematic in sync.
+    adoptControlPositions();
+    if (built.isValid())
+        builtSchematic = schematic.toValueTree();
+
+    // A bare document (without host-state preset metadata) clears the loaded preset
+    // fields; setStateInformation() passes a document with "presetName" set.
+    if (! document.hasProperty ("presetName"))
+    {
+        presetName.clear();
+        presetIsFactory = false;
+        presetModified = false;
+        presetFile = juce::File{};
+    }
+
+    return true;
+}
+
 bool PluginProcessor::restoreDocument (const juce::ValueTree& document)
 {
+    int pendingLatency = -1;
+    bool restored = false;
     {
         const std::scoped_lock docLock (documentLock);
-
-        // Every load route goes through here; anything that isn't ours is refused.
-        if (! document.hasType (documentType))
-            return false;
-
-        const auto drawing = document.getChildWithName ("SCHEMATIC");
-
-        if (! drawing.isValid())
-            return false;
-
-        // Older sheets may carry removed options (capacitance, Early effect, Newton
-        // prediction, fastMath switches); they are ignored.
-
-        // Set before rebuilding, so the circuits are built at the right rate.
-        const int documentFactor = normaliseOversamplingFactor (static_cast<int> (document.getProperty ("oversampling", 1)));
-        auto documentFilters = makeOversampler (documentFactor);
-
-        if (const auto parameters = document.getChildWithName (apvts.state.getType()); parameters.isValid())
-            apvts.replaceState (parameters);
-
-        schematic.restoreFromValueTree (drawing);
-
-        // Kept aside and restored after this rebuild, so the editor's next rebuild still
-        // reports them.
-        auto pending = schematic.takeLoadWarnings();
-        auto pendingNotes = schematic.takeLoadNotes();
-
-        // Only a document from a newer build is flagged; the editor reports it (see
-        // PluginEditor::schematicChangedExternally()).
-        const auto saved = document.getProperty (documentVersionProperty, "").toString();
-        documentFromNewerBuild = saved.isNotEmpty() && compareVersions (saved, getBuildVersion()) > 0;
-
-        // Through the rebuild fade, so restoring while playing doesn't pop.
-        rebuildAt (documentFactor, &documentFilters);
-
-        for (const auto& warning : pending)
-            schematic.addLoadWarning (warning);
-
-        for (const auto& note : pendingNotes)
-            schematic.addLoadNote (note);
-
-        // The restored parameters are the truth; make the parts agree.
-        adoptControlPositions();
-
-        // A bare document (without host-state preset metadata) clears the loaded preset
-        // fields; setStateInformation() passes a document with "presetName" set.
-        if (! document.hasProperty ("presetName"))
-        {
-            presetName.clear();
-            presetIsFactory = false;
-            presetModified = false;
-            presetFile = juce::File{};
-        }
+        restored = restoreDocumentLocked (document, pendingLatency);
     }
+
+    if (! restored)
+        return false;
+
+    if (pendingLatency >= 0)
+        setLatencySamples (pendingLatency);
 
     // Tell an open editor to reload, outside documentLock so the callback cannot deadlock.
     // Copied under lock so ~PluginEditor() cannot clear the std::function concurrently with
@@ -1590,14 +1661,15 @@ void PluginProcessor::setStateInformation (const void* data, int sizeInBytes)
         if (! document.hasType (documentType) || ! document.getChildWithName ("SCHEMATIC").isValid())
             return;
 
+        int pendingLatency = -1;
+        bool restored = false;
         {
             const std::scoped_lock docLock (documentLock);
 
             if (document.hasProperty ("editorWidth"))
-            {
                 editorWidth = juce::jlimit (640, 4096, static_cast<int> (document["editorWidth"]));
+            if (document.hasProperty ("editorHeight"))
                 editorHeight = juce::jlimit (480, 2160, static_cast<int> (document["editorHeight"]));
-            }
 
             if (document.hasProperty ("presetName"))
             {
@@ -1610,12 +1682,26 @@ void PluginProcessor::setStateInformation (const void* data, int sizeInBytes)
             }
 
             if (document.hasProperty ("audioEngineEnabled"))
-                setAudioEngineEnabled (static_cast<bool> (document["audioEngineEnabled"]));
+                setAudioEngineEnabledLocked (static_cast<bool> (document["audioEngineEnabled"]), pendingLatency);
             else
-                setAudioEngineEnabled (true);
+                setAudioEngineEnabledLocked (true, pendingLatency);
+
+            restored = restoreDocumentLocked (document, pendingLatency);
         }
 
-        restoreDocument (document);
+        if (pendingLatency >= 0)
+            setLatencySamples (pendingLatency);
+
+        if (restored)
+        {
+            std::function<void()> callback;
+            {
+                const std::scoped_lock lock (schematicReplacedLock);
+                callback = onSchematicReplaced;
+            }
+            if (callback != nullptr)
+                callback();
+        }
     }
 }
 

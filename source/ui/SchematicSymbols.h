@@ -48,9 +48,6 @@ namespace Celine
         bool live = false;
     };
 
-    /** Fetches a scope's trace by element id. False if there is none. */
-    using ScopeReader = std::function<bool (int elementId, ScopeReading& out)>;
-
     /** The vertical range a trace was drawn with, returned so callers label the axis with
         the same numbers. */
     struct ScopeScale

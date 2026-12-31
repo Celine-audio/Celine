@@ -292,10 +292,9 @@ namespace Celine
             TestPage& page;
         };
 
-        OperatingPointWatch operatingPointWatch { *this };
-
         /** The knobs the last analysis was made with. */
         std::vector<float> analysedPositions;
+        void syncOperatingPointWatch();
         void finished (std::shared_ptr<const Bench::Result> r, Tab tab, uint64_t generation);
         void showTab (Tab);
         void refreshReadouts();
@@ -374,6 +373,9 @@ namespace Celine
         juce::Rectangle<int> magHeader, phaseHeader, harmHeader;
         juce::Rectangle<int> opKpiBar, opDevicesPane, opDevicesHeader, opNodesPane, opNodesHeader, opInspectorArea;
         std::array<juce::Rectangle<int>, 5> settingRows;
+
+        /** Declared last so the timer stops before any child or state is destroyed. */
+        OperatingPointWatch operatingPointWatch { *this };
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TestPage)
     };

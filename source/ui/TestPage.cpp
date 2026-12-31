@@ -2,6 +2,7 @@
 #include "KnobPositions.h"
 
 #include "PluginLookAndFeel.h"
+#include <CelineEngine/Components/Finite.h>
 #include <CelineUI/Theme.h>
 
 #include <cmath>
@@ -278,7 +279,7 @@ namespace Celine
     float BenchPlot::yFor (double value) const
     {
         const auto area = plotArea();
-        return area.getY() + area.getHeight() * static_cast<float> ((high - value) / (high - low));
+        return area.getY() + area.getHeight() * static_cast<float> ((high - value) / juce::jmax (1.0e-12, high - low));
     }
 
     void BenchPlot::fitRange()
@@ -304,7 +305,7 @@ namespace Celine
             const auto widen = [this] (const Bench::Result& r)
             {
                 for (const auto degrees : r.phaseDegrees)
-                    if (std::isfinite (degrees))
+                    if (CircuitComponents::Finite::isFinite (degrees))
                     {
                         low = std::min (low, std::floor (degrees / 90.0) * 90.0);
                         high = std::max (high, std::ceil (degrees / 90.0) * 90.0);
@@ -331,7 +332,7 @@ namespace Celine
                     break;
 
                 for (const auto v : r.levelDb[n])
-                    if (std::isfinite (v))
+                    if (CircuitComponents::Finite::isFinite (v))
                     {
                         lowest = std::min (lowest, v);
                         highest = std::max (highest, v);
@@ -460,7 +461,7 @@ namespace Celine
 
             for (size_t i = 0; i < values.size() && i < r.frequencies.size(); ++i)
             {
-                if (! std::isfinite (values[i]))
+                if (! CircuitComponents::Finite::isFinite (values[i]))
                 {
                     drawing = false;
                     continue;
@@ -486,9 +487,9 @@ namespace Celine
             size_t lastIdx = 0;
             juce::Point<float> lastPt;
 
-            for (size_t i = 0; i < values.size(); ++i)
+            for (size_t i = 0; i < values.size() && i < result->frequencies.size(); ++i)
             {
-                if (! std::isfinite (values[i]))
+                if (! CircuitComponents::Finite::isFinite (values[i]))
                 {
                     drawing = false;
                     continue;
@@ -549,7 +550,7 @@ namespace Celine
 
             const auto dot = [&] (double value, juce::Colour colour)
             {
-                if (std::isfinite (value))
+                if (CircuitComponents::Finite::isFinite (value))
                 {
                     g.setColour (colour);
                     g.fillEllipse (x - 3.5f, yFor (value) - 3.5f, 7.0f, 7.0f);
@@ -684,7 +685,7 @@ namespace Celine
 
         const auto font = Ui::spaced (Ui::medium (6.8f), 1.1f);
         auto cols = hdr.reduced (12.0f, 0.0f);
-        if (viewport.isVerticalScrollBarShown())
+        if (viewport.getVerticalScrollBar().isVisible())
             cols.removeFromRight (static_cast<float> (viewport.getScrollBarThickness()));
 
         if (mode == Mode::nodes)
@@ -788,9 +789,24 @@ namespace Celine
 
     int OperatingPointTable::Content::rowAt (int y) const
     {
+        if (y < 0 || result == nullptr || ! result->ok())
+            return -1;
+
         const int rowH = mode == Mode::nodes ? opNodeRowHeight : opDeviceRowHeight;
-        const int row = y >= 0 ? y / rowH : -1;
-        return onSheetAt (row).empty() ? -1 : row;
+        const int row = y / rowH;
+
+        if (mode == Mode::nodes)
+            return juce::isPositiveAndBelow (row, static_cast<int> (result->nodes.size())) ? row : -1;
+
+        if (! warningsOnly)
+            return juce::isPositiveAndBelow (row, static_cast<int> (result->devices.size())) ? row : -1;
+
+        int shown = 0;
+        for (const auto& d : result->devices)
+            if (d.warning && shown++ == row)
+                return row;
+
+        return -1;
     }
 
     void OperatingPointTable::Content::report()
@@ -1178,7 +1194,7 @@ namespace Celine
         liveToggle.setTooltip ("Automatically update this tab when knobs, settings, or the schematic change");
         liveToggle.onClick = [this] { setLive (! isLive()); };
         addChildComponent (liveToggle);
-        operatingPointWatch.startTimerHz (15);
+        syncOperatingPointWatch();
 
         for (auto* plot : { &magnitude, &phase, &harmonics })
         {
@@ -1284,11 +1300,13 @@ namespace Celine
 
     TestPage::~TestPage()
     {
+        operatingPointWatch.stopTimer();
         stop();
     }
 
     void TestPage::stop()
     {
+        operatingPointWatch.stopTimer();
         ++runGeneration;
         if (runner != nullptr)
         {
@@ -1298,6 +1316,20 @@ namespace Celine
 
         waveformView.stop();
         stopTimer();
+    }
+
+    void TestPage::syncOperatingPointWatch()
+    {
+        const bool shouldRun = isVisible() && isLive() && tab == Tab::operatingPoint;
+        if (shouldRun)
+        {
+            if (! operatingPointWatch.isTimerRunning())
+                operatingPointWatch.startTimerHz (15);
+        }
+        else
+        {
+            operatingPointWatch.stopTimer();
+        }
     }
 
     void TestPage::clearSweep()
@@ -1498,6 +1530,7 @@ namespace Celine
 
     void TestPage::visibilityChanged()
     {
+        syncOperatingPointWatch();
         // Coming into view from DESIGN, where the circuit may have been rebuilt.
         if (isVisible())
             refreshLiveTab();
@@ -1512,6 +1545,8 @@ namespace Celine
     {
         processorRef.benchLive = shouldBeLive;
         liveToggle.setToggleState (shouldBeLive, juce::dontSendNotification);
+        syncOperatingPointWatch();
+        waveformView.syncKnobWatch();
 
         // Switched on, the tab shown catches up with the sheet and the knobs at once.
         if (shouldBeLive && tab == Tab::operatingPoint)
@@ -1559,8 +1594,11 @@ namespace Celine
 
     void TestPage::timerCallback()
     {
-        status = "MEASURING " + juce::String (juce::roundToInt (progress.load() * 100.0f)) + "%";
-        repaint (statusArea);
+        if (tab == Tab::sweep || tab == Tab::hammerstein)
+        {
+            status = "MEASURING " + juce::String (juce::roundToInt (progress.load() * 100.0f)) + "%";
+            repaint (statusArea);
+        }
     }
 
     void TestPage::finished (std::shared_ptr<const Bench::Result> r, Tab measured, uint64_t generation)
@@ -1658,6 +1696,7 @@ namespace Celine
         const bool isOp = tab == Tab::operatingPoint;
 
         runButton.setButtonText (isOp ? "ANALYSE" : "RUN");
+        runButton.setEnabled (isOp || isWave || runner == nullptr);
 
         for (auto* box : { &levelBox, &fromBox, &toBox, &lengthBox })
             box->setVisible (isSweep || isHarm);
@@ -1668,9 +1707,11 @@ namespace Celine
 
         unitChooser.setVisible (! isOp);
 
-        // Unless a measurement is under way, which says how far it has got.
-        if (runner == nullptr)
+        // Unless a sweep measurement is under way on a sweep tab, show this tab's status.
+        if (runner == nullptr || isOp || isWave)
             refreshStatus();
+        else
+            timerCallback();
 
         // Nothing is pointed out on the sheet but from the operating point's tables.
         if (! isOp && onHighlight != nullptr)
@@ -1708,6 +1749,7 @@ namespace Celine
 
         // In Live mode, worked out on first sight, and again for a rebuild or knobs turned
         // since.
+        syncOperatingPointWatch();
         refreshLiveTab();
 
         // The inspector shows only on the operating point's tab.
@@ -2120,17 +2162,19 @@ namespace Celine
 
         // SWEEP reads the latest run while it is shown; the saved ones read in their rows.
         const bool liveRead = isHarm || responsesPanel.isLiveShown();
+        const bool hasSweepAxis = ! isHarm && ((result != nullptr && result->ok()) || magnitude.getOverlayCount() > 0);
+        const bool hasHarmResult = isHarm && result != nullptr && result->ok();
 
-        if (result != nullptr && result->ok() && hz > 0.0)
+        if ((hasSweepAxis || hasHarmResult) && hz > 0.0)
         {
             Ui::drawReadout (g, r.removeFromTop (20.0f), "FREQ", hzText (hz), Theme::phInk());
 
-            if (! isHarm && liveRead)
+            if (! isHarm && liveRead && result != nullptr && result->ok())
             {
                 Ui::drawReadout (g, r.removeFromTop (20.0f), "MAG", Bench::formatDb (result->levelAt (1, hz)), Theme::accent());
                 Ui::drawReadout (g, r.removeFromTop (20.0f), "PHASE", Bench::formatDegrees (result->phaseAt (hz)), Theme::accent());
             }
-            else if (isHarm)
+            else if (hasHarmResult)
             {
                 const double h1Db = result->levelAt (1, hz);
                 double harmPower = 0.0;
@@ -2143,7 +2187,7 @@ namespace Celine
                     const double v = result->levelAt (n, hz);
                     Ui::drawReadout (g, r.removeFromTop (18.0f), "H" + juce::String (n), Bench::formatDb (v), BenchPlot::colourFor (n));
 
-                    if (n >= 2 && std::isfinite (v) && std::isfinite (h1Db))
+                    if (n >= 2 && CircuitComponents::Finite::isFinite (v) && CircuitComponents::Finite::isFinite (h1Db))
                         harmPower += std::pow (10.0, (v - h1Db) / 10.0);
                 }
 

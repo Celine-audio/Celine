@@ -170,8 +170,6 @@ namespace OfflineRender
         table row index, and its most recent render outcome. */
     struct BatchEntry
     {
-        enum class State { queued, running, done, failed, cancelled };
-
         juce::String name;        ///< Short display title in the Outputs list
         juce::String fileStem;    ///< Complete filename stem: <Schematic|Custom> - <Knobs> - <IN/OUT>
         juce::String settingsTag; ///< Settings portion: <Knobs> - <IN/OUT> (or just <IN/OUT>)
@@ -180,7 +178,6 @@ namespace OfflineRender
         double inputGainDb = 0.0;
         double outputGainDb = 0.0;
         size_t sourceRowIndex = 0;
-        State state = State::queued;
         std::shared_ptr<const Result> result;
     };
 
@@ -243,7 +240,6 @@ namespace OfflineRender
         std::vector<TableRow> tableRows;
         bool matrixEditedByUser = false;
         int selectedRowIndex = 0;
-        int selectedRunIndex = 0;
         int selectedOutputIndex = 0;
     };
 
@@ -269,6 +265,10 @@ namespace OfflineRender
     juce::File appendSettingsToFile(const juce::File& chosenFile,
                                     const juce::String& settingsTag,
                                     OutputFormat format);
+
+    /** Formats a sanitised output filename (`<stem>.<ext>`) purely in memory without
+        touching the filesystem or current working directory. */
+    juce::String formatOutputFileName(const juce::String& rawStem, OutputFormat format);
 
     /** Builds a unique output file inside `outputDirectory` from an already-formatted stem
         (such as `<Schematic|Custom> - <Knobs> - <IN/OUT>`), deduplicating case-insensitively. */
@@ -299,9 +299,6 @@ namespace OfflineRender
     /** Formats a live control's [0..1] position for display in a table cell (pots as 0..10,
         2-pos switches as ON/OFF, multi-pos switches as 1..N). */
     juce::String formatControlValueForCell(const SchematicModel::LiveControl& control, float position);
-
-    /** Formats a dB gain value concisely for a table cell ("0", "+6", "-3.5"). */
-    juce::String formatGainForCell(double db);
 
     /** Expands one TableRow into concrete BatchEntry render jobs (Cartesian product across
         columns). Caps expansion at `maxRunsPerRow` to guard against accidental huge grids. */
@@ -345,12 +342,6 @@ namespace OfflineRender
 
     /** Decodes metadata and a compact waveform overview of `file`. Safe on any thread. */
     SourceInfo inspectAudioFile(const juce::File& file, std::function<bool()> shouldStop = {});
-
-    /** Suggests a clean default output filename like `<stem>_<preset>.<ext>`. */
-    juce::File suggestOutputFile(const juce::File& inputFile,
-                                 const juce::File& preferredDirectory,
-                                 const juce::String& circuitName,
-                                 OutputFormat format);
 
     /** Renders `inputFile` through a fresh build of `schematic` (with `positions` applied as
         in Bench::setControls) into `outputFile`.

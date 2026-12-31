@@ -922,6 +922,146 @@ TEST_CASE ("OfflineRender parses numeric ranges, switch specs, and matrix Cartes
 }
 
 //==============================================================================
+TEST_CASE ("OfflineRender regressions: post-control DC settle, batch input protection, long stems, NaN input, parser limits", "[render]")
+{
+    ScopedTempDir tmp;
+    constexpr double rate = 48000.0;
+    constexpr int frames = 1024;
+
+    // 1. Potentiometer on a DC rail (9 V -> pot -> gnd, wiper -> Output): changing the pot
+    //    away from 0.5 must re-solve DC operating point & output offset so silence renders at 0 V.
+    {
+        using namespace SchematicModel;
+        Schematic dcSheet;
+        const int inId = dcSheet.addElement (ElementType::Input, 0, 0);
+        const int rInId = dcSheet.addElement (ElementType::Resistor, 4, 0);
+        const int gnd1Id = dcSheet.addElement (ElementType::Ground, 6, 4);
+        const int vId = dcSheet.addElement (ElementType::VoltageSource, 12, 4);
+        const int gnd2Id = dcSheet.addElement (ElementType::Ground, 12, 10);
+        const int potId = dcSheet.addElement (ElementType::Potentiometer, 18, 4);
+        const int gnd3Id = dcSheet.addElement (ElementType::Ground, 18, 10);
+        const int outId = dcSheet.addElement (ElementType::Output, 24, 4);
+
+        auto* rIn = dcSheet.findElement (rInId);
+        rIn->value = 100000.0;
+        rIn->orientation = 3;
+        auto* v = dcSheet.findElement (vId);
+        v->value = 9.0;
+        auto* pot = dcSheet.findElement (potId);
+        pot->value = 10000.0;
+        pot->setControlPosition (0.5f);
+
+        dcSheet.addWire (dcSheet.findElement (inId)->getPinPosition (0), rIn->getPinPosition (0));
+        dcSheet.addWire (rIn->getPinPosition (1), dcSheet.findElement (gnd1Id)->getPinPosition (0));
+        dcSheet.addWire (v->getPinPosition (0), pot->getPinPosition (0));
+        dcSheet.addWire (v->getPinPosition (1), dcSheet.findElement (gnd2Id)->getPinPosition (0));
+        dcSheet.addWire (pot->getPinPosition (1), dcSheet.findElement (outId)->getPinPosition (0));
+        dcSheet.addWire (pot->getPinPosition (2), dcSheet.findElement (gnd3Id)->getPinPosition (0));
+
+        juce::AudioBuffer<float> silence (1, frames);
+        silence.clear();
+        const auto silentWav = writeWav (tmp.dir.getChildFile ("silence.wav"), silence, rate);
+        const auto outWav = tmp.dir.getChildFile ("dc_settled.wav");
+
+        OfflineRender::Settings s;
+        s.format = OfflineRender::OutputFormat::wav32f;
+        s.channelLayout = OfflineRender::ChannelLayout::left;
+        s.oversamplingFactor = 1;
+        s.applyGains = false;
+        s.includeCabinet = false;
+
+        // Pass pot position 0.2 (different from initial 0.5 used during buildCircuits):
+        const auto res = OfflineRender::render (dcSheet, { 0.2f }, silentWav, outWav, s);
+        INFO ("error: " << res.error);
+        REQUIRE (res.ok());
+        double r = 0.0;
+        int bits = 0;
+        const auto decoded = readAudio (outWav, r, bits);
+        CHECK (decoded.getMagnitude (0, frames) < 1.0e-4f);
+    }
+
+    // 2. Batch render targeting inputFile's own folder must never overwrite inputFile.
+    {
+        const auto sheet = makeHalfDivider();
+        juce::AudioBuffer<float> buf (1, frames);
+        for (int i = 0; i < frames; ++i)
+            buf.setSample (0, i, 0.25f * std::sin (2.0f * std::numbers::pi_v<float> * 440.0f * static_cast<float> (i) / static_cast<float> (rate)));
+
+        const auto stem = juce::String ("Take - IN0dBFS OUT0dBFS");
+        const auto inFile = writeWav (tmp.dir.getChildFile (stem + ".wav"), buf, rate);
+        const auto origSize = inFile.getSize();
+
+        OfflineRender::Settings s;
+        s.format = OfflineRender::OutputFormat::wav32f;
+        s.channelLayout = OfflineRender::ChannelLayout::left;
+        s.oversamplingFactor = 1;
+        s.includeCabinet = false;
+
+        OfflineRender::BatchEntry entry;
+        entry.name = "Take";
+        entry.fileStem = stem;
+        const auto batch = OfflineRender::renderBatch (sheet, inFile, tmp.dir, s, { entry });
+        REQUIRE (batch.ok());
+        REQUIRE (batch.itemResults.size() == 1);
+        CHECK (batch.itemResults[0].outputFile != inFile);
+        CHECK (batch.itemResults[0].outputFile.getFileName() == stem + " (2).wav");
+        CHECK (inFile.getSize() == origSize);
+    }
+
+    // 3. Long stems are safely truncated under filesystem component limits and never start with '.'.
+    {
+        const juce::String hugeLabel = "." + juce::String::repeatedString ("A", 300);
+        const auto formatted = OfflineRender::formatOutputFileName (hugeLabel, OfflineRender::OutputFormat::wav24);
+        CHECK_FALSE (formatted.startsWithChar ('.'));
+        CHECK (formatted.endsWith (".wav"));
+        CHECK (formatted.getNumBytesAsUTF8() <= 215);
+
+        std::set<juce::String> used;
+        const auto uniq = OfflineRender::uniqueOutputFileFromStem (tmp.dir, hugeLabel, OfflineRender::OutputFormat::aiff24, used);
+        CHECK_FALSE (uniq.getFileName().startsWithChar ('.'));
+        CHECK (uniq.getFileName().getNumBytesAsUTF8() <= 220);
+    }
+
+    // 4. Non-finite samples in float input WAV are sanitised cleanly without poisoning output.
+    {
+        const auto sheet = makeHalfDivider();
+        juce::AudioBuffer<float> bad (1, frames);
+        bad.clear();
+        bad.setSample (0, 10, std::numeric_limits<float>::quiet_NaN());
+        bad.setSample (0, 20, std::numeric_limits<float>::infinity());
+        bad.setSample (0, 30, 0.5f);
+        const auto badWav = writeWav (tmp.dir.getChildFile ("nan_in.wav"), bad, rate);
+        const auto outWav = tmp.dir.getChildFile ("nan_out.wav");
+
+        OfflineRender::Settings s;
+        s.format = OfflineRender::OutputFormat::wav32f;
+        s.channelLayout = OfflineRender::ChannelLayout::left;
+        s.oversamplingFactor = 1;
+        s.applyGains = false;
+        s.includeCabinet = false;
+
+        const auto res = OfflineRender::render (sheet, {}, badWav, outWav, s);
+        REQUIRE (res.ok());
+        double r = 0.0;
+        int bits = 0;
+        const auto decoded = readAudio (outWav, r, bits);
+        bool allFinite = true;
+        for (int i = 0; i < decoded.getNumSamples(); ++i)
+            if (! std::isfinite (decoded.getSample (0, i)))
+                allFinite = false;
+        CHECK (allFinite);
+        CHECK (decoded.getSample (0, 30) == Catch::Approx (0.25f).margin (0.01f));
+    }
+
+    // 5. Parser caps: huge step count and repeated switch ALL fail cleanly without UB or OOM.
+    {
+        CHECK_FALSE (OfflineRender::parseNumericRangeSpec ("0-10-0.00000001", 0.0, 10.0, 5.0).ok());
+        const juce::String spam = juce::String::repeatedString ("ALL,", 80);
+        CHECK_FALSE (OfflineRender::parseSwitchSpec (spam, 2, 0).ok());
+    }
+}
+
+//==============================================================================
 TEST_CASE ("RenderPage parameter matrix edits, expands ranges, validates, and resets on sheet load", "[render][plugin][ui]")
 {
     runWithinPluginEditor ([] (PluginProcessor& plugin)
@@ -1340,6 +1480,98 @@ TEST_CASE ("RenderPage matrix focus survives DBU switch without crashing and unf
     juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
     CHECK_FALSE (editors[0]->hasKeyboardFocus (true));
     CHECK (editors[1]->hasKeyboardFocus (true));
+}
+
+//==============================================================================
+TEST_CASE ("Switching from a user preset to a factory preset updates RenderPage labels and output filenames", "[plugin][render][ui]")
+{
+    ScopedTempDir tmp;
+
+    runWithinPluginEditor ([&] (PluginProcessor& plugin)
+    {
+        auto* editor = dynamic_cast<PluginEditor*> (plugin.getActiveEditor());
+        REQUIRE (editor != nullptr);
+        editor->setSize (1280, 840);
+
+        Celine::WorkflowTabs* tabs = nullptr;
+        Celine::RenderPage* renderPage = nullptr;
+        std::function<void (juce::Component&)> walk = [&] (juce::Component& c)
+        {
+            if (auto* t = dynamic_cast<Celine::WorkflowTabs*> (&c)) tabs = t;
+            if (auto* r = dynamic_cast<Celine::RenderPage*> (&c)) renderPage = r;
+            for (auto* child : c.getChildren()) walk (*child);
+        };
+        walk (*editor);
+        REQUIRE (tabs != nullptr);
+        REQUIRE (renderPage != nullptr);
+
+        tabs->setWorkflow (Celine::Workflow::render, juce::sendNotificationSync);
+        editor->resized();
+
+        // Save and load a user preset file first.
+        const auto userFile = tmp.dir.getChildFile ("My Custom Pedal.celsch");
+        {
+            SchematicModel::Examples::load (plugin.getSchematic(), 0);
+            const auto xml = plugin.createDocument().createXml();
+            REQUIRE (xml != nullptr);
+            REQUIRE (xml->writeTo (userFile));
+        }
+
+        REQUIRE (editor->loadPresetFile (userFile));
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (40);
+
+        const auto findFirstLabelPlaceholder = [&] () -> juce::String
+        {
+            juce::TextEditor* found = nullptr;
+            std::function<void (juce::Component&)> findEd = [&] (juce::Component& c)
+            {
+                if (found != nullptr) return;
+                if (auto* ed = dynamic_cast<juce::TextEditor*> (&c)) { found = ed; return; }
+                for (auto* child : c.getChildren()) findEd (*child);
+            };
+            findEd (*renderPage);
+            return found != nullptr ? found->getTextToShowWhenEmpty() : juce::String();
+        };
+
+        const auto findOutputFileTooltip = [&] () -> juce::String
+        {
+            juce::String found;
+            std::function<void (juce::Component&)> findTip = [&] (juce::Component& c)
+            {
+                if (found.isNotEmpty()) return;
+                if (auto* tc = dynamic_cast<juce::TooltipClient*> (&c))
+                {
+                    const auto tip = tc->getTooltip();
+                    if (tip.endsWithIgnoreCase (".wav"))
+                    {
+                        found = tip;
+                        return;
+                    }
+                }
+                for (auto* child : c.getChildren()) findTip (*child);
+            };
+            findTip (*renderPage);
+            return found;
+        };
+
+        CHECK (plugin.presetName == "My Custom Pedal");
+        CHECK (findFirstLabelPlaceholder() == "My Custom Pedal");
+        CHECK (findOutputFileTooltip().startsWith ("My Custom Pedal - "));
+
+        // Now switch directly to a factory preset while on RENDER.
+        const auto factoryNames = SchematicModel::Examples::getNames();
+        REQUIRE (factoryNames.size() >= 2);
+        const int targetIndex = 1;
+        const auto expectedFactory = factoryNames[targetIndex];
+
+        editor->loadFactoryPreset (targetIndex);
+
+        CHECK (plugin.presetName == expectedFactory);
+        CHECK (editor->getLoadedPresetName() == expectedFactory);
+        CHECK (editor->isFactoryPresetLoaded());
+        CHECK (findFirstLabelPlaceholder() == expectedFactory);
+        CHECK (findOutputFileTooltip().startsWith (expectedFactory + " - "));
+    });
 }
 
 //==============================================================================

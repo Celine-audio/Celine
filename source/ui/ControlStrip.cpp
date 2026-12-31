@@ -281,18 +281,41 @@ namespace Celine
         }
     }
 
-    void ControlStrip::showValueBelow(juce::Slider& slider, std::function<juce::String(double)> format,
-                                      std::function<double(const juce::String&)> parse)
+    juce::String ControlStrip::levelTooltip(bool isInput, bool inDbu)
     {
-        // A bar (INPUT, OUTPUT): JUCE lays its text box over the whole of it, which is
-        // LEAN's value field with its number in it. A knob (a pot): the value under the cap.
-        slider.getProperties().set(panelReadoutProperty, true);
-        slider.textFromValueFunction = std::move(format);
-        slider.valueFromTextFunction = std::move(parse);
+        if (isInput)
+            return inDbu ? "Input level, in dBu at the circuit" : "Input level";
+        return inDbu ? "Output level, in dBu at the circuit" : "Output level";
+    }
 
-        slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, cellWidth,
-                               slider.isBar() ? fieldHeight : valueHeight);
-        slider.updateText();
+    void ControlStrip::configureLevelReadout(LeanLevelField* field, bool isInput, bool inDbu)
+    {
+        if (field == nullptr)
+            return;
+
+        const auto number = [](const juce::String& text) { return text.getDoubleValue(); };
+
+        if (inDbu)
+        {
+            if (isInput)
+            {
+                field->setFormatAndParse(
+                    [](double gain) { return formatDbu(PluginProcessor::inputGainToDbu(gain)); },
+                    [number](const juce::String& text) { return number(text) - PluginProcessor::fullScaleSineDbu(); });
+            }
+            else
+            {
+                field->setFormatAndParse(
+                    [](double gain) { return formatDbu(PluginProcessor::outputGainToDbu(gain)); },
+                    [number](const juce::String& text) { return PluginProcessor::fullScaleSineDbu() - number(text); });
+            }
+        }
+        else
+        {
+            field->setFormatAndParse(formatDecibels, number);
+        }
+
+        field->setTooltip(levelTooltip(isInput, inDbu));
     }
 
     juce::String ControlStrip::formatPosition(double position)

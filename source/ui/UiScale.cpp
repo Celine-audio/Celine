@@ -1,6 +1,7 @@
 #include "UiScale.h"
 
 #include "ProductInfo.h"
+#include <CelineEngine/Components/Finite.h>
 
 #include <cmath>
 
@@ -21,7 +22,7 @@ namespace Celine::UiScale
 
     float clamp (float scale) noexcept
     {
-        if (! std::isfinite (scale))
+        if (! CircuitComponents::Finite::isFinite (scale))
             return defaultScale;
 
         return juce::jlimit (minScale, maxScale, scale);
@@ -252,6 +253,7 @@ namespace Celine::UiScale
 
     void Host::applyScale (juce::AudioProcessorEditor& editor, juce::Component& root)
     {
+        juce::ignoreUnused (root);
         const float scale = settings().get();
 
         if (logicalSize.x <= 0 || logicalSize.y <= 0)
@@ -261,16 +263,14 @@ namespace Celine::UiScale
         applyResizeLimits (editor, scale);
 
         const auto phys = targetPhysicalSize (editor, logicalSize, scale);
-        const bool sameSize = editor.getWidth() == phys.x && editor.getHeight() == phys.y;
+        const int beforeW = editor.getWidth();
+        const int beforeH = editor.getHeight();
         editor.setSize (phys.x, phys.y);
 
-        // If applyResizeLimits already landed on the target size (e.g. default == minimum),
-        // setSize is a no-op; run resized() once now that applyingScale is false so the
-        // editor lays out and persists its initial logical size.
-        if (sameSize)
+        // If the host ignored/deferred setSize or the physical size was unchanged, run
+        // resized() explicitly so the new scale transform and logical layout are applied.
+        if (editor.getWidth() == beforeW && editor.getHeight() == beforeH)
             editor.resized();
-        else
-            updateRootBounds (editor, root);
     }
 
     juce::Point<int> Host::updateRootBounds (juce::AudioProcessorEditor& editor, juce::Component& root)

@@ -32,6 +32,7 @@ namespace Celine
     {
        public:
         explicit SchematicCanvas(SchematicModel::Schematic& schematic);
+        ~SchematicCanvas() override;
 
         //======================================================================
         /** What a click does. */
@@ -129,9 +130,6 @@ namespace Celine
 
         void setSelectedWires(std::vector<int> ids);
 
-        /** Where scope traces come from. Null draws empty scopes. */
-        ScopeReader scopeReader;
-
         /** Replaces the selection (parts and wires) with a single notification. */
         void setSelection(std::vector<int> elementIds, std::vector<int> wireIds);
 
@@ -202,6 +200,7 @@ namespace Celine
             measurement. Selection and the part being placed are kept, only not drawn. */
         void setViewOnly(bool shouldBeViewOnly);
         bool isViewOnly() const noexcept { return viewOnly; }
+        void visibilityChanged() override;
 
         /** View only, a left click that does not move (under dragThreshold) picks what is
             under it: a part with pins, else a wire, else nothing (-1 for each). BENCH's
@@ -235,11 +234,6 @@ namespace Celine
             of the sheet the panels leave uncovered. */
         void setZoomProportion(float proportion);
         void zoomBy(float factor);
-
-        /** The scale the window draws everything at (Theme::uiScale). The sheet divides its
-            zoom by it, so a circuit is drawn the same size whatever the window's controls are
-            scaled to: only the interface grows, never the drawing. */
-        void setUiScale(float scale);
 
         /** The zoom changed, by the wheel, a pinch, a fit, or either of the above. */
         std::function<void()> onZoomChanged;
@@ -280,11 +274,13 @@ namespace Celine
         static constexpr int leftRulerThickness = 29;
 
        private:
-        float uiScale = 1.0f;
-
         /** The zoom's limits, in the canvas's own pixels per grid square. */
         float minGrid() const noexcept;
         float maxGrid() const noexcept;
+
+        /** Applies a rotation/mirror transform to every pin-bearing part in the selection. */
+        template <typename Transform>
+        void transformTurnableSelection(Transform&& transform);
 
         /** See setFramingInsets. */
         juce::BorderSize<int> framingInsets;
@@ -317,6 +313,7 @@ namespace Celine
         void beginInlineEdit(SchematicModel::Element& element);
         void commitInlineEdit();
         void closeInlineEdit();
+        void abortActiveGestures();
 
         /** Created when needed, destroyed when done. */
         std::unique_ptr<juce::TextEditor> inlineEditor;

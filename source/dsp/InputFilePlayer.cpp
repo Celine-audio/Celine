@@ -1,5 +1,7 @@
 #include "InputFilePlayer.h"
 
+#include <CelineEngine/Components/Finite.h>
+
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -66,7 +68,8 @@ namespace
                                            double sourceRate, double destinationRate,
                                            CancelCheck&& isCancelled)
     {
-        if (! std::isfinite (sourceRate) || ! std::isfinite (destinationRate)
+        if (! CircuitComponents::Finite::isFinite (sourceRate)
+            || ! CircuitComponents::Finite::isFinite (destinationRate)
             || sourceRate <= 0.0 || destinationRate <= 0.0
             || juce::exactlyEqual (sourceRate, destinationRate)
             || source.getNumSamples() == 0 || source.getNumChannels() <= 0)
@@ -76,7 +79,8 @@ namespace
         const auto inLength = source.getNumSamples();
         const double rawOutLength = std::round ((double) inLength * destinationRate / sourceRate);
 
-        if (! std::isfinite (rawOutLength) || rawOutLength > (double) std::numeric_limits<int>::max() / 2.0)
+        if (! CircuitComponents::Finite::isFinite (rawOutLength)
+            || rawOutLength > (double) std::numeric_limits<int>::max() / 2.0)
             return {};
 
         const auto outLength = juce::jmax (1, (int) rawOutLength);
@@ -110,8 +114,10 @@ namespace
                 return {};
 
             const double t = n * step;
-            const int first = juce::jmax (0, (int) std::ceil (t - reach));
-            const int last = juce::jmin (inLength - 1, (int) std::floor (t + reach));
+            const double loD = std::clamp (std::ceil (t - reach), 0.0, static_cast<double> (inLength));
+            const double hiD = std::clamp (std::floor (t + reach), -1.0, static_cast<double> (inLength - 1));
+            const int first = static_cast<int> (loD);
+            const int last = static_cast<int> (hiD);
             const int taps = juce::jmax (0, last - first + 1);
 
             // The tap weight, identical for every channel.
@@ -212,6 +218,16 @@ juce::AudioBuffer<float> InputFilePlayer::resample (const juce::AudioBuffer<floa
     });
 }
 
+juce::AudioBuffer<float> InputFilePlayer::resample (const juce::AudioBuffer<float>& source,
+                                                    double sourceRate, double destinationRate,
+                                                    std::function<bool()> shouldStop)
+{
+    return resampleImpl (source, sourceRate, destinationRate, [&shouldStop]
+    {
+        return shouldStop && shouldStop();
+    });
+}
+
 //==============================================================================
 InputFilePlayer::InputFilePlayer() = default;
 
@@ -247,6 +263,7 @@ void InputFilePlayer::load (const juce::File& file, bool switchToFileWhenLoaded)
 {
     const juce::ScopedLock lock (stateLock);
     wantedFile = file;
+    forceReload = true;
     switchToFileOnLoad.store (switchToFileWhenLoaded);
     requestGeneration.fetch_add (1, std::memory_order_release);
     startJob();
@@ -254,7 +271,7 @@ void InputFilePlayer::load (const juce::File& file, bool switchToFileWhenLoaded)
 
 void InputFilePlayer::prepare (double sampleRate)
 {
-    if (! std::isfinite (sampleRate) || sampleRate <= 0.0)
+    if (! CircuitComponents::Finite::isFinite (sampleRate) || sampleRate <= 0.0)
         return;
 
     std::unique_ptr<juce::AudioBuffer<float>> old;
@@ -268,6 +285,9 @@ void InputFilePlayer::prepare (double sampleRate)
         if (installedRate > 0.0 && ! juce::exactlyEqual (installedRate, sampleRate))
         {
             installedRate = 0.0;
+            installedFile = juce::File{};
+            installedSourceRate = 0.0;
+            installedTruncated = false;
             old = install (nullptr);
         }
 
@@ -311,9 +331,10 @@ void InputFilePlayer::bringUpToDate()
         const juce::ScopedLock lock (stateLock);
 
         if (wantedFile == juce::File{}
-            || (wantedFile == installedFile && juce::exactlyEqual (wantedRate, installedRate)))
+            || (! forceReload && wantedFile == installedFile && juce::exactlyEqual (wantedRate, installedRate)))
             return;
 
+        forceReload = false;
         file = wantedFile;
         rate = wantedRate;
         generation = requestGeneration.load (std::memory_order_acquire);
@@ -329,6 +350,9 @@ void InputFilePlayer::bringUpToDate()
     auto fail = [&] (const juce::String& why)
     {
         const juce::ScopedLock lock (stateLock);
+        if (isAborted())
+            return;
+
         problem = why;
         ++loadsFinished;
 
@@ -355,7 +379,8 @@ void InputFilePlayer::bringUpToDate()
         return;
     }
 
-    if (! std::isfinite (reader->sampleRate) || reader->sampleRate < 1000.0 || reader->sampleRate > 768000.0
+    if (! CircuitComponents::Finite::isFinite (reader->sampleRate)
+        || reader->sampleRate < 1000.0 || reader->sampleRate > 768000.0
         || reader->numChannels < 1 || reader->lengthInSamples < 1)
     {
         fail (file.getFileName() + " has no audio in it.");
@@ -374,6 +399,7 @@ void InputFilePlayer::bringUpToDate()
     const auto channels = juce::jlimit (1, 2, (int) reader->numChannels);
 
     juce::AudioBuffer<float> raw (channels, (int) frames);
+    raw.clear();
     constexpr int readChunkFrames = 65536;
 
     for (juce::int64 offset = 0; offset < frames; offset += readChunkFrames)
@@ -388,6 +414,15 @@ void InputFilePlayer::bringUpToDate()
             fail ("Could not read audio from " + file.getFileName() + ".");
             return;
         }
+    }
+
+    // Zero any non-finite floats from corrupt 32-bit float WAVs before resampling/bypass.
+    for (int ch = 0; ch < raw.getNumChannels(); ++ch)
+    {
+        auto* samples = raw.getWritePointer (ch);
+        for (int i = 0; i < raw.getNumSamples(); ++i)
+            if (! CircuitComponents::Finite::isFinite (samples[i]))
+                samples[i] = 0.0f;
     }
 
     auto resampled = resampleImpl (raw, reader->sampleRate, rate, isAborted);

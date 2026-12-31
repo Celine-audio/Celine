@@ -1,5 +1,6 @@
 #include "SchematicSymbols.h"
 
+#include <CelineEngine/Components/Finite.h>
 #include <limits>
 
 #include <CelineUI/Fonts.h>
@@ -964,24 +965,69 @@ namespace Celine
                        .replace(juce::String::fromUTF8("\xce\xa9"), "ohm")
                        .replace(juce::String::fromUTF8("\xe2\x84\xa6"), "ohm");
 
+        if (source.isEmpty())
+            return false;
+
+        // Strip a trailing unit case-insensitively BEFORE mapping uppercase 'M' -> "meg",
+        // so e.g. "100OHM" strips "OHM" instead of turning into "100OHmeg".
+        for (const auto* unit : {"ohms", "ohm", ":1", "hz", "f", "h", "v", "a", "s"})
+        {
+            const int unitLen = juce::String(unit).length();
+            if (source.endsWithIgnoreCase(unit) && source.length() > unitLen)
+            {
+                source = source.dropLastCharacters(unitLen).trim();
+                break;
+            }
+        }
+
         // Upper-case M is mega and lower-case m is milli: handle M before lower-casing.
         if (! source.containsIgnoreCase("meg"))
             source = source.replace("M", "meg", false);
 
-        auto trimmed = source.toLowerCase();
+        const auto trimmed = source.toLowerCase();
 
         if (trimmed.isEmpty())
             return false;
 
-        // Strip a trailing unit ("ohm", "F", "V", "Hz", "A", "s"...). "s" comes after "ohms".
-        for (const auto* unit : {"ohm", "ohms", ":1", "f", "hz", "h", "v", "a", "s"})
+        const auto isStrictDecimal = [](const juce::String& s, bool allowExponent)
         {
-            if (trimmed.endsWith(unit) && trimmed.length() > juce::String(unit).length())
+            int i = 0;
+            const int len = s.length();
+            if (i < len && (s[i] == '+' || s[i] == '-'))
+                ++i;
+            bool anyDigit = false;
+            while (i < len && juce::CharacterFunctions::isDigit(s[i]))
             {
-                trimmed = trimmed.dropLastCharacters(juce::String(unit).length()).trim();
-                break;
+                anyDigit = true;
+                ++i;
             }
-        }
+            if (i < len && s[i] == '.')
+            {
+                ++i;
+                while (i < len && juce::CharacterFunctions::isDigit(s[i]))
+                {
+                    anyDigit = true;
+                    ++i;
+                }
+            }
+            if (! anyDigit)
+                return false;
+            if (allowExponent && i < len && s[i] == 'e')
+            {
+                ++i;
+                if (i < len && (s[i] == '+' || s[i] == '-'))
+                    ++i;
+                bool anyExp = false;
+                while (i < len && juce::CharacterFunctions::isDigit(s[i]))
+                {
+                    anyExp = true;
+                    ++i;
+                }
+                if (! anyExp)
+                    return false;
+            }
+            return i == len;
+        };
 
         struct Suffix
         {
@@ -1002,33 +1048,36 @@ namespace Celine
             if (! trimmed.contains(letter))
                 continue;
 
-            const auto before = trimmed.upToFirstOccurrenceOf(letter, false, false);
-            const auto after = trimmed.fromFirstOccurrenceOf(letter, false, false);
+            const auto before = trimmed.upToFirstOccurrenceOf(letter, false, false).trim();
+            const auto after = trimmed.fromFirstOccurrenceOf(letter, false, false).trim();
 
             if (before.isEmpty() && after.isEmpty())
                 continue;
 
-            // "4k7" means 4.7k.
+            // "4k7" means 4.7k; reject already-dotted prefixes like "4.7k5".
+            if (after.isNotEmpty() && (before.containsChar('.') || ! after.containsOnly("0123456789")))
+                continue;
+
             const auto digits = after.isEmpty() ? before : before + "." + after;
 
-            if (! digits.containsOnly("0123456789.-+") || ! digits.containsAnyOf("0123456789"))
+            if (! isStrictDecimal(digits, false))
                 continue;
 
             const double parsed = digits.getDoubleValue() * suffix.scale;
 
-            if (! std::isfinite(parsed))
+            if (! CircuitComponents::Finite::isFinite(parsed))
                 return false;
 
             valueOut = parsed;
             return true;
         }
 
-        if (! trimmed.containsOnly("0123456789.-+e") || ! trimmed.containsAnyOf("0123456789"))
+        if (! isStrictDecimal(trimmed, true))
             return false;
 
         const double parsed = trimmed.getDoubleValue();
 
-        if (! std::isfinite(parsed))
+        if (! CircuitComponents::Finite::isFinite(parsed))
             return false;
 
         valueOut = parsed;

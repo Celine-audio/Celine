@@ -1,5 +1,7 @@
 #pragma once
 
+#include <CelineEngine/Components/Finite.h>
+
 #include <juce_data_structures/juce_data_structures.h>
 #include <juce_graphics/juce_graphics.h>
 
@@ -409,7 +411,7 @@ namespace SchematicModel
         if (UserModelSummary user; detail::userModelAt(type, modelIndex, user))
             return user.id;
 
-        const auto records = getModelRecords(type);
+        const auto& records = getModelRecords(type);
 
         if (! juce::isPositiveAndBelow(modelIndex, records.size()))
             return {};
@@ -434,7 +436,7 @@ namespace SchematicModel
         if (id.isEmpty())
             return -1;
 
-        const auto records = getModelRecords(type);
+        const auto& records = getModelRecords(type);
 
         for (int i = 0; i < records.size(); ++i)
             if (records[i].upToFirstOccurrenceOf("|", false, false).trim() == id)
@@ -477,7 +479,7 @@ namespace SchematicModel
         if (UserModelSummary user; detail::userModelAt(type, modelIndex, user))
             return user.description;
 
-        const auto records = getModelRecords(type);
+        const auto& records = getModelRecords(type);
 
         if (! juce::isPositiveAndBelow(modelIndex, records.size()))
             return {};
@@ -497,7 +499,7 @@ namespace SchematicModel
         if (UserModelSummary user; detail::userModelAt(type, modelIndex, user))
             return user.group;
 
-        const auto records = getModelRecords(type);
+        const auto& records = getModelRecords(type);
 
         if (! juce::isPositiveAndBelow(modelIndex, records.size()))
             return {};
@@ -727,7 +729,7 @@ namespace SchematicModel
             statement of it: the contacts, the drawing and the strip all ask here. */
         static int positionForValue(float value, int positions) noexcept
         {
-            if (! std::isfinite(value))
+            if (! CircuitComponents::Finite::isFinite(value))
                 return 0;
 
             const int top = juce::jmax(1, positions - 1);
@@ -751,7 +753,7 @@ namespace SchematicModel
 
         void setControlPosition(float position) noexcept
         {
-            if (! std::isfinite(position))
+            if (! CircuitComponents::Finite::isFinite(position))
                 return;
 
             if (type == ElementType::Spdt)

@@ -1,59 +1,20 @@
 #include "Bench.h"
+#include "BenchFft.h"
 
+#include <CelineEngine/Components/Finite.h>
+
+#include <algorithm>
 #include <cmath>
 #include <complex>
-#include <algorithm>
 #include <limits>
 
 namespace Bench
 {
     namespace
     {
-        using Complex = std::complex<double>;
-        constexpr double pi = 3.14159265358979323846;
-
-        /** In-place radix-2 FFT; `inverse` scales by 1/N. Double precision throughout: the
-            harmonics sit 60 dB and more under the fundamental, and a float transform of a
-            million points leaves its rounding noise about there. */
-        void fft(std::vector<Complex>& data, bool inverse)
-        {
-            const size_t n = data.size();
-
-            for (size_t i = 1, j = 0; i < n; ++i)
-            {
-                size_t bit = n >> 1;
-                for (; (j & bit) != 0; bit >>= 1)
-                    j ^= bit;
-                j ^= bit;
-
-                if (i < j)
-                    std::swap(data[i], data[j]);
-            }
-
-            for (size_t length = 2; length <= n; length <<= 1)
-            {
-                const double angle = 2.0 * pi / (double) length * (inverse ? 1.0 : -1.0);
-                const Complex step(std::cos(angle), std::sin(angle));
-
-                for (size_t i = 0; i < n; i += length)
-                {
-                    Complex w(1.0, 0.0);
-
-                    for (size_t k = 0; k < length / 2; ++k)
-                    {
-                        const auto u = data[i + k];
-                        const auto v = data[i + k + length / 2] * w;
-                        data[i + k] = u + v;
-                        data[i + k + length / 2] = u - v;
-                        w *= step;
-                    }
-                }
-            }
-
-            if (inverse)
-                for (auto& x : data)
-                    x /= (double) n;
-        }
+        using Detail::Complex;
+        using Detail::fft;
+        using Detail::pi;
 
         size_t nextPowerOfTwo(size_t n)
         {
@@ -116,7 +77,7 @@ namespace Bench
             const double frac = bin - (double) lower;
 
             if (lower + 1 >= spectrum.size() / 2)
-                return { std::numeric_limits<double>::quiet_NaN(), 0.0 };
+                return { CircuitComponents::Finite::quietNaN, 0.0 };
 
             return spectrum[lower] * (1.0 - frac) + spectrum[lower + 1] * frac;
         }
@@ -124,7 +85,7 @@ namespace Bench
 
     juce::String formatDb(double db)
     {
-        if (! std::isfinite(db))
+        if (! CircuitComponents::Finite::isFinite(db))
             return "--";
 
         const auto tenths = juce::roundToInt(db * 10.0);
@@ -133,7 +94,7 @@ namespace Bench
 
     juce::String formatDegrees(double degrees)
     {
-        if (! std::isfinite(degrees))
+        if (! CircuitComponents::Finite::isFinite(degrees))
             return "--";
 
         return juce::String(juce::roundToInt(degrees)) + juce::String::fromUTF8("\xc2\xb0");
@@ -150,14 +111,19 @@ namespace Bench
         /** A curve on the result's log grid read at `hz`, interpolated; NaN outside the grid. */
         double curveAt(const std::vector<double>& frequencies, const std::vector<double>& curve, double hz)
         {
-            if (frequencies.size() < 2 || curve.size() != frequencies.size()
+            if (! CircuitComponents::Finite::isFinite(hz)
+                || frequencies.size() < 2 || curve.size() != frequencies.size()
                 || hz < frequencies.front() || hz > frequencies.back())
-                return std::numeric_limits<double>::quiet_NaN();
+                return CircuitComponents::Finite::quietNaN;
 
             const double position = std::log(hz / frequencies.front()) / std::log(frequencies.back() / frequencies.front())
                                   * (double) (frequencies.size() - 1);
             const auto i = std::min((size_t) position, frequencies.size() - 2);
             const double frac = position - (double) i;
+            if (frac <= 0.0)
+                return curve[i];
+            if (frac >= 1.0)
+                return curve[i + 1];
             return curve[i] * (1.0 - frac) + curve[i + 1] * frac;
         }
     } // namespace
@@ -165,7 +131,7 @@ namespace Bench
     double Result::levelAt(int order, double hz) const
     {
         if (order < 1 || order > (int) levelDb.size())
-            return std::numeric_limits<double>::quiet_NaN();
+            return CircuitComponents::Finite::quietNaN;
 
         return curveAt(frequencies, levelDb[(size_t) order - 1], hz);
     }
@@ -300,11 +266,16 @@ namespace Bench
                    std::function<bool()> shouldStop)
     {
         Result result;
+        sampleRate = CircuitComponents::Finite::isFinite(sampleRate) ? juce::jmax(1000.0, sampleRate) : 48000.0;
         result.sampleRate = sampleRate;
 
         auto settings = requested;
+        if (! CircuitComponents::Finite::isFinite(settings.fromHz)) settings.fromHz = 20.0;
+        if (! CircuitComponents::Finite::isFinite(settings.toHz)) settings.toHz = 20000.0;
+        if (! CircuitComponents::Finite::isFinite(settings.seconds)) settings.seconds = 2.0;
+        if (! CircuitComponents::Finite::isFinite(settings.levelDbu)) settings.levelDbu = -10.0;
         settings.orders = juce::jlimit(1, 8, settings.orders);
-        settings.fromHz = juce::jlimit(5.0, sampleRate * 0.45, settings.fromHz);
+        settings.fromHz = juce::jlimit(5.0, sampleRate * 0.225, settings.fromHz);
         settings.toHz = juce::jlimit(settings.fromHz * 2.0, sampleRate * 0.45, settings.toHz);
         settings.seconds = juce::jlimit(0.25, 30.0, settings.seconds);
         result.settings = settings;
@@ -390,6 +361,9 @@ namespace Bench
 
         result.heldSamples = circuit.getNonConvergenceCount() - heldBefore;
 
+        // Free sweep before large FFTs to keep peak RAM down.
+        std::vector<double>().swap(sweep);
+
         // A circuit's DC offset at the output is no part of the response.
         {
             double mean = 0.0;
@@ -400,25 +374,30 @@ namespace Bench
                 output[i] -= mean;
         }
 
-        // Deconvolve: the output's spectrum over the sweep's, regularised where the sweep has
-        // no energy (below f1, above f2), so nothing there is divided by nothing.
+        // Deconvolve in-place in `output`: the output's spectrum over the sweep's, regularised
+        // where the sweep has no energy (below f1, above f2).
+        if (stopped()) { result.error = "Stopped."; return result; }
         fft(input, false);
+        if (stopped()) { result.error = "Stopped."; return result; }
         fft(output, false);
+        if (stopped()) { result.error = "Stopped."; return result; }
 
         double peak = 0.0;
         for (const auto& x : input)
             peak = std::max(peak, std::norm(x));
 
-        const double floor = peak * 1.0e-8;
-        std::vector<Complex> transfer(size);
+        const double floor = std::max(peak * 1.0e-8, 1.0e-30);
         for (size_t i = 0; i < size; ++i)
-            transfer[i] = output[i] * std::conj(input[i]) / (std::norm(input[i]) + floor);
+            output[i] = output[i] * std::conj(input[i]) / (std::norm(input[i]) + floor);
 
-        fft(transfer, true);
+        std::vector<Complex>().swap(input);
+        fft(output, true);
+        if (stopped()) { result.error = "Stopped."; return result; }
 
         std::vector<double> impulse(size);
         for (size_t i = 0; i < size; ++i)
-            impulse[i] = transfer[i].real();
+            impulse[i] = output[i].real();
+        std::vector<Complex>().swap(output);
 
         if (progress != nullptr)
             progress->store(0.9f);
@@ -430,6 +409,7 @@ namespace Bench
 
         for (int n = 1; n <= settings.orders; ++n)
         {
+            if (stopped()) { result.error = "Stopped."; return result; }
             const double lead = L * std::log((double) n);
             // Order 1 rings on after time zero with nothing behind it until the wrapped
             // harmonics at the far end; each higher order stops short of the next one in.
@@ -454,12 +434,12 @@ namespace Bench
             for (int n = 1; n <= settings.orders; ++n)
             {
                 const double at = hz * n;
-                double level = std::numeric_limits<double>::quiet_NaN();
+                double level = CircuitComponents::Finite::quietNaN;
 
                 if (at <= f2)
                 {
                     const auto value = readAt(spectra[(size_t) n - 1], at, sampleRate);
-                    if (! std::isnan(value.real()))
+                    if (! CircuitComponents::Finite::isNaN(value.real()))
                         level = 20.0 * std::log10(std::max(std::abs(value), 1.0e-12));
                 }
 
@@ -467,7 +447,9 @@ namespace Bench
             }
 
             const auto linear = readAt(spectra.front(), hz, sampleRate);
-            result.phaseDegrees[(size_t) i] = std::arg(linear) * 180.0 / pi;
+            result.phaseDegrees[(size_t) i] = CircuitComponents::Finite::isNaN(linear.real())
+                                                  ? CircuitComponents::Finite::quietNaN
+                                                  : std::arg(linear) * 180.0 / pi;
         }
 
         // Unwrapped, so it runs on through 180 instead of jumping to the other end, then moved
@@ -475,14 +457,14 @@ namespace Bench
         // from one end of it to the other.
         {
             auto& phase = result.phaseDegrees;
-            double turn = 0.0, previous = std::numeric_limits<double>::quiet_NaN();
+            double turn = 0.0, previous = CircuitComponents::Finite::quietNaN;
 
             for (auto& degrees : phase)
             {
-                if (! std::isfinite(degrees))
+                if (! CircuitComponents::Finite::isFinite(degrees))
                     continue;
 
-                if (std::isfinite(previous))
+                if (CircuitComponents::Finite::isFinite(previous))
                 {
                     const double raw = degrees + turn;
                     if (raw - previous > 180.0)
@@ -498,7 +480,7 @@ namespace Bench
             // The middle of where it runs, brought within half a turn of zero.
             std::vector<double> finite;
             for (const auto degrees : phase)
-                if (std::isfinite(degrees))
+                if (CircuitComponents::Finite::isFinite(degrees))
                     finite.push_back(degrees);
 
             if (! finite.empty())
@@ -507,7 +489,8 @@ namespace Bench
                 const double shift = -360.0 * std::round(finite[finite.size() / 2] / 360.0);
 
                 for (auto& degrees : phase)
-                    degrees += shift;
+                    if (CircuitComponents::Finite::isFinite(degrees))
+                        degrees += shift;
             }
         }
 

@@ -180,7 +180,7 @@ namespace Celine
 
         void mouseUp (const juce::MouseEvent& e) override
         {
-            if (e.eventComponent != this || e.mouseWasDraggedSinceMouseDown())
+            if (e.eventComponent != this || e.mods.isPopupMenu() || e.mouseWasDraggedSinceMouseDown())
                 return;
 
             if (! isLatest() && editArea().contains (e.getPosition()))

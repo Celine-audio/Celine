@@ -6,6 +6,7 @@
 #include "PluginLookAndFeel.h"
 #include "Schematic/ModelLibrary.h"
 #include "Lean.h"
+#include <CelineEngine/Components/Finite.h>
 #include <CelineUI/EmbeddedAssets.h>
 #include <CelineUI/Fonts.h>
 #include <CelineUI/Theme.h>
@@ -67,10 +68,6 @@ namespace Celine
             `modelIndex + 1`. */
         constexpr int missingModelItemId = 10000;
 
-        /** The largest size for the inspector's shortcut list; it shrinks until the longest
-            line fits. */
-        constexpr float hintFontHeight = 13.0f;
-
         /** Draws a reading at the largest size, up to `largest`, at which it fits the box. */
         void drawReading(juce::Graphics& g, const juce::String& text, juce::Rectangle<float> box,
                          float largest)
@@ -99,7 +96,7 @@ namespace Celine
             {1.0e-3, "m"}, {1.0e-6, "u"}, {1.0e-9, "n"}, {1.0e-12, "p"},
         };
 
-        if (! std::isfinite(value))
+        if (! CircuitComponents::Finite::isFinite(value))
             return "--" + unit;
 
         // The largest prefix the value reaches once rounded to two decimals (0.999 V reads
@@ -389,6 +386,7 @@ namespace Celine
         tab->setCollapsed(collapsed);
 
         // At once: this is the fold being restored, not clicked.
+        foldFrames.reset();
         unfold.setTarget(collapsed ? 0.0f : 1.0f, false);
         applyUnfold();
     }
@@ -404,11 +402,17 @@ namespace Celine
         collapsed = shouldBeCollapsed;
         tab->setCollapsed(collapsed);
         unfold.setTarget(collapsed ? 0.0f : 1.0f, true);
+        if (unfold.isMoving() && ! foldFrames.has_value())
+            foldFrames.emplace(this, [this] { stepFold(); });
     }
 
     void ElementPalette::stepFold()
     {
-        if (! unfold.tick())
+        const bool moved = unfold.tick();
+        if (! unfold.isMoving())
+            foldFrames.reset();
+
+        if (! moved)
             return;
 
         applyUnfold();
@@ -764,7 +768,6 @@ namespace Celine
             toggle->setColour(juce::ToggleButton::textColourId, ink);
 
         modelDescription.setColour(juce::Label::textColourId, Theme::captionUnset());
-        hintLabel.setColour(juce::Label::textColourId, ink.withAlpha(0.6f));
 
         viewport.getVerticalScrollBar().setColour(juce::ScrollBar::thumbColourId, ink.withAlpha(0.25f));
         repaint();
@@ -1062,8 +1065,6 @@ namespace Celine
                  &fileInputButton, &inputFileButton, &loopButton, &playButton, &stopButton, &transportView})
             content.addAndMakeVisible(c);
 
-        hintLabel.setFont(Fonts::light(hintFontHeight));
-        hintLabel.setJustificationType(juce::Justification::topLeft);
         content.addAndMakeVisible(hintLabel);
 
         // A rounded card: the sheet shows at the corners.
@@ -1073,9 +1074,34 @@ namespace Celine
         setElement(nullptr);
     }
 
+    void ElementInspector::flushFocusedEditor()
+    {
+        auto* focused = juce::Component::getCurrentlyFocusedComponent();
+        if (focused == nullptr || ! isParentOf(focused))
+            return;
+
+        if (focused == &valueEditor || focused == &valueEditorB)
+            commitValue();
+        else if (focused == &orderEditor)
+            commitOrder();
+        else if (focused == &knobEditor)
+            commitKnob();
+        else if (focused == &widthEditor || focused == &heightEditor)
+            commitSize();
+
+        // Release focus before rebuilding/hiding fields so JUCE's delayed focusLost cannot
+        // fire against the newly selected element.
+        focused->giveAwayKeyboardFocus();
+    }
+
     void ElementInspector::setElement(Element* newElement)
     {
-        elementId = newElement != nullptr ? newElement->id : 0;
+        const int nextId = newElement != nullptr ? newElement->id : 0;
+        const bool switching = (schematic != nullptr ? (nextId != elementId) : (newElement != directElement));
+        if (switching)
+            flushFocusedEditor();
+
+        elementId = nextId;
         directElement = schematic == nullptr ? newElement : nullptr;
 
         // Before announcing the size, so the layout knows whether the card is shown.
@@ -1093,18 +1119,6 @@ namespace Celine
             knobEditor.setText(juce::String(juce::roundToInt(element->controlPosition * 100.0)),
                                juce::dontSendNotification);
         }
-    }
-
-    void ElementInspector::setMouseHints(const juce::String& hints)
-    {
-        if (mouseHints == hints)
-            return;
-
-        mouseHints = hints;
-
-        // Re-read the list if it is the one showing.
-        if (currentElement() == nullptr)
-            setElement(nullptr);
     }
 
     void ElementInspector::setShortcutsShown(bool shouldShow)
@@ -1146,26 +1160,6 @@ namespace Celine
         headerTitle = "Nothing selected";
         headerSubtitle = "Keyboard and mouse shortcuts";
         headerHasSymbol = false;
-        hintLabel.setText(  "S  select tool\n"
-                            "X  delete tool\n"
-                            "F  fit to screen\n\n"
-                            "W  wire\n"
-                            "G  ground\n"
-                            "I  input\n"
-                            "O  output\n\n"
-                            "R  resistor\n"
-                            "C  capacitor\n"
-                            "L  inductor\n"
-                            "D  diode\n"
-                            "T  transistor\n"
-                            "B  box\n\n"
-                            "Cmd/Ctrl+R  rotate\n"
-                            "Cmd/Ctrl+F  flip\n\n"
-                            "Delete  removes the selection.\n\n"
-                            + mouseHints,
-                            juce::dontSendNotification);
-
-        fitHintToWidth();
     }
 
     /** Fills the model dropdown, grouped as the table groups it and sorted naturally
@@ -1297,7 +1291,6 @@ namespace Celine
         headerSubtitle = headerSubtitleFor(part);
         headerHasSymbol = part.getPinCount() > 0 || part.type == ElementType::Rectangle;
         headerType = part.type;
-        hintLabel.setText({}, juce::dontSendNotification);
         modelDescription.setText({}, juce::dontSendNotification);
 
         if (part.hasNumericValue())
@@ -1680,22 +1673,24 @@ namespace Celine
             }
         }
 
-        if (changed && onEdited)
-            onEdited();
-
-        // Show the actual values, so a rejected entry snaps back.
+        // Show the actual values before firing onEdited(), so a rejected entry snaps back
+        // and we never dereference `element` after an external callback may mutate the sheet.
         valueEditor.setText(valueTextFor(*element), juce::dontSendNotification);
 
         if (element->hasSecondValue())
             valueEditorB.setText(secondValueText(*element), juce::dontSendNotification);
 
         markUnsetFields();
+
+        if (changed && onEdited)
+            onEdited();
     }
 
     void ElementInspector::commitOrder()
     {
         auto* element = currentElement();
-        if (element == nullptr)
+        if (element == nullptr || ! orderEditor.isVisible()
+            || (element->type != ElementType::Potentiometer && ! isSwitch(element->type)))
             return;
 
         // Any integer, negative included.
@@ -1711,7 +1706,8 @@ namespace Celine
     void ElementInspector::commitKnob()
     {
         auto* element = currentElement();
-        if (element == nullptr)
+        if (element == nullptr || ! knobEditor.isVisible()
+            || element->type != ElementType::Potentiometer)
             return;
 
         // Clamped rather than refused.
@@ -1761,10 +1757,6 @@ namespace Celine
         constexpr int captionHeight = 13;
         constexpr int captionGap = 6;
         constexpr int fieldGap = 14;
-
-        /** A Label's own border either side of its text. */
-        constexpr int labelBorderX = 5;
-
     } // namespace
 
     juce::Rectangle<int> ElementInspector::getHeaderBounds() const
@@ -1810,26 +1802,6 @@ namespace Celine
         // The rule under the heading, edge to edge, in the accent.
         g.setColour(Theme::accent());
         g.fillRect(card.getX(), (float) headerHeight - 1.0f, card.getWidth(), 1.0f);
-    }
-
-    std::pair<juce::String, juce::String> ElementInspector::ShortcutList::split(const juce::String& line)
-    {
-        const int gap = line.indexOf("  ");
-
-        // A key is short; a sentence with a double space in it is not a shortcut.
-        if (gap <= 0 || gap > 12)
-            return {{}, line};
-
-        return {line.substring(0, gap), line.substring(gap)};
-    }
-
-    float ElementInspector::ShortcutList::lineWidth(const juce::String& line) const
-    {
-        const auto [key, rest] = split(line);
-        const auto height = getFont().getHeight();
-
-        return juce::GlyphArrangement::getStringWidth(Fonts::bold(height), key)
-             + juce::GlyphArrangement::getStringWidth(Fonts::light(height), rest);
     }
 
     namespace
@@ -2015,16 +1987,6 @@ namespace Celine
         }
     }
 
-    int ElementInspector::hintWidth() const
-    {
-        float widest = 0.0f;
-
-        for (const auto& line : juce::StringArray::fromLines(hintLabel.getText()))
-            widest = juce::jmax(widest, hintLabel.lineWidth(line));
-
-        return juce::roundToInt(std::ceil(widest)) + 2 * labelBorderX;
-    }
-
     int ElementInspector::hintHeight() const
     {
         // The grouped list draws at one size; the card is sized so all of it shows.
@@ -2035,24 +1997,6 @@ namespace Celine
     {
         // A fixed width, so the card doesn't move with the selection.
         return Theme::inspectorWidth - 2 * inspectorPad;
-    }
-
-    void ElementInspector::fitHintToWidth()
-    {
-        // A hint line's room: the field column less a scrollbar's width, so the text doesn't
-        // wrap when the list scrolls.
-        const int room = contentWidth() - viewport.getScrollBarThickness();
-
-        // The largest size, in half-point steps, at which the longest line fits (measured,
-        // since hinting isn't proportional).
-        float height = hintFontHeight;
-        hintLabel.setFont(Fonts::light(height));
-
-        while (height > 8.0f && hintWidth() > room)
-        {
-            height -= 0.5f;
-            hintLabel.setFont(Fonts::light(height));
-        }
     }
 
     juce::Point<int> ElementInspector::getPreferredSize()
@@ -2559,17 +2503,20 @@ namespace Celine
 
     void MessageConsole::Rows::paint(juce::Graphics& g)
     {
-        g.setFont(consoleFont());
+        const auto font = consoleFont();
+        const float textW = static_cast<float>(juce::jmax(1, getWidth() - 2 * rowPadding));
 
         for (const auto& row : owner.rows)
         {
-            g.setColour(row.colour);
-            g.drawFittedText(row.text,
-                             juce::Rectangle<int>(rowPadding, row.y, getWidth() - 2 * rowPadding,
-                                                  row.height - rowPadding),
-                             juce::Justification::topLeft, 6);
+            juce::AttributedString wrapped;
+            wrapped.append(row.text, font, row.colour);
+            juce::TextLayout layout;
+            layout.createLayout(wrapped, textW);
+            layout.draw(g, juce::Rectangle<float>(static_cast<float>(rowPadding),
+                                                  static_cast<float>(row.y),
+                                                  textW,
+                                                  static_cast<float>(juce::jmax(1, row.height - rowPadding))));
         }
-
     }
 
     void MessageConsole::Rows::mouseDown(const juce::MouseEvent& e)

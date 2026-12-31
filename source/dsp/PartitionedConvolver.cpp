@@ -147,6 +147,7 @@ namespace
 
 void PartitionedConvolver::prepare (int channelCount, int maximumIrLength)
 {
+    const std::scoped_lock dl (designLock);
     const juce::SpinLock::ScopedLockType sl (swapLock);
 
     numChannels = juce::jmax (1, channelCount);
@@ -180,7 +181,6 @@ void PartitionedConvolver::prepare (int channelCount, int maximumIrLength)
     accumulator.assign ((size_t) fftSize, Complex {});
 
     designTime.assign ((size_t) fftSize, Complex {});
-    designFreq.assign ((size_t) fftSize, Complex {});
 
     const auto headSize = (size_t) (numChannels * partitionSize);
     designHead.assign (headSize, 0.0f);
@@ -195,6 +195,7 @@ void PartitionedConvolver::prepare (int channelCount, int maximumIrLength)
     tailPending.assign (tailSize, Complex {});
 
     pendingReady.store (false, std::memory_order_relaxed);
+    pendingDiscardFlag.store (false, std::memory_order_relaxed);
     loaded.store (false, std::memory_order_relaxed);
     clearHistoryRequested.store (false, std::memory_order_relaxed);
 
@@ -232,6 +233,7 @@ void PartitionedConvolver::reset()
 void PartitionedConvolver::setImpulseResponse (const juce::AudioBuffer<float>& ir,
                                                bool discardHistory)
 {
+    const std::scoped_lock dl (designLock);
     if (designFft == nullptr || ir.getNumChannels() <= 0)
         return;
 
@@ -287,6 +289,7 @@ void PartitionedConvolver::setImpulseResponse (const juce::AudioBuffer<float>& i
         tailPending.swap (designTail);
         pendingPartitions = reachedPartitions;
         pendingDiscardsHistory = discardHistory;
+        pendingDiscardFlag.store (discardHistory, std::memory_order_relaxed);
         pendingReady.store (true, std::memory_order_release);
     }
 
@@ -366,9 +369,12 @@ void PartitionedConvolver::pickUpPendingFilter() noexcept
     if (! sl.isLocked())
         return;
 
+    const bool freshStart = pendingDiscardsHistory;
     if (pendingDiscardsHistory)
     {
         clearHistory();
+        writeIndex = 0;
+        framePosition = 0;
         pendingDiscardsHistory = false;
     }
 
@@ -378,9 +384,10 @@ void PartitionedConvolver::pickUpPendingFilter() noexcept
     headTarget.swap (headPending);
     tailTarget.swap (tailPending);
     targetPartitions = pendingPartitions;
+    pendingDiscardFlag.store (false, std::memory_order_relaxed);
     pendingReady.store (false, std::memory_order_relaxed);
 
-    if (applied)
+    if (applied && ! freshStart)
     {
         // During the crossfade, cover both the old and new responses' partitions.
         activePartitions = juce::jmax (activePartitions, targetPartitions);
@@ -389,7 +396,8 @@ void PartitionedConvolver::pickUpPendingFilter() noexcept
         return;
     }
 
-    // The first filter goes in directly: nothing to fade from.
+    // First filter or freshly re-enabled with discarded history: install directly so no
+    // stale idle impulse response bleeds in.
     headActive.swap (headTarget);
     tailActive.swap (tailTarget);
     activePartitions = targetPartitions;
@@ -533,9 +541,10 @@ void PartitionedConvolver::process (juce::AudioBuffer<float>& buffer) noexcept
     if (clearHistoryRequested.exchange (false, std::memory_order_acquire))
         clearHistory();
 
-    // Pick up a waiting filter when none is active yet, or when sitting right on a frame
-    // boundary (keeping head and tail crossfades aligned).
-    if (! applied || framePosition == 0)
+    // Pick up a waiting filter when none is active yet, when sitting right on a frame
+    // boundary (keeping head and tail crossfades aligned), or immediately when the filter
+    // discards stale history (e.g. cabinet re-enabled mid-frame after being idle).
+    if (! applied || framePosition == 0 || pendingDiscardFlag.load (std::memory_order_acquire))
         pickUpPendingFilter();
 
     if (! applied)

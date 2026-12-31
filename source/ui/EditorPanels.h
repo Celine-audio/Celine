@@ -111,8 +111,8 @@ namespace Celine
         juce::OwnedArray<Entry> entries;
         std::unique_ptr<CollapseTab> tab;
 
-        /** Declared last so the VBlank callback disconnects before any child or tween dies. */
-        juce::VBlankAttachment foldFrames{this, [this] { stepFold(); }};
+        /** Attached only while `unfold` is moving so idle palettes do not spin VBlank. */
+        std::optional<juce::VBlankAttachment> foldFrames;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ElementPalette)
     };
@@ -156,9 +156,6 @@ namespace Celine
             }
         }
 
-        /** The mouse lines at the foot of the shortcut list. */
-        void setMouseHints(const juce::String& hints);
-
         /** A live reading in engineering notation with exactly two decimals, so the width
             stays steady as the value changes. */
         static juce::String formatReading(double value, const juce::String& unit);
@@ -200,6 +197,9 @@ namespace Celine
         /** The user wants to pick a file to play; the editor shows the dialog. */
         std::function<void()> onInputFileRequested;
 
+        /** Shown when it has something to show and is not put away. */
+        bool wantsToShow() const noexcept { return currentElement() != nullptr || shortcutsShown; }
+
         void resized() override;
         void paint(juce::Graphics&) override;
 
@@ -216,14 +216,7 @@ namespace Celine
             return directElement;
         }
 
-        /** Shown when it has something to show and is not put away. */
-        bool wantsToShow() const noexcept { return currentElement() != nullptr || shortcutsShown; }
         int layoutHeight = 0;
-        juce::String mouseHints{"Right- or middle-drag, or Space-drag, to move the canvas.\n"
-                                "Two fingers on a trackpad move it too.\n"
-                                "Scroll, pinch, or Shift and two fingers to zoom.\n"
-                                "Right-click a part to rotate, flip, copy or delete it.\n"
-                                "Middle-click a part to place another like it."};
 
         /** Every caption label. */
         std::array<juce::Label*, 14> captionLabels();
@@ -236,14 +229,8 @@ namespace Celine
         /** Width of the field column, padding excluded. */
         int contentWidth() const;
 
-        /** Height of the shortcut list: one line per text line. */
+        /** Height of the shortcut list. */
         int hintHeight() const;
-
-        /** Width of the shortcut list's longest line. */
-        int hintWidth() const;
-
-        /** Shrinks the shortcut list's font until its longest line fits, scrollbar included. */
-        void fitHintToWidth();
 
         void showNothingSelected();
 
@@ -259,6 +246,7 @@ namespace Celine
         int layOutFields(int width);
         static juce::String valueTextFor(const SchematicModel::Element& e);
         static juce::String secondValueText(const SchematicModel::Element& e);
+        void flushFocusedEditor();
         void commitValue();
         void commitOrder();
         void commitKnob();
@@ -352,17 +340,10 @@ namespace Celine
         juce::ToggleButton cabButton{"Speaker cabinet"};
         juce::Label cabFileCaption;
         juce::TextButton cabFileButton;
-        /** The shortcut list shown with nothing selected. A Label for its text and font,
-            but it paints each line's key ("S", "Cmd/Ctrl+R", "Delete", the text before the
-            line's double space) in bold, in the page's ink, and the rest in the grey. */
-        struct ShortcutList : juce::Label
+        /** The shortcut list shown with nothing selected: grouped keycaps, tool icons,
+            and mouse/trackpad gesture drawings. */
+        struct ShortcutList : juce::Component
         {
-            /** The key of `line` and what follows it; no key when the line has none. */
-            static std::pair<juce::String, juce::String> split(const juce::String& line);
-
-            /** How wide `line` is drawn, the key in bold. */
-            float lineWidth(const juce::String& line) const;
-
             void paint(juce::Graphics&) override;
 
             /** The height the grouped list is drawn at: tools, the parts' letters, editing, and

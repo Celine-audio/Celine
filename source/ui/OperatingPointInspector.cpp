@@ -46,7 +46,8 @@ namespace Celine
             hasSymbol = true;
             symbol = part->type;
 
-            if (const auto* device = result->findDevice (elementId))
+            const auto* device = result->findDevice (elementId);
+            if (device != nullptr)
             {
                 if (device->note.isNotEmpty())
                 {
@@ -64,7 +65,7 @@ namespace Celine
 
             if (! part->readings.empty())
             {
-                caption (result->findDevice (elementId) != nullptr ? "CURRENT AND POWER" : "READINGS");
+                caption (device != nullptr ? "CURRENT AND POWER" : "READINGS");
                 for (const auto& q : part->readings)
                     row (q.key, {}, q.unit == "V" ? Bench::formatVolts (q.value) : Bench::formatQuantity (q.value, q.unit));
             }
@@ -84,6 +85,11 @@ namespace Celine
             row ("To ground", {}, Bench::formatVolts (net.volts));
 
             caption ("ON THIS NET");
+            int validTotal = 0;
+            for (const int id : net.elementIds)
+                if (result->findPart (id) != nullptr)
+                    ++validTotal;
+
             int listed = 0;
             for (const int id : net.elementIds)
             {
@@ -93,7 +99,7 @@ namespace Celine
 
                 if (listed++ == maximumPartsListed)
                 {
-                    row ({}, "+" + juce::String (static_cast<int> (net.elementIds.size()) - maximumPartsListed) + " more", {});
+                    row ({}, "+" + juce::String (validTotal - maximumPartsListed) + " more", {});
                     break;
                 }
 
@@ -113,14 +119,6 @@ namespace Celine
         }
 
         repaint();
-    }
-
-    int OperatingPointInspector::getPreferredHeight() const noexcept
-    {
-        int height = headerHeight + pad / 2;
-        for (const auto& r : rows)
-            height += r.caption ? captionHeight : rowHeight;
-        return height + pad;
     }
 
     void OperatingPointInspector::paint (juce::Graphics& g)

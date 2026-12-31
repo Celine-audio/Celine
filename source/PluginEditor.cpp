@@ -141,7 +141,6 @@ PluginEditor::PluginEditor (PluginProcessor& p)
     refreshControls();
     updateToolButtons();
     refreshTraces();
-    applyMouseHints();
 
     // The baseline: undo stops here.
     history.reset (processorRef.getSchematic().toValueTree());
@@ -461,10 +460,6 @@ void PluginEditor::buildPanels()
     // The end of a drag: the next one starts a fresh undo step.
     canvas.onGestureEnd = [this] { gestureRecorded = false; };
 
-    // The canvas asks for a snapshot; it knows nothing about audio.
-    canvas.scopeReader = [this] (int elementId, Celine::ScopeReading& out)
-    { return readScopeTrace (elementId, out); };
-
     canvas.onUndoRequested = [this] { undo(); };
     canvas.onRedoRequested = [this] { redo(); };
 
@@ -596,35 +591,42 @@ PluginEditor::~PluginEditor()
 }
 
 //==============================================================================
-void PluginEditor::schematicChangedExternally()
+void PluginEditor::resetEditorAfterSheetChange (bool rebuild)
 {
-    refreshTraces();
+    gestureRecorded = false;
     hideActions();
-
+    refreshTraces();
     canvas.refresh();
     frameDrawing();
     inspector.setElement (nullptr);
-    refreshControls();
+    history.reset (processorRef.getSchematic().toValueTree());
+    updateActionButtons();
+
+    if (rebuild)
+        rebuildCircuit();
+    else
+        refreshControls();
 
     // What the bench measured is another sheet's; the cabinet may be another file.
+    refreshPlayName();
+    playPage.refreshCabinet();
     testPage.sheetChanged();
     renderPage.sheetChanged (true);
-    playPage.refreshCabinet();
     libraryPanel.dismissPrompt();
     if (isLibraryOpen())
         libraryPanel.refresh();
+}
 
+void PluginEditor::schematicChangedExternally()
+{
     // Mirror whatever preset metadata the processor now holds (set by loadPresetFile()
     // or setStateInformation(), or cleared by a bare restoreDocument()).
     lastCircuitFile = processorRef.presetFile;
     showPresetFromProcessor();
 
-    // A new document: reset the history.
-    history.reset (processorRef.getSchematic().toValueTree());
-    updateActionButtons();
+    resetEditorAfterSheetChange (false);
 
-    if (! processorRef.didLastBuildFail())
-        lastBuildError.clear();
+    lastBuildError.clear();
     pendingRebuild = false;
     refreshRebuildButtonColour();
     setStatus (processorRef.presetFile != juce::File{}
@@ -640,7 +642,7 @@ void PluginEditor::schematicChangedExternally()
 
         openPrompt = Ui::showPrompt (
             this, PresetLibrary::getProductName(), "Made in a newer version",
-            juce::String::fromUTF8 ("This schematic was made in a newer version of Céline. Some elements or"
+            juce::String::fromUTF8 ("This schematic was made in a newer version of C\xc3\xa9line. Some elements or"
                                     " models might not be available and might not work properly."),
             { "I understand" });
     }
@@ -782,54 +784,41 @@ namespace
     }
 } // namespace
 
-void PluginEditor::undo()
+void PluginEditor::applyHistoryState (const juce::ValueTree& state, const juce::String& label)
 {
-    const auto state = history.undo();
-
     if (! state.isValid())
         return;
 
+    gestureRecorded = false;
     hideActions();
     const auto resolved = resolveHistoryStateAgainstLibrary (state, processorRef.getSchematic());
     processorRef.getSchematic().restoreFromValueTree (resolved);
 
-    // Undo restores the drawing, not the knobs: re-seed the positions from the parameters.
+    // History restores the drawing, not the knobs: re-seed positions from parameters.
     processorRef.adoptControlPositions();
 
-    // Undo is an edit: it lights Rebuild rather than rebuilding. The cabinet is outside the
-    // matrix, so refresh it immediately to match the restored Output terminal.
+    // Undo/redo is an edit: it lights Rebuild rather than rebuilding. The cabinet is outside
+    // the matrix, so refresh it immediately to match the restored Output terminal.
     const auto cabProblem = processorRef.refreshCabinet();
+    playPage.refreshCabinet();
+    renderPage.sheetChanged();
     canvas.refresh();
     inspector.setElement (canvas.getSelectedElement());
     if (isLibraryOpen())
         libraryPanel.refresh();
     markPending();
     updateActionButtons();
-    setStatus (cabProblem.isNotEmpty() ? cabProblem : juce::String ("Undo"), false);
+    setStatus (cabProblem.isNotEmpty() ? cabProblem : label, false);
+}
+
+void PluginEditor::undo()
+{
+    applyHistoryState (history.undo(), "Undo");
 }
 
 void PluginEditor::redo()
 {
-    const auto state = history.redo();
-
-    if (! state.isValid())
-        return;
-
-    hideActions();
-    const auto resolved = resolveHistoryStateAgainstLibrary (state, processorRef.getSchematic());
-    processorRef.getSchematic().restoreFromValueTree (resolved);
-
-    // As in undo: the knobs stay put.
-    processorRef.adoptControlPositions();
-
-    const auto cabProblem = processorRef.refreshCabinet();
-    canvas.refresh();
-    inspector.setElement (canvas.getSelectedElement());
-    if (isLibraryOpen())
-        libraryPanel.refresh();
-    markPending();
-    updateActionButtons();
-    setStatus (cabProblem.isNotEmpty() ? cabProblem : juce::String ("Redo"), false);
+    applyHistoryState (history.redo(), "Redo");
 }
 
 void PluginEditor::updateActionButtons()
@@ -857,29 +846,28 @@ void PluginEditor::markPending()
     repaint();
 }
 
-void PluginEditor::rebuildCircuit()
+void PluginEditor::applyConsoleWorkflowVisibility()
 {
-    const auto result = processorRef.rebuild();
-
-    // The console is DESIGN's and hidden on BENCH and RENDER: what a build pressed there
-    // has to say waits for DESIGN if it is a problem (the console holds those up), and otherwise goes.
-    const bool consoleHidden = workflow != Celine::Workflow::design && ! console.isVisible();
-    const auto keepConsoleForDesign = [this, consoleHidden]
+    // The console belongs to DESIGN and stays hidden on BENCH, RENDER, and PLAY: problems
+    // reported off DESIGN wait to appear when returning to DESIGN.
+    if (workflow != Celine::Workflow::design && console.isVisible())
     {
-        if (! consoleHidden)
-            return;
-
         consoleWasShowing = console.hasProblems();
         console.setVisible (false);
-    };
+    }
+}
 
+void PluginEditor::applyBuildResult (const SchematicModel::BuildResult& result,
+                                     const juce::String& successOverride)
+{
     if (! result.isValid())
     {
         // The previous circuit keeps running; the reason is the first diagnostic.
         lastBuildError = result.error;
         console.setMessages ("Build failed", true, result.diagnostics);
-        keepConsoleForDesign();
+        applyConsoleWorkflowVisibility();
         refreshRebuildButtonColour();
+        playPage.repaint();
         return;
     }
 
@@ -889,18 +877,31 @@ void PluginEditor::rebuildCircuit()
 
     refreshControls();
 
-    const auto parts = juce::String (processorRef.getSchematic().getElements().size());
-    const auto issues = static_cast<int> (result.diagnostics.size());
+    if (successOverride.isNotEmpty())
+    {
+        console.setHeadline (successOverride, false);
+    }
+    else
+    {
+        const auto parts = juce::String (processorRef.getSchematic().getElements().size());
+        const auto issues = static_cast<int> (result.diagnostics.size());
 
-    console.setMessages ("Built " + parts + " parts"
-                             + (issues > 0 ? ", " + juce::String (issues)
-                                                 + (issues == 1 ? " note" : " notes")
-                                           : ""),
-                         false, result.diagnostics);
-    keepConsoleForDesign();
+        console.setMessages ("Built " + parts + " parts"
+                                 + (issues > 0 ? ", " + juce::String (issues)
+                                                     + (issues == 1 ? " note" : " notes")
+                                               : ""),
+                             false, result.diagnostics);
+    }
+
+    applyConsoleWorkflowVisibility();
     renderPage.sheetChanged();
-
+    playPage.repaint();
     repaint();
+}
+
+void PluginEditor::rebuildCircuit()
+{
+    applyBuildResult (processorRef.rebuild());
 }
 
 //==============================================================================
@@ -959,6 +960,7 @@ void PluginEditor::reportHeldSamples()
         "The circuit could not be solved on " + juce::String (fresh)
         + (fresh == 1 ? " sample" : " samples")
         + ", they were repeated to protect the audio thread. This is an engine limitation or a schematic issue. Please report it.");
+    applyConsoleWorkflowVisibility();
 }
 
 void PluginEditor::timerCallback()
@@ -1011,6 +1013,7 @@ void PluginEditor::setStatus (const juce::String& message, bool isError)
 {
     // Everything the plugin has to say goes to the console.
     console.setHeadline (message, isError);
+    applyConsoleWorkflowVisibility();
 }
 
 bool PluginEditor::readScopeTrace (int elementId, Celine::ScopeReading& out) const
@@ -1366,6 +1369,8 @@ void PluginEditor::writeCircuit (const juce::File& file)
     {
         // Saving makes an edited sheet a preset again.
         setLoadedPreset (file);
+        refreshPlayName();
+        renderPage.refreshFromCircuit();
         setStatus ("Saved to " + file.getFileName(), false);
     }
     else
@@ -1468,22 +1473,9 @@ void PluginEditor::refreshPresetLibrary()
 
 void PluginEditor::startNewSheet()
 {
-    hideActions();
     processorRef.getSchematic().clear();
     setLoadedPreset ({});
-    refreshTraces();
-    canvas.refresh();
-    frameDrawing();
-    inspector.setElement (nullptr);
-    history.reset (processorRef.getSchematic().toValueTree());
-    updateActionButtons();
-    rebuildCircuit();
-    playPage.refreshCabinet();
-    testPage.sheetChanged();
-    renderPage.sheetChanged (true);
-    libraryPanel.dismissPrompt();
-    if (isLibraryOpen())
-        libraryPanel.refresh();
+    resetEditorAfterSheetChange (true);
 }
 
 void PluginEditor::loadFactoryPreset (int index)
@@ -1493,25 +1485,13 @@ void PluginEditor::loadFactoryPreset (int index)
     if (! juce::isPositiveAndBelow (index, names.size()))
         return;
 
-    hideActions();
     SchematicModel::Examples::load (processorRef.getSchematic(), index);
-    refreshTraces();
-    canvas.refresh();
-    frameDrawing();
-    inspector.setElement (nullptr);
-    history.reset (processorRef.getSchematic().toValueTree());
-    updateActionButtons();
-    rebuildCircuit();
-    playPage.refreshCabinet();
-    testPage.sheetChanged();
-    renderPage.sheetChanged (true);
-    libraryPanel.dismissPrompt();
-    if (isLibraryOpen())
-        libraryPanel.refresh();
 
-    // After rebuildCircuit and the canvas refresh; neither goes through restoreDocument,
-    // so no callback will overwrite this.
+    // Update preset metadata before resetting the editor and side pages so RENDER's
+    // label placeholders, output filenames, and PLAY's amp-head plate read the new
+    // factory preset name immediately.
     setLoadedFactoryPreset (names[index]);
+    resetEditorAfterSheetChange (true);
     setStatus ("Loaded " + names[index], false);
 }
 
@@ -1662,16 +1642,20 @@ namespace
 {
     const juce::String levelsInDbuKey { "levelsInDbu" };
     const juce::String inspectorShortcutsKey { "inspectorShortcuts" };
-}
 
-void PluginEditor::applyMouseHints()
-{
-    // One set of controls, for everyone: the mouse lines at the foot of the shortcut list.
-    inspector.setMouseHints ("Right- or middle-drag to move the canvas.\n"
-                             "Two fingers on a trackpad move it too.\n"
-                             "Scroll, pinch, or Shift and two fingers to zoom.\n"
-                             "Right-click a part to rotate, flip, copy or delete it.\n"
-                             "Middle-click a part to place another like it.");
+    // Opened for each read and write, since every instance shares the file.
+    bool readMachineBool (const juce::String& key, bool defaultValue)
+    {
+        const juce::PropertiesFile file (PresetLibrary().getSettingsFile(), PresetLibrary::getSettingsOptions());
+        return file.getBoolValue (key, defaultValue);
+    }
+
+    void writeMachineBool (const juce::String& key, bool value)
+    {
+        juce::PropertiesFile file (PresetLibrary().getSettingsFile(), PresetLibrary::getSettingsOptions());
+        file.setValue (key, value);
+        file.saveIfNeeded();
+    }
 }
 
 void PluginEditor::showActions (juce::Point<int> atOnCanvas)
@@ -1724,74 +1708,29 @@ void PluginEditor::placeActions()
 
 bool PluginEditor::inspectorShortcutsShown()
 {
-    const juce::PropertiesFile file (PresetLibrary().getSettingsFile(), PresetLibrary::getSettingsOptions());
-    return file.getBoolValue (inspectorShortcutsKey, true);
+    return readMachineBool (inspectorShortcutsKey, true);
 }
 
 void PluginEditor::setInspectorShortcutsShown (bool shown)
 {
-    juce::PropertiesFile file (PresetLibrary().getSettingsFile(), PresetLibrary::getSettingsOptions());
-    file.setValue (inspectorShortcutsKey, shown);
-    file.saveIfNeeded();
+    writeMachineBool (inspectorShortcutsKey, shown);
 }
 
 bool PluginEditor::levelsShownInDbu()
 {
-    // Opened for each read and write, since every instance shares the file.
-    const juce::PropertiesFile file (PresetLibrary().getSettingsFile(), PresetLibrary::getSettingsOptions());
-    return file.getBoolValue (levelsInDbuKey, false);
+    return readMachineBool (levelsInDbuKey, false);
 }
 
 void PluginEditor::setLevelsShownInDbu (bool inDbu)
 {
-    juce::PropertiesFile file (PresetLibrary().getSettingsFile(), PresetLibrary::getSettingsOptions());
-    file.setValue (levelsInDbuKey, inDbu);
-    file.saveIfNeeded();
+    writeMachineBool (levelsInDbuKey, inDbu);
 }
 
 void PluginEditor::applyLevelReadouts()
 {
-    using Strip = Celine::ControlStrip;
-
-    // Accepts the value with or without its unit.
-    const auto number = [] (const juce::String& text) { return text.getDoubleValue(); };
     const bool inDbu = levelsShownInDbu();
-
-    if (inDbu)
-    {
-        if (inputField != nullptr)
-        {
-            inputField->setFormatAndParse (
-                [] (double gain) { return Strip::formatDbu (PluginProcessor::inputGainToDbu (gain)); },
-                [number] (const juce::String& text)
-                { return number (text) - PluginProcessor::fullScaleSineDbu(); });
-            inputField->setTooltip ("Input level, in dBu at the circuit");
-        }
-
-        if (outputField != nullptr)
-        {
-            outputField->setFormatAndParse (
-                [] (double gain) { return Strip::formatDbu (PluginProcessor::outputGainToDbu (gain)); },
-                [number] (const juce::String& text)
-                { return PluginProcessor::fullScaleSineDbu() - number (text); });
-            outputField->setTooltip ("Output level, in dBu at the circuit");
-        }
-    }
-    else
-    {
-        if (inputField != nullptr)
-        {
-            inputField->setFormatAndParse (Strip::formatDecibels, number);
-            inputField->setTooltip ("Input level");
-        }
-
-        if (outputField != nullptr)
-        {
-            outputField->setFormatAndParse (Strip::formatDecibels, number);
-            outputField->setTooltip ("Output level");
-        }
-    }
-
+    Celine::ControlStrip::configureLevelReadout (inputField.get(), true, inDbu);
+    Celine::ControlStrip::configureLevelReadout (outputField.get(), false, inDbu);
     playPage.applyLevelReadouts (inDbu);
 }
 
@@ -1866,19 +1805,11 @@ void PluginEditor::showSettingsMenu()
                 return;
 
             const auto result = safe->processorRef.setOversamplingFactor (factor);
-            safe->refreshControls();
-
-            if (! result.isValid())
-            {
-                safe->setStatus (result.error, true);
-                return;
-            }
-
-            safe->setStatus (factor == 1  ? juce::String ("Oversampling off.")
+            const auto msg = factor == 1  ? juce::String ("Oversampling off.")
                            : factor <= 4  ? juce::String (factor) + "x oversampling. Reduces aliasing but increases CPU usage."
                            : factor == 8  ? juce::String ("8x oversampling. About 7x usage.")
-                                          : juce::String ("16x oversampling. About 13x usage, best kept for rendering."),
-                             false);
+                                          : juce::String ("16x oversampling. About 13x usage, best kept for rendering.");
+            safe->applyBuildResult (result, msg);
         });
 
         menu.addItem (item);
@@ -1929,13 +1860,17 @@ void PluginEditor::showSettingsMenu()
 
     // --------------------------------------------------------------------------
     // Standalone only: open the audio device dialog directly.
-    if (auto* holder = standalonePluginHolder())
+    if (standalonePluginHolder() != nullptr)
     {
         menu.addSeparator();
         menu.addSectionHeader ("Audio");
 
         juce::PopupMenu::Item audio ("Audio / MIDI settings" + ellipsis);
-        audio.setAction ([holder] { holder->showAudioSettingsDialog(); });
+        audio.setAction ([]
+        {
+            if (auto* h = standalonePluginHolder())
+                h->showAudioSettingsDialog();
+        });
 
         menu.addItem (audio);
     }
@@ -2202,12 +2137,6 @@ void PluginEditor::paintContent (juce::Graphics& g)
     g.fillAll (Celine::Theme::phWindow());
     paintMasthead (g);
 
-    g.setColour (Celine::Theme::phRule());
-    constexpr int divH = 18;
-    const float divY = static_cast<float> (Celine::Theme::toolbarHeight - divH) * 0.5f;
-    for (const int divX : toolbarDividers)
-        g.fillRect (static_cast<float> (divX), divY, 1.0f, static_cast<float> (divH));
-
     g.setColour (Celine::Theme::phPage());
     g.fillRect (page);
 }
@@ -2223,7 +2152,6 @@ void PluginEditor::layOutToolbar (juce::Rectangle<int>& area)
     auto toolbar = area.removeFromTop (Celine::Theme::toolbarHeight);
     const int barY = toolbar.getY() + (toolbar.getHeight() - barH) / 2;
 
-    toolbarDividers.clear();
     const bool designing = workflow == Celine::Workflow::design;
 
     // Rebuild on BENCH and RENDER too: both operate on the circuit as last built, what is
@@ -2258,12 +2186,11 @@ void PluginEditor::layOutToolbar (juce::Rectangle<int>& area)
 
     // Centre group: [Save] [Load] [Preset...] ([Import] on DESIGN), centred on the window
     // when there is room and clamped cleanly between the left tabs and right actions.
-    const int buttonsCount = designing ? 3 : 2;
-    const int buttonsW = buttonsCount * (barH + gap);
-    const int avail = juce::jmax (0, rightLimit - groupGap - leftLimit - buttonsW);
+    const int fixedButtonsW = designing ? (3 * barH + 3 * gap) : (2 * barH + 2 * gap);
+    const int avail = juce::jmax (0, rightLimit - groupGap - leftLimit - fixedButtonsW);
     const int fieldW = juce::jmin (340, avail);
     const bool showField = fieldW >= 56;
-    const int groupW = buttonsW + (showField ? fieldW : 0) - (designing ? gap : (showField ? 0 : gap));
+    const int groupW = 2 * barH + gap + (showField ? gap + fieldW : 0) + (designing ? gap + barH : 0);
 
     const int lowest = leftLimit;
     const int highest = juce::jmax (lowest, rightLimit - groupGap - groupW);
@@ -2310,9 +2237,9 @@ void PluginEditor::paintMasthead (juce::Graphics& g)
 int PluginEditor::mastheadWidth()
 {
     // paintMasthead's own measure: 12 in, the 78 px mark and 14 after it, the hairline and
-    // 15 after that, then the name.
+    // 15 after that, then the upper-cased name.
     return 12 + 78 + 14 + 15
-         + juce::roundToInt (juce::GlyphArrangement::getStringWidth (mastheadFont(), mastheadName));
+         + juce::roundToInt (juce::GlyphArrangement::getStringWidth (mastheadFont(), Ui::upper (mastheadName)));
 }
 
 void PluginEditor::layOutPanels (juce::Rectangle<int> area)
@@ -2659,14 +2586,13 @@ void PluginEditor::showWorkflow (Celine::Workflow w)
     // once; the inspector and the traces fade with the palette (placeSheetAndBench).
     if (leavingDesign)
     {
-        inspectorWasShowing = inspector.isVisible();
         consoleWasShowing = console.isVisible();
         hideActions();
         console.setVisible (false);
     }
     else if (returning)
     {
-        inspector.setVisible (inspectorWasShowing);
+        inspector.setVisible (inspector.wantsToShow());
         console.setVisible (consoleWasShowing);
     }
 
@@ -2696,13 +2622,17 @@ void PluginEditor::showWorkflow (Celine::Workflow w)
     const float before = benchOpen.get();
 
     if (isFullPageWorkflow (w))
+    {
         benchOpen.setTarget (benchOpen.target(), false);
+        if (! juce::exactlyEqual (before, benchOpen.get()))
+            canvas.setView (benchOpen.get() > 0.5f ? benchView : designView);
+    }
     else
+    {
         benchOpen.setTarget (w == Workflow::bench ? 1.0f : 0.0f, animate);
-
-    // Arrived at once: looked at from the end it arrived at.
-    if (! isFullPageWorkflow (w) && ! benchOpen.isMoving() && ! juce::exactlyEqual (before, benchOpen.get()))
-        canvas.setView (w == Workflow::bench ? benchView : designView);
+        if (! benchOpen.isMoving() && ! juce::exactlyEqual (before, benchOpen.get()))
+            canvas.setView (w == Workflow::bench ? benchView : designView);
+    }
 
     playPage.setVisible (w == Workflow::play);
     renderPage.setVisible (w == Workflow::render);
@@ -2994,35 +2924,35 @@ PluginEditor::SidePaneBuildNotice::SidePaneBuildNotice()
     applyColours();
 }
 
-void PluginEditor::SidePaneBuildNotice::setState (bool isFailed, bool isPending, const juce::String& detailText)
+bool PluginEditor::SidePaneBuildNotice::setState (bool isFailed, bool isPending, const juce::String& detailText)
 {
-    if (failed == isFailed && pending == isPending && detail == detailText)
-        return;
+    juce::String nextHeadline, nextDetail;
+    if (isFailed)
+    {
+        nextHeadline = "Circuit last failed to build";
+        nextDetail = detailText.isNotEmpty()
+                         ? detailText
+                         : juce::String ("Still using the previous build. Fix the circuit and click Rebuild.");
+    }
+    else if (isPending)
+    {
+        nextHeadline = "Circuit was modified since last build";
+        nextDetail = detailText.isNotEmpty()
+                         ? detailText
+                         : juce::String ("Click Rebuild to apply changes here.");
+    }
+
+    if (failed == isFailed && pending == isPending && headline == nextHeadline && detail == nextDetail)
+        return false;
 
     failed = isFailed;
     pending = isPending;
-    detail = detailText;
-
-    if (failed)
-    {
-        headline = "Circuit last failed to build";
-        if (detail.isEmpty())
-            detail = "Still using the previous build. Fix the circuit and click Rebuild.";
-    }
-    else if (pending)
-    {
-        headline = "Circuit was modified since last build";
-        if (detail.isEmpty())
-            detail = "Click Rebuild to apply changes here.";
-    }
-    else
-    {
-        headline.clear();
-        detail.clear();
-    }
+    headline = std::move (nextHeadline);
+    detail = std::move (nextDetail);
 
     applyColours();
     repaint();
+    return true;
 }
 
 void PluginEditor::SidePaneBuildNotice::applyColours()
@@ -3093,11 +3023,13 @@ void PluginEditor::refreshSidePaneNotice()
     const juce::String detail = failed
         ? (lastBuildError.isNotEmpty() ? lastBuildError
                                        : juce::String ("Still using the previous build. Fix the circuit and click Rebuild."))
-        : juce::String ("Click Rebuild to apply changes here.");
+        : pendingRebuild
+            ? juce::String ("Click Rebuild to apply changes here.")
+            : juce::String();
 
-    sidePaneNotice.setState (failed, pendingRebuild, detail);
     renderPage.setBuildNotice (failed, pendingRebuild, detail);
-    placeSidePaneNotice();
+    if (sidePaneNotice.setState (failed, pendingRebuild, detail))
+        placeSidePaneNotice();
 }
 
 void PluginEditor::placeSidePaneNotice()
@@ -3133,5 +3065,6 @@ void PluginEditor::placeSidePaneNotice()
 
     sidePaneNotice.setBounds (x, y, w, noticeH);
     sidePaneNotice.setAlpha (split);
-    sidePaneNotice.toFront (false);
+    if (! isPresetLibraryShowing())
+        sidePaneNotice.toFront (false);
 }
