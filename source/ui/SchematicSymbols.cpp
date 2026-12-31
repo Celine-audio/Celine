@@ -775,11 +775,12 @@ namespace Celine
     }
 
     void SymbolPainter::drawPreview(juce::Graphics& g, ElementType type, juce::Rectangle<float> area,
-                                    juce::Colour colour)
+                                    juce::Colour colour, SwitchAction action)
     {
         // A temporary element at the origin.
         Element element;
         element.type = type;
+        element.switchAction = action;
         element.x = 0;
         element.y = 0;
 

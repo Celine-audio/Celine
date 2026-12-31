@@ -87,6 +87,7 @@ KINDS = {
     "switch": ("Switch", ("1", "2"), None),
     "spdt": ("Spdt", ("com", "a", "b"), None),
     "sp3t": ("Spdt", ("com", "a", "b", "c"), None),
+    "6way": ("Spdt", ("com", "1", "2", "3", "4", "5", "6"), None),
     "vsource": ("VoltageSource", ("+", "-"), "V"),
     "isource": ("CurrentSource", ("+", "-"), "A"),
     "lfo": ("LfoSource", ("+", "-"), "V"),
@@ -105,6 +106,8 @@ KINDS = {
     "output": ("Output", ("1",), None),
     "probe": ("Probe", ("1",), None),
 }
+# Element.h's SwitchAction -> (throws, positions).
+SWITCH_SHAPES = {"0": (2, 2), "1": (2, 3), "2": (3, 3), "3": (6, 6)}
 SYMMETRIC = {"resistor", "capacitor", "inductor", "switch"}
 TAPERS = {"B": 0, "A": 1, "C": 2, "5A": 3, "10A": 4, "15A": 5, "20A": 6, "30A": 7}
 
@@ -364,6 +367,11 @@ def fill_values(part, raw, unit, table, problems):
             raise ValueError(f"throw should be one of {', '.join(places)}")
         part["attrs"].update(action=str(action), switchPosition=str(places[throw]),
                              closed="1" if throw == "a" else "0")
+    elif kind == "6way":
+        throw = str(raw.get("throw", "1"))
+        if throw not in ("1", "2", "3", "4", "5", "6"):
+            raise ValueError("throw should be 1 to 6")
+        part["attrs"].update(action="3", switchPosition=str(int(throw) - 1), closed="1" if throw == "1" else "0")
     elif kind == "opamp":
         ideal = flat(raw.get("model", "")) in ("IDEAL", "CELINE:OPAMPIDEAL")
         if not ideal and "v+" not in raw:
@@ -552,8 +560,8 @@ def place_point(x, y, part):
 
 def local_pins(part, table):
     if part["type"] == "Spdt":
-        throws = 3 if part["kind"] == "sp3t" else 2
-        return [(0, 2)] + [(2 * t - 2 if throws == 3 else 2 * t - 1, -2) for t in range(throws)]
+        throws = SWITCH_SHAPES[part["attrs"].get("action", "0")][0]
+        return [(0, 2)] + [(2 * t - (throws - 1), -2) for t in range(throws)]
     return table[part["type"]]["pins"]
 
 
@@ -900,7 +908,7 @@ def write_sheet(path, sheet, parts, table, output_db=0.0):
         if part["type"] in ("Potentiometer", "Switch", "Spdt"):
             position = float(part["attrs"].get("controlPosition", part["attrs"].get("closed", 0)))
             if part["type"] == "Spdt":
-                position = int(part["attrs"]["switchPosition"]) / (1 if part["attrs"]["action"] == "0" else 2)
+                position = int(part["attrs"]["switchPosition"]) / (SWITCH_SHAPES[part["attrs"]["action"]][1] - 1)
             controls.setdefault((part["type"] == "Potentiometer", part["label"]), position)
     for number, (a, b) in enumerate(sheet.wires, 1):
         ET.SubElement(drawing, "WIRE", {"id": str(number), "x1": str(a[0]), "y1": str(a[1]),
@@ -932,7 +940,7 @@ def read_sheet_nets(path, table):
     elements, points = [], set()
     for e in drawing.findall("ELEMENT"):
         name = type_names[int(e.get("type"))]
-        part = {"type": name, "kind": "sp3t" if e.get("action") == "2" else name, "x": int(e.get("x")),
+        part = {"type": name, "attrs": {"action": e.get("action", "0")}, "x": int(e.get("x")),
                 "y": int(e.get("y")), "orientation": int(e.get("orientation")), "mirrored": e.get("mirrored") == "1"}
         pins = pins_of(part, table)
         points.update(pins)
@@ -1058,7 +1066,7 @@ def show_bench(report, problems, parts=None, spec=None):
     for control in report["controls"]:
         sweep = control["gainDbAt100_1k_5k"]
         print(f"  {control['name']:<12}" + "   ".join(
-            f"{at}: " + "/".join(f"{g:.0f}" for g in gains) for at, gains in zip(("0", "half", "full"), sweep)))
+            f"{at}: " + "/".join(f"{g:.0f}" for g in gains) for at, gains in zip(("0", "half", "full") if len(sweep) == 3 else range(1, len(sweep) + 1), sweep)))
         if max(max(c) - min(c) for c in zip(*sweep)) < 0.1:
             problems.warn(f"control '{control['name']}' changes nothing at small signal. Check its wiring on the image.")
     if max(g for _, g in report["responseDb"]) < -80:

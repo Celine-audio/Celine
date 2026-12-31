@@ -394,7 +394,7 @@ TEST_CASE("Every part exports in every turn and mirror, connected and on its foo
                 e.modelIndex = m;
 
                 if (type == ElementType::Spdt)
-                    e.switchAction = static_cast<SwitchAction>(o % 3);
+                    e.switchAction = static_cast<SwitchAction>(o % numSwitchActions);
 
                 const auto copy = e;
                 for (int p = 0; p < copy.getPinCount(); ++p)
@@ -410,6 +410,41 @@ TEST_CASE("Every part exports in every turn and mirror, connected and on its foo
             checkAgainstCeline(sheet, juce::String(getElementInfo(type).name).removeCharacters(" ()") + juce::String(m), false);
         }
     }
+}
+
+TEST_CASE("6-way switches export one part a pole, common on 1 and throws on 2 to 7", "[kicad]")
+{
+    Schematic sheet;
+    add(sheet, ElementType::Ground, 0, 40);
+
+    for (int k = 0; k < 2; ++k)
+    {
+        auto& s = add(sheet, ElementType::Spdt, k * 20, 0);
+        s.label = "FAC";
+        s.switchAction = SwitchAction::SixWay;
+        s.switchPosition = 2 + k;
+    }
+
+    Interchange::KiCadProject project;
+    exportAndRead(sheet, "sixway", project, false); // its pins are left open
+
+    CHECK(project.schematic.contains("Celine:SW_6way"));
+    CHECK(project.schematic.contains("\"6-way\""));
+    CHECK(project.schematic.contains(wirePads(7)));
+
+    std::set<juce::String> references;
+    int pins = 0;
+
+    for (const auto& pin : project.pins)
+        if (pin.reference.startsWith("SW"))
+        {
+            references.insert(pin.reference);
+            CHECK(pin.number == juce::String(pin.pin + 1));
+            ++pins;
+        }
+
+    CHECK(references.size() == 2);
+    CHECK(pins == 14);
 }
 
 TEST_CASE("Ganged parts, dual packages, supplies and the power connector", "[kicad]")

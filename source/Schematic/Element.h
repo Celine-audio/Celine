@@ -52,8 +52,8 @@ namespace SchematicModel
         /** A box drawn behind the circuit to group parts. No pins. */
         Rectangle,
 
-        /** A single-pole changeover switch with two or three throws, in ON-ON, ON-OFF-ON or
-            ON-ON-ON action (see SwitchAction). More poles: several switches with one label.
+        /** A single-pole changeover switch with two, three or six throws, in ON-ON, ON-OFF-ON,
+            ON-ON-ON or 6-way action (see SwitchAction). More poles: several switches with one label.
             Named Spdt for file compatibility. */
         Spdt,
 
@@ -110,7 +110,7 @@ namespace SchematicModel
     inline constexpr int minRectangleSize = 3;
 
     /** Most pins of any fixed type: a centre-tapped transformer's five. */
-    inline constexpr int maxPinsPerElement = 5;
+    inline constexpr int maxPinsPerElement = 7;
 
     /** A pin's offset from the element's centre, in grid units. */
     struct PinOffset
@@ -469,7 +469,8 @@ namespace SchematicModel
     /** How a changeover switch moves:
         - ON-ON: two positions, throw A or throw B;
         - ON-OFF-ON: three positions, the middle connects nothing;
-        - ON-ON-ON: three positions and three throws.
+        - ON-ON-ON: three positions and three throws;
+        - 6-way: six positions and six throws, a rotary selector.
 
         The integer value is saved. */
     enum class SwitchAction
@@ -477,13 +478,14 @@ namespace SchematicModel
         OnOn = 0,
         OnOffOn = 1,
         OnOnOn = 2,
+        SixWay = 3,
     };
 
-    inline constexpr int numSwitchActions = 3;
+    inline constexpr int numSwitchActions = 4;
 
     inline juce::StringArray getSwitchActionNames()
     {
-        return {"ON-ON", "ON-OFF-ON", "ON-ON-ON"};
+        return {"ON-ON", "ON-OFF-ON", "ON-ON-ON", "6-way"};
     }
 
     /** How a pot's resistance follows its position. The integer value is saved. */
@@ -599,21 +601,22 @@ namespace SchematicModel
         /** Changeover switch only: how it moves. */
         SwitchAction switchAction = SwitchAction::OnOn;
 
-        /** Changeover switch only: lever position, 0 to positions - 1. The top position is
-            throw A, so A is on the right in the strip: ON-ON is B, A; ON-OFF-ON is B, off, A;
-            ON-ON-ON is C, B, A. */
+        /** Changeover switch only: lever position, 0 to positions - 1. On a lever the top
+            position is throw A, so A is on the right in the strip: ON-ON is B, A; ON-OFF-ON is
+            B, off, A; ON-ON-ON is C, B, A. A 6-way is a numbered selector instead: position 0
+            is throw 1, the leftmost, and it counts up clockwise. */
         int switchPosition = 1;
 
-        /** Two positions for ON-ON, three otherwise. */
+        /** Two positions for ON-ON, six for a 6-way, three otherwise. */
         int getSwitchPositions() const noexcept
         {
-            return switchAction == SwitchAction::OnOn ? 2 : 3;
+            return switchAction == SwitchAction::SixWay ? 6 : switchAction == SwitchAction::OnOn ? 2 : 3;
         }
 
-        /** Three throws for ON-ON-ON, two otherwise. */
+        /** Three throws for ON-ON-ON, six for a 6-way, two otherwise. */
         int getSwitchThrows() const noexcept
         {
-            return switchAction == SwitchAction::OnOnOn ? 3 : 2;
+            return switchAction == SwitchAction::SixWay ? 6 : switchAction == SwitchAction::OnOnOn ? 3 : 2;
         }
 
         /** The throw a position connects (0 for A), or -1 for an ON-OFF-ON's middle. Used by
@@ -626,12 +629,40 @@ namespace SchematicModel
             if (switchAction == SwitchAction::OnOffOn)
                 return position == 2 ? 0 : position == 0 ? 1 : -1;
 
-            return top - position;
+            return switchAction == SwitchAction::SixWay ? position : top - position;
         }
 
-        /** "SPDT" or "SP3T". */
+        /** The position that connects `wanted` (0 for A, -1 for off), or throw A's where the
+            action has no such throw. The inverse of getThrowAt. */
+        int getPositionOfThrow(int wanted) const noexcept
+        {
+            int onA = 0;
+
+            for (int k = 0; k < getSwitchPositions(); ++k)
+            {
+                if (getThrowAt(k) == wanted)
+                    return k;
+
+                if (getThrowAt(k) == 0)
+                    onA = k;
+            }
+
+            return onA;
+        }
+
+        /** What the part is called: its type's name, or "6-way" for a 6-way switch. */
+        juce::String getTypeName() const
+        {
+            return type == ElementType::Spdt && switchAction == SwitchAction::SixWay ? getSwitchKindName()
+                                                                                      : juce::String(getElementInfo(type).name);
+        }
+
+        /** "SPDT", "SP3T" or "6-way". */
         juce::String getSwitchKindName() const
         {
+            if (switchAction == SwitchAction::SixWay)
+                return "6-way";
+
             return getSwitchThrows() == 3 ? "SP3T" : "SPDT";
         }
 
@@ -641,8 +672,8 @@ namespace SchematicModel
             if (index == 0)
                 return {0, 2};
 
-            const int t = index - 1;
-            return {getSwitchThrows() == 3 ? 2 * t - 2 : 2 * t - 1, -2};
+            // Two squares apart, centred over the common.
+            return {2 * (index - 1) - (getSwitchThrows() - 1), -2};
         }
 
         /** Pot only: knob position, 0 to 1. Seeded into the strip at build time and written
@@ -684,7 +715,7 @@ namespace SchematicModel
             if (type == ElementType::Spdt)
             {
                 switchPosition = positionForValue(position, getSwitchPositions());
-                closed = switchPosition == getSwitchPositions() - 1;
+                closed = getThrowAt(switchPosition) == 0;
             }
             else if (isSwitch(type))
                 closed = positionForValue(position, 2) == 1;

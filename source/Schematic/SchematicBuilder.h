@@ -39,7 +39,7 @@ namespace SchematicModel
         {
             Circuit::Switch contact;
 
-            /** The part's position count, 2 or 3. */
+            /** The part's position count: 2, 3 or 6. */
             int positions = 2;
 
             /** Bit k set: closed in position k. */
@@ -61,7 +61,7 @@ namespace SchematicModel
             switches and changeovers alike; unlabelled ones stay separate. */
         std::vector<Contact> contacts;
 
-        /** 2 or 3: three if any switch on the control has three positions. */
+        /** 2, 3 or 6: the most any switch on the control has. */
         int positions = 2;
 
         /** The position that connects nothing (an ON-OFF-ON's middle), or -1. */
@@ -190,7 +190,7 @@ namespace SchematicModel
                 if (d.subject.isEmpty())
                     d.subject = element->label.isNotEmpty()
                                   ? element->label
-                                  : juce::String(getElementInfo(element->type).name);
+                                  : element->getTypeName();
             }
 
             diagnostics.push_back(std::move(d));

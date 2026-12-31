@@ -104,6 +104,7 @@ out of it, and `left_out` lists refs that are absent on purpose:
 | pot | `value`, `taper` (`A`, `B`, `C`, `5A` to `30A`), `position` 0 to 1, `label` for the knob's name |
 | switch | `closed`, `label` |
 | spdt, sp3t | `throw` it starts on (`a`, `b`, `c`, `off`), `centre_off` for an ON-OFF-ON |
+| 6way | `throw` it starts on, `1` to `6`; its pins are `com` and `1` to `6`. A rotary selector with fewer ways leaves the spare throws in `open_pins` |
 | diode, bjt, jfet, mosfet, triode, pentode, rectifier | `model`, as printed |
 | opamp | `model`, `v+`, `v-` (0 for ground). One part per amplifier, not per package |
 | lm386 | `supply` |

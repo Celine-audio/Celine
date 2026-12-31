@@ -74,6 +74,41 @@ namespace Celine
 
                 content.addAndMakeVisible(widget.lever.get());
             }
+            else if (control.kind == SchematicModel::LiveControl::Kind::Switch && control.positions > 3)
+            {
+                // More stops than a lever shows: a rotary selector, as the real part is. It has
+                // no attachment, which would give it the parameter's smooth range instead of
+                // stops; syncToggles() follows host changes.
+                widget.selector = std::make_unique<juce::Slider>();
+                auto& selector = *widget.selector;
+                const int top = control.positions - 1;
+
+                selector.setTitle(control.name);
+                selector.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
+                selector.setRange(0.0, static_cast<double>(top), 1.0);
+                selector.setScrollWheelEnabled(false);
+                content.addAndMakeVisible(selector);
+
+                showValueBelow(selector, formatStop, [top](const juce::String& text)
+                               { return static_cast<double>(juce::jlimit(0, top, text.getIntValue() - 1)); });
+
+                auto* parameter = widget.parameter;
+
+                // One gesture per drag. Slider also calls these around a typed value.
+                selector.onDragStart = [parameter] { if (parameter != nullptr) parameter->beginChangeGesture(); };
+                selector.onDragEnd = [parameter] { if (parameter != nullptr) parameter->endChangeGesture(); };
+
+                selector.onValueChange = [this, parameter, top, knob = &selector, ids = widget.elementIds]
+                {
+                    const float value = static_cast<float>(knob->getValue()) / static_cast<float>(top);
+
+                    if (parameter != nullptr)
+                        parameter->setValueNotifyingHost(value);
+
+                    if (onControlMoved)
+                        onControlMoved(ids, value);
+                };
+            }
             else if (control.kind == SchematicModel::LiveControl::Kind::Switch)
             {
                 // Switches use a float parameter like the knobs; the widget drives it directly and
@@ -225,6 +260,23 @@ namespace Celine
                 continue;
             }
 
+            if (widget.selector != nullptr && widget.parameter != nullptr)
+            {
+                // Left alone while it is being turned: the parameter is following it.
+                const int top = juce::roundToInt(widget.selector->getMaximum());
+                const int target = SchematicModel::Element::positionForValue(widget.parameter->getValue(), top + 1);
+
+                if (! widget.selector->isMouseButtonDown() && juce::roundToInt(widget.selector->getValue()) != target)
+                {
+                    widget.selector->setValue(target, juce::dontSendNotification);
+
+                    if (notify && onControlMoved)
+                        onControlMoved(widget.elementIds, static_cast<float>(target) / static_cast<float>(top));
+                }
+
+                continue;
+            }
+
             if (widget.toggle == nullptr || widget.parameter == nullptr)
                 continue;
 
@@ -256,6 +308,8 @@ namespace Celine
     {
         return juce::String(juce::roundToInt(position * 100.0)) + "%";
     }
+
+    juce::String ControlStrip::formatStop(double stop) { return juce::String(juce::roundToInt(stop) + 1); }
 
     juce::String ControlStrip::formatDecibels(double decibels)
     {
@@ -323,11 +377,11 @@ namespace Celine
         {
             auto cell = row.removeFromLeft(cellWidth);
 
-            if (widget.slider != nullptr)
+            if (auto* knob = widget.slider != nullptr ? widget.slider.get() : widget.selector.get())
             {
                 // Knob cap above its value box.
                 const auto face = layOutCell(cell, widget.label.get(), knobSize + valueHeight);
-                widget.slider->setBounds(face.withSizeKeepingCentre(cellWidth - 4, knobSize + valueHeight));
+                knob->setBounds(face.withSizeKeepingCentre(cellWidth - 4, knobSize + valueHeight));
             }
             else if (widget.toggle != nullptr)
             {

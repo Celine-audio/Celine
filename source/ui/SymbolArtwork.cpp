@@ -27,6 +27,7 @@ namespace Celine
             Ground, Input, Output, Resistor,
             Capacitor, CapacitorPolarised, Inductor, Potentiometer,
             SwitchClosed, SwitchOpen, SpdtA, SpdtB, SpdtOff, Sp3tA, Sp3tB, Sp3tC,
+            SixWay1, SixWay2, SixWay3, SixWay4, SixWay5, SixWay6,
             VoltageSource, Diode, DiodeZener, DiodeSchottky, DiodeLed,
             TransistorNpn, TransistorPnp, Triode, OpAmp,
             JfetN, JfetP, VacuumDiode, Pentode,
@@ -44,6 +45,7 @@ namespace Celine
             "ground", "input", "output", "resistor",
             "capacitor", "capacitor-polarised", "inductor", "potentiometer",
             "switch-closed", "switch-open", "spdt-a", "spdt-b", "spdt-off", "sp3t-a", "sp3t-b", "sp3t-c",
+            "sixway-1", "sixway-2", "sixway-3", "sixway-4", "sixway-5", "sixway-6",
             "voltage-source", "diode", "diode-zener", "diode-schottky", "diode-led",
             "transistor-npn", "transistor-pnp", "triode", "opamp",
             "jfet-n", "jfet-p", "vacuum-diode", "pentode",
@@ -528,6 +530,9 @@ namespace Celine
                 case ElementType::Spdt:
                 {
                     const int on = element.getThrowAt(element.switchPosition);
+
+                    if (element.switchAction == SwitchAction::SixWay)
+                        return (int) Asset::SixWay1 + on;
 
                     if (element.getSwitchThrows() == 3)
                         return (int) (on == 0 ? Asset::Sp3tA : on == 1 ? Asset::Sp3tB : Asset::Sp3tC);

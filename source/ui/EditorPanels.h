@@ -350,6 +350,7 @@ namespace Celine
 
         /** The card's heading: the part type and its model, painted beside its symbol. */
         juce::String headerTitle, headerSubtitle;
+        SchematicModel::SwitchAction headerAction = SchematicModel::SwitchAction::OnOn;
         bool headerHasSymbol = false;
         SchematicModel::ElementType headerType{};
 

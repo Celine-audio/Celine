@@ -2310,6 +2310,68 @@ TEST_CASE ("An ON-ON-ON switch makes each of its three throws in turn", "[schema
     CHECK (g[2] == Catch::Approx (10.0 / 110.0).margin (1.0e-3));
 }
 
+TEST_CASE ("A 6-way switch makes each of its six throws in turn", "[schematic]")
+{
+    // Throw 1, the leftmost, at the bottom of the travel, counting up clockwise: the order a
+    // numbered selector reads in, and the reverse of the levers'.
+    const std::vector<double> ohms { 1000.0, 2200.0, 4700.0, 10000.0, 22000.0, 100000.0 };
+    ThrowBench bench (SchematicModel::SwitchAction::SixWay, ohms);
+    const auto g = bench.gains ({ 0.0f, 0.2f, 0.4f, 0.6f, 0.8f, 1.0f });
+
+    for (size_t t = 0; t < ohms.size(); ++t)
+    {
+        INFO ("throw " << t + 1);
+        CHECK (g[t] == Catch::Approx (10000.0 / (10000.0 + ohms[t])).margin (1.0e-3));
+    }
+
+    // Anywhere else lands on the nearest stop.
+    const auto between = bench.gains ({ 0.09f, 0.11f, 0.95f });
+    CHECK (between[0] == Catch::Approx (g[0]).margin (1.0e-4));
+    CHECK (between[1] == Catch::Approx (g[1]).margin (1.0e-4));
+    CHECK (between[2] == Catch::Approx (g[5]).margin (1.0e-4));
+}
+
+TEST_CASE ("Two 6-way switches with one label are one two-pole switch", "[schematic]")
+{
+    using namespace SchematicModel;
+
+    Schematic sheet;
+    auto pin = [&sheet] (int id, int p) { return sheet.findElement (id)->getPinPosition (p); };
+
+    const auto input = sheet.addElement (ElementType::Input, -12, 2);
+    const auto output = sheet.addElement (ElementType::Output, 60, 2);
+    const auto load = sheet.addElement (ElementType::Resistor, 56, 6);
+    sheet.findElement (load)->value = 10000.0;
+    const auto ground = sheet.addElement (ElementType::Ground, 56, 12);
+    sheet.addWire (pin (output, 0), pin (load, 0));
+    sheet.addWire (pin (load, 1), pin (ground, 0));
+
+    for (const int x : { 0, 20 })
+    {
+        const auto id = sheet.addElement (ElementType::Spdt, x, 0);
+        auto* sw = sheet.findElement (id);
+        sw->switchAction = SwitchAction::SixWay;
+        sw->label = "FAC";
+        sheet.addWire (pin (input, 0), pin (id, 0));
+
+        for (int t = 1; t <= 6; ++t)
+            sheet.addWire (pin (id, t), pin (output, 0));
+    }
+
+    const auto result = buildCircuits (sheet, 48000.0, 1);
+    INFO (result.error);
+    REQUIRE (result.isValid());
+    REQUIRE (result.controls.size() == 1);
+    REQUIRE (result.controls[0].contacts.size() == 12);
+    CHECK (result.controls[0].positions == 6);
+    CHECK (result.controls[0].offPosition == -1);
+
+    for (int k = 0; k < 6; ++k)
+        for (int t = 0; t < 6; ++t)
+            for (const int pole : { 0, 6 })
+                CHECK (result.controls[0].contacts[(size_t) (pole + t)].isClosedAt ((float) k / 5.0f) == (t == k));
+}
+
 TEST_CASE ("An ON-OFF-ON switch connects nothing in the middle", "[schematic]")
 {
     ThrowBench bench (SchematicModel::SwitchAction::OnOffOn, { 1000.0, 100000.0 });
@@ -2324,7 +2386,7 @@ TEST_CASE ("Each switch action makes one throw per position, or none", "[schemat
 {
     using namespace SchematicModel;
 
-    for (const auto action : { SwitchAction::OnOn, SwitchAction::OnOffOn, SwitchAction::OnOnOn })
+    for (const auto action : { SwitchAction::OnOn, SwitchAction::OnOffOn, SwitchAction::OnOnOn, SwitchAction::SixWay })
     {
         Element sw;
         sw.type = ElementType::Spdt;
@@ -2405,6 +2467,24 @@ TEST_CASE ("A switch's action and position survive a save", "[schematic]")
     CHECK (back->switchAction == SwitchAction::OnOffOn);
     CHECK (back->switchPosition == 1);
     CHECK (back->getControlPosition() == Catch::Approx (0.5f));
+
+    // Every stop of a 6-way, with `closed` true on throw 1 alone.
+    for (int k = 0; k < 6; ++k)
+    {
+        Schematic selector;
+        const auto six = selector.addElement (ElementType::Spdt, 0, 0);
+        selector.findElement (six)->switchAction = SwitchAction::SixWay;
+        selector.findElement (six)->setControlPosition ((float) k / 5.0f);
+
+        Schematic again;
+        again.restoreFromValueTree (selector.toValueTree());
+        const auto* part = again.findElement (six);
+        REQUIRE (part != nullptr);
+        CHECK (part->switchAction == SwitchAction::SixWay);
+        CHECK (part->getPinCount() == 7);
+        CHECK (part->switchPosition == k);
+        CHECK (part->closed == (k == 0));
+    }
 
     // A sheet without an action is ON-ON, on the throw `closed` says.
     for (const bool closed : { true, false })
@@ -3607,6 +3687,85 @@ TEST_CASE ("A rebuilt switch shows its throw straight away", "[editor]")
     });
 }
 
+
+TEST_CASE ("A 6-way is a selector knob in the strip, in step with the drawing and the host", "[editor]")
+{
+    using namespace SchematicModel;
+
+    runWithinPluginEditor ([] (PluginProcessor& plugin)
+    {
+        auto& sheet = plugin.getSchematic();
+        sheet.clear();
+
+        // A divider, with the switch's common on the input and its throws open.
+        const auto sw = sheet.addElement (ElementType::Spdt, 0, 0);
+        sheet.findElement (sw)->label = "FAC";
+        sheet.findElement (sw)->switchAction = SwitchAction::SixWay;
+        sheet.findElement (sw)->setControlPosition (0.4f); // stop 3
+        sheet.addElement (ElementType::Input, -20, 0);
+        const auto feed = sheet.addElement (ElementType::Resistor, -18, 2);
+        sheet.addElement (ElementType::Output, -16, 4);
+        const auto load = sheet.addElement (ElementType::Resistor, -18, 6);
+        sheet.addElement (ElementType::Ground, -18, 10);
+        sheet.findElement (feed)->value = 10000.0;
+        sheet.findElement (load)->value = 10000.0;
+
+        const auto common = sheet.findElement (sw)->getPinPosition (0);
+        sheet.addWire ({ -18, 0 }, { -8, 0 });
+        sheet.addWire ({ -8, 0 }, { -8, common.y });
+        sheet.addWire ({ -8, common.y }, common);
+
+        const auto built = plugin.rebuild();
+        INFO (built.error);
+        REQUIRE (built.isValid());
+
+        Celine::ControlStrip strip (plugin);
+        strip.setSize (400, Celine::ControlStrip::preferredHeight);
+        strip.onControlMoved = [&sheet] (const std::vector<int>& ids, float position)
+        {
+            for (const int id : ids)
+                sheet.findElement (id)->setControlPosition (position);
+        };
+        strip.refresh();
+
+        std::function<juce::Slider*(juce::Component&)> findKnob = [&] (juce::Component& c) -> juce::Slider*
+        {
+            if (auto* s = dynamic_cast<juce::Slider*> (&c))
+                return s;
+
+            for (auto* child : c.getChildren())
+                if (auto* s = findKnob (*child))
+                    return s;
+
+            return nullptr;
+        };
+
+        auto* knob = findKnob (strip);
+        REQUIRE (knob != nullptr);
+        CHECK (knob->getWidth() > 0);
+
+        // Shown where the part was drawn, numbered from 1.
+        auto* parameter = plugin.apvts.getParameter (PluginProcessor::getControlParameterId (0));
+        REQUIRE (parameter != nullptr);
+        CHECK (knob->getValue() == 2.0);
+        CHECK (knob->getTextFromValue (knob->getValue()) == "3");
+        CHECK (knob->getValueFromText ("6") == 5.0);
+        CHECK (knob->getValueFromText ("99") == 5.0);
+        CHECK (knob->getValueFromText ("0") == 0.0);
+
+        // Turned by hand: whole stops only, to the parameter and the drawing.
+        knob->setValue (3.8, juce::sendNotificationSync);
+        CHECK (knob->getValue() == 4.0);
+        CHECK (parameter->getValue() == Catch::Approx (0.8f));
+        CHECK (sheet.findElement (sw)->switchPosition == 4);
+
+        // Moved by the host: to the nearest stop, and the drawing follows.
+        parameter->setValueNotifyingHost (0.23f);
+        strip.syncToggles();
+        CHECK (knob->getValue() == 1.0);
+        CHECK (sheet.findElement (sw)->switchPosition == 1);
+    });
+}
 
 TEST_CASE ("A new switch action keeps the throw the drawing shows", "[editor]")
 {

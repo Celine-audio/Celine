@@ -330,8 +330,11 @@ namespace
                 put (o, "name", built.controls[c].name);
                 put (o, "position", positions[c]);
                 juce::Array<juce::var> sweep;
-                for (const float at : { 0.0f, 0.5f, 1.0f })
+                // A 6-way at every stop; anything else at its ends and middle.
+                const int stops = juce::jmax (3, built.controls[c].positions);
+                for (int stop = 0; stop < stops; ++stop)
                 {
+                    const auto at = (float) stop / (float) (stops - 1);
                     built.controls[c].apply (circuit, at);
                     juce::Array<juce::var> gains;
                     for (const double f : { 100.0, 1000.0, 5000.0 })

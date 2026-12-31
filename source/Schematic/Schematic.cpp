@@ -1007,10 +1007,10 @@ namespace SchematicModel
                     juce::jlimit(0, numSwitchActions - 1, static_cast<int>(node.getProperty("action", 0))));
                 element.switchPosition = juce::jlimit(
                     0, element.getSwitchPositions() - 1,
-                    static_cast<int>(node.getProperty("switchPosition", element.closed ? element.getSwitchPositions() - 1 : 0)));
+                    static_cast<int>(node.getProperty("switchPosition", element.getPositionOfThrow(element.closed ? 0 : element.getSwitchThrows() - 1))));
 
                 if (element.type == ElementType::Spdt)
-                    element.closed = element.switchPosition == element.getSwitchPositions() - 1;
+                    element.closed = element.getThrowAt(element.switchPosition) == 0;
 
                 // Centred when missing, clamped to [0, 1].
                 element.controlPosition = juce::jlimit(

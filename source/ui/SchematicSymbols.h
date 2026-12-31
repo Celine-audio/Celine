@@ -138,7 +138,8 @@ namespace Celine
 
         /** Draws a type's symbol centred in `area`. For the palette. */
         static void drawPreview(juce::Graphics& g, SchematicModel::ElementType type, juce::Rectangle<float> area,
-                                juce::Colour colour);
+                                juce::Colour colour,
+                                SchematicModel::SwitchAction action = SchematicModel::SwitchAction::OnOn);
 
         /** The line width drawPreview uses in `area`, for things drawn beside the previews
             (the palette's wire). */

@@ -181,7 +181,7 @@ class Drawing(unittest.TestCase):
         """Any circuit, however tangled, comes back from the file with the nets it went in with."""
         kinds = {"resistor": {"value": "10k"}, "capacitor": {"value": "10n"}, "bjt": {"model": "2N3904"},
                  "opamp": {"model": "TL072", "v+": 9}, "triode": {"model": "12AX7"}, "diode": {"model": "1N4148"},
-                 "pot": {"value": "100k", "taper": "B"}, "spdt": {}, "sp3t": {}, "pentode": {"model": "EL34"},
+                 "pot": {"value": "100k", "taper": "B"}, "spdt": {}, "sp3t": {}, "6way": {"throw": "4"}, "pentode": {"model": "EL34"},
                  "transformer_ct": {"primary_turns": 1, "secondary_turns": 20}, "jfet": {"model": "J201"}}
         for seed in range(12):
             rng = random.Random(seed)

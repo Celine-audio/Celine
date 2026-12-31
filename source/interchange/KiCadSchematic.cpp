@@ -847,6 +847,31 @@ namespace Interchange
                 return id;
             }
 
+            /** The 6-way: Céline's drawing, its pins numbered as Céline has them, the common 1
+                and the throws 2 to 7. KiCad's own rotary has a mounting pin no wired switch has a
+                pad for. */
+            juce::String sixWaySymbol(const Element& e)
+            {
+                const juce::String id = "Celine:SW_6way";
+
+                if (used.count(id) == 0)
+                {
+                    // One drawing for them all, wherever each is turned to.
+                    Element first = e;
+                    first.switchPosition = 0;
+
+                    DrawnUnit unit;
+                    unit.graphics = artworkGraphics(first);
+
+                    for (int p = 0; p < first.getPinCount(); ++p)
+                        unit.pins.push_back({juce::String(p + 1), celinePinInLibrary(first, p), 0, 0.0});
+
+                    addDrawn(drawnSymbol(id, "SW", {unit}, true));
+                }
+
+                return id;
+            }
+
             juce::String powerAmpSymbol(const Element& e)
             {
                 const juce::String id = "Celine:LM386";
@@ -884,6 +909,9 @@ namespace Interchange
                         return getTaperCode(e.taper) + Celine::SymbolPainter::formatValue(e.value, "");
                     case ElementType::Switch: return "SPST";
                     case ElementType::Spdt:
+                        if (e.switchAction == SwitchAction::SixWay)
+                            return e.getSwitchKindName();
+
                         return e.switchAction == SwitchAction::OnOn ? juce::String("SPDT ON-ON")
                                : e.switchAction == SwitchAction::OnOffOn ? juce::String("SPDT ON-OFF-ON")
                                                                           : juce::String("SP3T ON-ON-ON");
@@ -1340,6 +1368,27 @@ namespace Interchange
                 done.insert(gang.begin(), gang.end());
 
                 const auto& e = elements[(size_t) i];
+
+                // One switch drawn alone, as a package of its own.
+                const auto addSingle = [&](int g)
+                {
+                    const auto& x = elements[(size_t) g];
+                    const bool plain = x.type == ElementType::Switch;
+                    const bool sixWay = ! plain && x.switchAction == SwitchAction::SixWay;
+                    const bool threeThrow = ! plain && x.getSwitchThrows() == 3;
+
+                    auto& p = newPackage(plain        ? use("Switch:SW_SPST").id
+                                         : sixWay     ? sixWaySymbol(x)
+                                         : threeThrow ? use("Switch:SW_SP3T").id
+                                                      : use("Switch:SW_SPDT").id,
+                                         "SW", x);
+                    p.units.push_back(drawnUnit(g, 1, plain        ? std::vector<juce::String> {"1", "2"}
+                                                      : sixWay     ? std::vector<juce::String> {"1", "2", "3", "4", "5", "6", "7"}
+                                                      : threeThrow ? std::vector<juce::String> {"3", "1", "2", "4"}
+                                                                   : std::vector<juce::String> {"2", "1", "3"}));
+                    addControlField(p, x);
+                };
+
                 int throws = 1;
                 for (const int g : gang)
                     throws = juce::jmax(throws, elements[(size_t) g].type == ElementType::Spdt ? elements[(size_t) g].getSwitchThrows() : 1);
@@ -1375,29 +1424,11 @@ namespace Interchange
 
                 if (gang.size() == 1)
                 {
-                    if (e.type == ElementType::Switch)
-                    {
-                        auto& p = newPackage(use("Switch:SW_SPST").id, "SW", e);
-                        p.units.push_back(drawnUnit(i, 1, {"1", "2"}));
-                        addControlField(p, e);
-                    }
-                    else if (e.getSwitchThrows() == 3)
-                    {
-                        auto& p = newPackage(use("Switch:SW_SP3T").id, "SW", e);
-                        p.units.push_back(drawnUnit(i, 1, {"3", "1", "2", "4"}));
-                        addControlField(p, e);
-                    }
-                    else
-                    {
-                        auto& p = newPackage(use("Switch:SW_SPDT").id, "SW", e);
-                        p.units.push_back(drawnUnit(i, 1, {"2", "1", "3"}));
-                        addControlField(p, e);
-                    }
-
+                    addSingle(i);
                     return;
                 }
 
-                if (gang.size() == 2)
+                if (gang.size() == 2 && throws <= 3)
                 {
                     const auto& first = elements[(size_t) gang[0]];
                     const bool threeThrow = throws == 3;
@@ -1423,14 +1454,7 @@ namespace Interchange
                                  + " switches at once; KiCad's library has no such switch, so each pole is a part of its own.");
 
                 for (const int g : gang)
-                {
-                    const auto& x = elements[(size_t) g];
-                    auto& p = newPackage(use(x.type == ElementType::Switch ? "Switch:SW_SPST" : x.getSwitchThrows() == 3 ? "Switch:SW_SP3T" : "Switch:SW_SPDT").id, "SW", x);
-                    p.units.push_back(drawnUnit(g, 1, x.type == ElementType::Switch ? std::vector<juce::String> {"1", "2"}
-                                                      : x.getSwitchThrows() == 3 ? std::vector<juce::String> {"3", "1", "2", "4"}
-                                                                                 : std::vector<juce::String> {"2", "1", "3"}));
-                    addControlField(p, x);
-                }
+                    addSingle(g);
             }
 
             void noteSupply(const juce::String& net)

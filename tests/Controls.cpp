@@ -323,7 +323,7 @@ TEST_CASE ("One Switch and one Transformer in the palette; their kind is chosen 
         auto* inspector = find<Celine::ElementInspector> (*editor);
         REQUIRE (inspector != nullptr);
 
-        // The switch: its Action box offers ON-OFF and the three changeover actions.
+        // The switch: its Action box offers ON-OFF and the changeover actions.
         auto* part = sheet.findElement (switchId);
         part->closed = true;
         inspector->setElement (part);
@@ -338,6 +338,22 @@ TEST_CASE ("One Switch and one Transformer in the palette; their kind is chosen 
         part = sheet.findElement (switchId);
         CHECK (part->type == ElementType::Spdt);
         CHECK (part->switchAction == SwitchAction::OnOffOn);
+        CHECK (part->getThrowAt (part->switchPosition) == 0);
+
+        // 6-way: named just that, seven pins, on throw 1.
+        CHECK (action->getItemText (4) == "6-way");
+        action->setSelectedId (5, juce::sendNotificationSync);
+        part = sheet.findElement (switchId);
+        CHECK (part->switchAction == SwitchAction::SixWay);
+        CHECK (part->getPinCount() == 7);
+        CHECK (part->switchPosition == 0);
+        CHECK (part->closed);
+
+        // From throw 5 to an action with no such throw: throw A.
+        part->setControlPosition (0.8f);
+        action->setSelectedId (4, juce::sendNotificationSync);
+        part = sheet.findElement (switchId);
+        CHECK (part->switchAction == SwitchAction::OnOnOn);
         CHECK (part->getThrowAt (part->switchPosition) == 0);
 
         // And back to ON-OFF: the plain switch, still closed.

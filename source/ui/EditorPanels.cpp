@@ -623,13 +623,12 @@ namespace Celine
         }
         else if (itemId > 1 && element->type == ElementType::Switch)
         {
-            // To the changeover: closed is throw A, at the top; open is the middle where
-            // the action has an off, else throw B.
+            // To the changeover: closed is throw A; open is the middle where the action has an
+            // off, else the last throw.
             element->type = ElementType::Spdt;
             element->switchAction = static_cast<SwitchAction>(itemId - 2);
-            const int top = element->getSwitchPositions() - 1;
-            element->switchPosition = element->closed ? top : element->switchAction == SwitchAction::OnOffOn ? 1 : 0;
-            element->closed = element->switchPosition == top;
+            const int whenOpen = element->switchAction == SwitchAction::OnOffOn ? -1 : element->getSwitchThrows() - 1;
+            element->switchPosition = element->getPositionOfThrow(element->closed ? 0 : whenOpen);
         }
         else
         {
@@ -650,21 +649,16 @@ namespace Celine
             return;
 
         // Keep the lever on the same throw in the new action (or the middle, if it was off
-        // and the new action has an off).
+        // and the new action has an off); throw A where the new action has no such throw.
         const int wasOn = element->getThrowAt(element->switchPosition);
 
         element->switchAction = action;
 
-        const int top = element->getSwitchPositions() - 1;
-        int position = top;
+        element->switchPosition = element->getPositionOfThrow(wasOn);
+        element->closed = element->getThrowAt(element->switchPosition) == 0;
 
-        for (int k = 0; k <= top; ++k)
-            if (element->getThrowAt(k) == wasOn)
-                position = k;
-
-        element->switchPosition = position;
-        element->closed = position == top;
-
+        headerTitle = element->getTypeName();
+        headerAction = action;
         headerSubtitle = headerSubtitleFor(*element);
         repaint();
 
@@ -810,7 +804,7 @@ namespace Celine
         content.addAndMakeVisible(sourceKindBox);
 
         // One Switch in the palette, its kind chosen here: ON-OFF is the plain switch (two
-        // pins), the rest the changeover in its three actions. Choosing across the two turns
+        // pins), the rest the changeover in its actions. Choosing across the two turns
         // the part into the other type where it stands (chooseSwitchKind).
         actionBox.addItem("ON-OFF", 1);
         for (const auto& name : getSwitchActionNames())
@@ -1082,7 +1076,10 @@ namespace Celine
 
     juce::String ElementInspector::headerSubtitleFor(const Element& part)
     {
-        // A switch is named as sold: "DPDT, ON-OFF-ON".
+        // A switch is named as sold: "SPDT, ON-OFF-ON". A 6-way's title says it all.
+        if (part.type == ElementType::Spdt && part.switchAction == SwitchAction::SixWay)
+            return {};
+
         if (part.type == ElementType::Spdt)
             return part.getSwitchKindName() + ", "
                    + getSwitchActionNames()[static_cast<int>(part.switchAction)];
@@ -1176,7 +1173,8 @@ namespace Celine
     void ElementInspector::fillFieldsFrom(const Element& part)
     {
         const auto& info = getElementInfo(part.type);
-        headerTitle = info.name;
+        headerTitle = part.getTypeName();
+        headerAction = part.switchAction;
         headerSubtitle = headerSubtitleFor(part);
         headerHasSymbol = part.getPinCount() > 0 || part.type == ElementType::Rectangle;
         headerType = part.type;
@@ -1666,7 +1664,7 @@ namespace Celine
                                   .withSizeKeepingCentre((float) headerTile, (float) headerTile);
             g.setColour(Theme::pill());
             g.fillRoundedRectangle(tile, 8.0f);
-            SymbolPainter::drawPreview(g, headerType, tile, ink);
+            SymbolPainter::drawPreview(g, headerType, tile, ink, headerAction);
             header.removeFromLeft(12.0f);
         }
 

@@ -60,6 +60,9 @@ namespace Celine
             `onControlMoved` so the drawn switches stay in step. */
         void syncToggles(bool notify = true);
 
+        /** A selector knob's reading, "1" for its first position. */
+        static juce::String formatStop(double stop);
+
         /** A control moved to `position`; these are the drawn parts it works. */
         std::function<void(const std::vector<int>& elementIds, float position)> onControlMoved;
 
@@ -126,6 +129,9 @@ namespace Celine
             std::unique_ptr<juce::Slider> slider;
             std::unique_ptr<juce::ToggleButton> toggle;
             std::unique_ptr<LeverSwitch> lever;
+
+            /** A 6-way switch: a knob that clicks from stop to stop, reading 1 to 6. */
+            std::unique_ptr<juce::Slider> selector;
             std::unique_ptr<juce::Label> label;
             std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
             juce::RangedAudioParameter* parameter = nullptr;
