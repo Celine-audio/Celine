@@ -174,6 +174,21 @@ namespace
     }
 
     //==========================================================================
+    // Triodes
+
+    double triodeAt(const TriodeModel& model, double vg, double va)
+    {
+        Triode t {};
+        t.model = model;
+        CircuitComponents::deriveConstants(t);
+
+        DeviceLinearisation out {};
+        const double v[2] = { vg, va };
+        linearise(t, v, out);
+        return out.current[1];
+    }
+
+    //==========================================================================
     // Pentodes
 
     struct PentodeCurrents
@@ -1004,6 +1019,307 @@ TEST_CASE("The G.E.C. EF86 lands on its sheet's amplifier table, which no fit sa
         CHECK(ik == Catch::Approx(s.ik).epsilon(0.05));
         CHECK(gain == Catch::Approx(s.gain).epsilon(0.05));
     }
+}
+
+TEST_CASE("The GE 6FQ7 reproduces its datasheet operating points and curves", "[valve][model]")
+{
+    // docs/specs/tubes/triode_GE_6FQ7.pdf (ET-T3051, 1-62).
+    const auto m = TriodeModel::u6fq7();
+    const double h = 1.0e-3;
+
+    // 250 V, -8.0 V: Ia 9.0 mA, gm 2.60 mA/V, Ri 7.70 kohm, mu 20.
+    const double ia250 = triodeAt(m, -8.0, 250.0);
+    const double gm250 = (triodeAt(m, -8.0 + h, 250.0) - triodeAt(m, -8.0 - h, 250.0)) / (2.0 * h);
+    const double ri250 = 2.0 * h / (triodeAt(m, -8.0, 250.0 + h) - triodeAt(m, -8.0, 250.0 - h));
+    CHECK(ia250 * 1.0e3 == Catch::Approx(9.0).epsilon(0.02));
+    CHECK(gm250 * 1.0e3 == Catch::Approx(2.60).epsilon(0.05));
+    CHECK(ri250 / 1.0e3 == Catch::Approx(7.70).epsilon(0.05));
+    CHECK(gm250 * ri250 == Catch::Approx(20.0).epsilon(0.03));
+
+    // 90 V, 0 V: Ia 10.0 mA, gm 3.00 mA/V, Ri 6.70 kohm.
+    const double ia90 = triodeAt(m, 0.0, 90.0);
+    const double gm90 = (triodeAt(m, h, 90.0) - triodeAt(m, -h, 90.0)) / (2.0 * h);
+    const double ri90 = 2.0 * h / (triodeAt(m, 0.0, 90.0 + h) - triodeAt(m, 0.0, 90.0 - h));
+    CHECK(ia90 * 1.0e3 == Catch::Approx(10.0).epsilon(0.02));
+    CHECK(gm90 * 1.0e3 == Catch::Approx(3.00).epsilon(0.05));
+    CHECK(ri90 / 1.0e3 == Catch::Approx(6.70).epsilon(0.05));
+
+    // 250 V, -12.5 V: Ia ~1.3 mA.
+    CHECK(triodeAt(m, -12.5, 250.0) * 1.0e3 == Catch::Approx(1.3).epsilon(0.05));
+
+    // Digitised from the ET-T3051 average plate characteristics (p. 3, Ec 0..-18 V).
+    const SheetPoint plate[] = {
+        { 0, 20, 1.76 }, { 0, 60, 5.95 }, { 0, 100, 11.41 }, { 0, 140, 17.83 }, { 0, 180, 24.91 },
+        { -2, 70, 2.45 }, { -2, 110, 6.64 }, { -2, 170, 15.54 }, { -2, 210, 22.59 }, { -4, 120, 3.07 },
+        { -4, 160, 7.62 }, { -4, 200, 13.61 }, { -4, 240, 20.53 }, { -6, 140, 1.82 }, { -6, 180, 5.29 },
+        { -6, 220, 10.27 }, { -6, 260, 16.56 }, { -8, 160, 0.78 }, { -8, 220, 5.38 },
+        { -8, 260, 10.15 }, { -8, 300, 16.14 }, { -10, 260, 5.41 }, { -10, 300, 9.98 },
+        { -12, 240, 1.30 }, { -12, 280, 3.75 }, { -12, 340, 9.89 }, { -14, 300, 2.55 },
+        { -14, 340, 5.55 }, { -14, 380, 9.61 }, { -16, 340, 2.54 }, { -16, 380, 5.52 },
+        { -18, 360, 1.87 }, { -18, 400, 4.17 },
+    };
+
+    double plateSq = 0.0;
+    for (const auto& [vg, va, ia] : plate)
+        plateSq += std::pow(triodeAt(m, vg, va) * 1.0e3 - ia, 2.0);
+
+    const double plateRms = std::sqrt(plateSq / static_cast<double>(std::size(plate)));
+    INFO("6FQ7 plate family: " << plateRms << " mA rms");
+    CHECK(plateRms < 0.35);
+
+    // Digitised from the ET-T3051 average transfer characteristics (p. 4, Eb 50..300 V).
+    const SheetPoint transfer[] = {
+        { -2, 50, 0.74 }, { 0, 50, 4.23 }, { -5, 100, 0.43 }, { -4, 100, 1.49 }, { -3, 100, 3.17 },
+        { -1, 100, 8.21 }, { -6, 150, 2.37 }, { -5, 150, 4.31 }, { -4, 150, 6.70 }, { -2, 150, 12.82 },
+        { 0, 150, 19.59 }, { -11, 200, 0.32 }, { -10, 200, 1.04 }, { -6, 200, 7.61 },
+        { -5, 200, 10.61 }, { -3, 200, 17.66 }, { -2, 200, 21.60 }, { -12, 250, 1.70 },
+        { -11, 250, 2.83 }, { -9, 250, 6.41 }, { -8, 250, 8.97 }, { -7, 250, 12.02 },
+        { -17, 300, 0.38 }, { -16, 300, 0.82 }, { -15, 300, 1.53 }, { -13, 300, 3.92 },
+        { -12, 300, 5.66 }, { -9, 300, 13.40 },
+    };
+
+    double transferSq = 0.0;
+    for (const auto& [vg, va, ia] : transfer)
+        transferSq += std::pow(triodeAt(m, vg, va) * 1.0e3 - ia, 2.0);
+
+    const double transferRms = std::sqrt(transferSq / static_cast<double>(std::size(transfer)));
+    INFO("6FQ7 transfer family: " << transferRms << " mA rms");
+    CHECK(transferRms < 0.35);
+
+    // Analytic Jacobian matches finite differences across low, operating, and high plate voltages
+    // (avoiding Vg = 0 where the 3/2-power grid-conduction onset has infinite second derivative).
+    for (const double vg : { -12.0, -4.0, -0.5, 1.5 })
+        for (const double va : { -5.0, 5.0, 25.0, 90.0, 250.0, 350.0 })
+        {
+            Triode t {};
+            t.model = m;
+            CircuitComponents::deriveConstants(t);
+            DeviceLinearisation out {};
+            const double v[2] = { vg, va };
+            linearise(t, v, out);
+
+            const double dh = 1.0e-4;
+            INFO("Vg " << vg << ", Va " << va);
+            CHECK(out.jacobian[2] == Catch::Approx((triodeAt(m, vg + dh, va) - triodeAt(m, vg - dh, va)) / (2.0 * dh))
+                                         .epsilon(1.0e-5).margin(1.0e-12));
+            CHECK(out.jacobian[3] == Catch::Approx((triodeAt(m, vg, va + dh) - triodeAt(m, vg, va - dh)) / (2.0 * dh))
+                                         .epsilon(1.0e-5).margin(1.0e-12));
+        }
+}
+
+TEST_CASE("The GE 6FQ7 lands on GE's resistance-coupled amplifier table", "[valve][model]")
+{
+    // docs/specs/tubes/triode_GE_6CG7.pdf (ET-T941B, p. 3), "Class A resistance-coupled
+    // amplifier -- low impedance drive": supply V, plate load and following grid resistor
+    // (Mohm), cathode resistor (ohm), and voltage gain at 2 V RMS out.
+    struct Stage
+    {
+        double ebb, rl, rgf, rk, gain;
+    };
+
+    const Stage stages[] = {
+        { 90, 0.10, 0.10, 2600, 14 }, { 180, 0.10, 0.10, 2100, 15 }, { 300, 0.10, 0.10, 2000, 16 },
+        { 90, 0.10, 0.24, 3200, 16 }, { 180, 0.10, 0.24, 2700, 16 }, { 300, 0.10, 0.24, 2600, 17 },
+        { 90, 0.24, 0.24, 6200, 15 }, { 180, 0.24, 0.24, 5000, 16 }, { 300, 0.24, 0.24, 4700, 17 },
+        { 90, 0.24, 0.51, 7400, 16 }, { 180, 0.24, 0.51, 6300, 17 }, { 300, 0.24, 0.51, 6000, 17 },
+        { 90, 0.51, 0.51, 14000, 15 }, { 180, 0.51, 0.51, 12000, 16 }, { 300, 0.51, 0.51, 11000, 16 },
+        { 90, 0.51, 1.00, 17000, 15 }, { 180, 0.51, 1.00, 15000, 16 }, { 300, 0.51, 1.00, 13000, 16 },
+    };
+
+    double allPctSq = 0.0;
+    double ampPctSq = 0.0;
+    int ampCount = 0;
+
+    for (const auto& s : stages)
+    {
+        constexpr double rate = 96000.0;
+        Circuit circuit;
+        circuit.addVoltageSource("rail", "gnd", s.ebb);
+        circuit.addResistor("rail", "plate", s.rl * 1.0e6);
+        circuit.addResistor("cathode", "gnd", s.rk);
+        circuit.addResistor("in", "grid", 200.0);
+        circuit.addResistor("grid", "gnd", 1.0e6);
+        circuit.addCapacitor("cathode", "gnd", 1000.0e-6);
+        circuit.addCapacitor("plate", "out", 10.0e-6);
+        circuit.addResistor("out", "gnd", s.rgf * 1.0e6);
+        circuit.addTriode("plate", "grid", "cathode", TriodeModel::u6fq7());
+        circuit.setInputNode("in");
+        circuit.setOutputNode("out");
+        circuit.prepare(rate);
+        REQUIRE(circuit.foundOperatingPoint());
+
+        // Small-signal 1 kHz sine over whole cycles.
+        double re = 0.0, im = 0.0;
+        constexpr int cycle = 96, settle = 10 * cycle, measured = 20 * cycle;
+
+        for (int n = 0; n < settle + measured; ++n)
+        {
+            const double phase = 2.0 * juce::MathConstants<double>::pi * n / cycle;
+            const double out = circuit.process(static_cast<float>(1.0e-3 * std::sin(phase)));
+
+            if (n >= settle)
+            {
+                re += out * std::sin(phase);
+                im += out * std::cos(phase);
+            }
+        }
+
+        CHECK(circuit.getNonConvergenceCount() == 0);
+        const double gain = 2.0 * std::hypot(re, im) / measured / 1.0e-3;
+        const double pct = 100.0 * (gain / s.gain - 1.0);
+        allPctSq += pct * pct;
+
+        if (s.ebb >= 180.0)
+        {
+            ampPctSq += pct * pct;
+            ++ampCount;
+        }
+
+        INFO(s.ebb << " V, RL " << s.rl << "M, Rgf " << s.rgf << "M, Rk " << s.rk
+             << ": gain " << gain << " (sheet " << s.gain << ", " << pct << "%)");
+        CHECK(gain == Catch::Approx(s.gain).epsilon(0.10));
+    }
+
+    const double allRms = std::sqrt(allPctSq / static_cast<double>(std::size(stages)));
+    const double ampRms = std::sqrt(ampPctSq / static_cast<double>(ampCount));
+    INFO("6FQ7 GE RC table RMS: all 18 = " << allRms << "%, 180/300 V = " << ampRms << "%");
+    CHECK(allRms < 5.0);
+    CHECK(ampRms < 4.5);
+}
+
+TEST_CASE("The GE 6CG7 reproduces its datasheet curves, high-Z stages, and shielded capacitances", "[valve][model]")
+{
+    // docs/specs/tubes/triode_GE_6CG7.pdf (ET-T941B, 11-56).
+    const auto m = TriodeModel::u6cg7();
+
+    // Shielded interelectrode capacitances off page 1 (higher Cpk and Cgp than unshielded 6FQ7).
+    CHECK(m.capGridCathode == Catch::Approx(2.3e-12));
+    CHECK(m.capGridPlate == Catch::Approx(4.0e-12));
+    CHECK(m.capPlateCathode == Catch::Approx(2.2e-12));
+
+    // Digitised from the ET-T941B average plate characteristics (p. 4, Ec 0..-18 V).
+    const SheetPoint plate[] = {
+        { 0, 20, 1.48 }, { 0, 60, 5.72 }, { -2, 70, 2.11 }, { -2, 110, 6.73 }, { -2, 150, 12.44 },
+        { -4, 100, 1.24 }, { -4, 140, 5.26 }, { -4, 180, 10.84 }, { -6, 160, 3.26 }, { -6, 200, 7.71 },
+        { -6, 240, 13.74 }, { -8, 180, 1.92 }, { -8, 220, 5.22 }, { -8, 260, 10.33 },
+        { -10, 220, 2.03 }, { -10, 260, 5.37 }, { -10, 320, 13.20 }, { -12, 260, 2.30 },
+        { -12, 300, 5.55 }, { -12, 340, 10.09 }, { -14, 280, 1.46 }, { -14, 320, 3.95 },
+        { -14, 380, 10.39 }, { -16, 340, 2.71 }, { -16, 400, 8.19 }, { -18, 420, 6.55 },
+    };
+
+    double plateSq = 0.0;
+    for (const auto& [vg, va, ia] : plate)
+        plateSq += std::pow(triodeAt(m, vg, va) * 1.0e3 - ia, 2.0);
+
+    const double plateRms = std::sqrt(plateSq / static_cast<double>(std::size(plate)));
+    INFO("6CG7 plate family: " << plateRms << " mA rms");
+    CHECK(plateRms < 0.25);
+
+    // Digitised from the ET-T941B average transfer characteristics (p. 5, Eb 50..300 V).
+    const SheetPoint transfer[] = {
+        { -2, 50, 0.64 }, { -4, 100, 1.34 }, { -3, 100, 3.06 }, { -1, 100, 8.08 }, { 0, 100, 11.38 },
+        { -7, 150, 1.07 }, { -6, 150, 2.27 }, { -5, 150, 4.13 }, { -4, 150, 6.55 }, { -2, 150, 12.76 },
+        { -10, 200, 0.94 }, { -9, 200, 1.79 }, { -8, 200, 3.16 }, { -7, 200, 5.08 }, { -6, 200, 7.52 },
+        { -5, 200, 10.51 }, { -3, 200, 16.86 }, { -14, 250, 0.41 }, { -13, 250, 0.92 },
+        { -12, 250, 1.65 }, { -11, 250, 2.80 }, { -9, 250, 6.33 }, { -8, 250, 8.91 },
+        { -7, 250, 11.97 }, { -5, 250, 19.02 }, { -15, 300, 1.53 }, { -14, 300, 2.55 },
+        { -13, 300, 3.92 }, { -12, 300, 5.61 }, { -11, 300, 7.77 }, { -10, 300, 10.34 },
+        { -9, 300, 13.31 },
+    };
+
+    double transferSq = 0.0;
+    for (const auto& [vg, va, ia] : transfer)
+        transferSq += std::pow(triodeAt(m, vg, va) * 1.0e3 - ia, 2.0);
+
+    const double transferRms = std::sqrt(transferSq / static_cast<double>(std::size(transfer)));
+    INFO("6CG7 transfer family: " << transferRms << " mA rms");
+    CHECK(transferRms < 0.25);
+
+    // Representative high-impedance-drive (100k grid leak) Class A stages from ET-T941B p. 3.
+    struct Stage { double ebb, rl, rgf, rk, gain; };
+    const Stage stages[] = {
+        { 90, 0.10, 0.10, 3400, 14 }, { 180, 0.10, 0.24, 3600, 16 }, { 300, 0.10, 0.24, 3400, 16 },
+        { 180, 0.24, 0.51, 8400, 16 }, { 300, 0.24, 0.51, 8000, 16 }, { 300, 0.51, 1.00, 16000, 16 },
+    };
+
+    for (const auto& s : stages)
+    {
+        constexpr double rate = 96000.0;
+        Circuit circuit;
+        circuit.addVoltageSource("rail", "gnd", s.ebb);
+        circuit.addResistor("rail", "plate", s.rl * 1.0e6);
+        circuit.addResistor("cathode", "gnd", s.rk);
+        circuit.addCapacitor("in", "grid", 10.0e-6);
+        circuit.addResistor("grid", "gnd", 100.0e3);
+        circuit.addCapacitor("cathode", "gnd", 1000.0e-6);
+        circuit.addCapacitor("plate", "out", 10.0e-6);
+        circuit.addResistor("out", "gnd", s.rgf * 1.0e6);
+        circuit.addTriode("plate", "grid", "cathode", m);
+        circuit.setInputNode("in");
+        circuit.setOutputNode("out");
+        circuit.prepare(rate);
+        REQUIRE(circuit.foundOperatingPoint());
+
+        double re = 0.0, im = 0.0;
+        constexpr int cycle = 96, settle = 10 * cycle, measured = 20 * cycle;
+
+        for (int n = 0; n < settle + measured; ++n)
+        {
+            const double phase = 2.0 * juce::MathConstants<double>::pi * n / cycle;
+            const double out = circuit.process(static_cast<float>(1.0e-3 * std::sin(phase)));
+
+            if (n >= settle)
+            {
+                re += out * std::sin(phase);
+                im += out * std::cos(phase);
+            }
+        }
+
+        CHECK(circuit.getNonConvergenceCount() == 0);
+        const double gain = 2.0 * std::hypot(re, im) / measured / 1.0e-3;
+        INFO(s.ebb << " V high-Z stage: gain " << gain << " (sheet " << s.gain << ")");
+        CHECK(gain == Catch::Approx(s.gain).epsilon(0.10));
+    }
+
+    // The 6CG7's grounded internal shield (Cpk 2.2 pF, Cgp 4.0 pF vs 0.30 / 3.7 pF on 6FQ7)
+    // produces measurably greater high-frequency roll-off behind a high-impedance source.
+    const auto hfGain = [](const TriodeModel& model)
+    {
+        constexpr double rate = 192000.0;
+        Circuit circuit;
+        circuit.addVoltageSource("rail", "gnd", 250.0);
+        circuit.addResistor("rail", "plate", 100.0e3);
+        circuit.addResistor("cathode", "gnd", 2700.0);
+        circuit.addResistor("in", "grid", 470.0e3);
+        circuit.addResistor("grid", "gnd", 1.0e6);
+        circuit.addCapacitor("cathode", "gnd", 1000.0e-6);
+        circuit.addCapacitor("plate", "out", 10.0e-6);
+        circuit.addResistor("out", "gnd", 1.0e6);
+        circuit.addTriode("plate", "grid", "cathode", model);
+        circuit.setInputNode("in");
+        circuit.setOutputNode("out");
+        circuit.prepare(rate);
+        REQUIRE(circuit.foundOperatingPoint());
+
+        double re = 0.0, im = 0.0;
+        constexpr int cycle = 16, settle = 40 * cycle, measured = 40 * cycle; // 12 kHz
+        for (int n = 0; n < settle + measured; ++n)
+        {
+            const double phase = 2.0 * juce::MathConstants<double>::pi * n / cycle;
+            const double out = circuit.process(static_cast<float>(1.0e-3 * std::sin(phase)));
+            if (n >= settle)
+            {
+                re += out * std::sin(phase);
+                im += out * std::cos(phase);
+            }
+        }
+        return 2.0 * std::hypot(re, im) / measured / 1.0e-3;
+    };
+
+    const double gFq7 = hfGain(TriodeModel::u6fq7());
+    const double gCg7 = hfGain(TriodeModel::u6cg7());
+    INFO("12 kHz gain behind 470k: 6FQ7 = " << gFq7 << ", 6CG7 = " << gCg7);
+    CHECK(gCg7 < gFq7 - 0.15);
 }
 
 TEST_CASE("The plate-slope term's derivative is the derivative of its current", "[valve][model]")

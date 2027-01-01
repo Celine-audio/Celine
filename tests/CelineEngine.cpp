@@ -2436,9 +2436,12 @@ TEST_CASE("A Koren triode conserves cathode current", "[valve][model]")
     CircuitComponents::DeviceLinearisation out{};
 
     for (const auto& model : {CircuitComponents::TriodeModel::ecc83(),
+                              CircuitComponents::TriodeModel::ecc83ge(),
                               CircuitComponents::TriodeModel::ecc81(),
                               CircuitComponents::TriodeModel::ecc82(),
-                              CircuitComponents::TriodeModel::ecc12ay7()})
+                              CircuitComponents::TriodeModel::ecc12ay7(),
+                              CircuitComponents::TriodeModel::u6fq7(),
+                              CircuitComponents::TriodeModel::u6cg7()})
     {
         triode.model = model;
         CircuitComponents::deriveConstants(triode);

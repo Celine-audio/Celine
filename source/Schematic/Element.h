@@ -229,7 +229,9 @@ namespace SchematicModel
              "celine:triode-12ax7-rsd|12AX7 RSD|MU 103, measured grid current|Dempwolf-Zolzer;"
              "celine:triode-12ax7-rsd2|12AX7 RSD2|MU 100, measured grid current|Dempwolf-Zolzer;"
              "celine:triode-12ax7-ehx|12AX7 EHX|MU 87, measured grid current|Dempwolf-Zolzer;"
-             "celine:triode-12ax7-ge|12AX7 GE|MU 103, fitted to 18 measured stages|Koren"},
+             "celine:triode-12ax7-ge|12AX7 GE|MU 103, fitted to 18 measured stages|Koren;"
+             "celine:triode-6fq7-ge|6FQ7 GE|MU 20, unshielded 6CG7|Koren;"
+             "celine:triode-6cg7-ge|6CG7 GE|MU 20, internal shield|Koren"},
 
             // in+, in-, out (addOpAmp() order). `value` is the positive rail, `valueB` the
             // negative (0 = ground). See valueBIsRail.

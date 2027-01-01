@@ -353,13 +353,22 @@ namespace Interchange
             return unit;
         }
 
-        /** An EF86's internal screen, brought out on two pins. */
-        DrawnUnit shieldUnit(const juce::String& first, const juce::String& second)
+        /** An internal screen (an EF86's pins 2 and 7, or a 6CG7/6FQ7's pin 9). */
+        DrawnUnit shieldUnit(const juce::StringArray& numbers)
         {
             DrawnUnit unit;
+
+            if (numbers.size() == 1)
+            {
+                unit.graphics.push_back(line({{0.0, -2.54}, {0.0, 0.0}}));
+                unit.graphics.push_back(line({{-1.27, 0.0}, {1.27, 0.0}}));
+                unit.pins.push_back({numbers[0], {0, -4}, 90, 2.54, "passive"});
+                return unit;
+            }
+
             unit.graphics.push_back(line({{-1.27, -2.54}, {-1.27, 0.0}, {1.27, 0.0}, {1.27, -2.54}}));
-            unit.pins.push_back({first, {toUnits(-1.27), -4}, 90, 2.54, "passive"});
-            unit.pins.push_back({second, {toUnits(1.27), -4}, 90, 2.54, "passive"});
+            unit.pins.push_back({numbers[0], {toUnits(-1.27), -4}, 90, 2.54, "passive"});
+            unit.pins.push_back({numbers[1], {toUnits(1.27), -4}, 90, 2.54, "passive"});
             return unit;
         }
 
@@ -430,6 +439,18 @@ namespace Interchange
         bool isEf86(const Element& element)
         {
             return modelId(element) == "celine:pentode-ef86-gec" || modelId(element) == "celine:pentode-ef806s-jj";
+        }
+
+        /** 6FQ7 (EIA 9LP): 6.3 V heater on pins 4 and 5 alone, pin 9 not connected. */
+        bool is6fq7(const Element& element)
+        {
+            return modelId(element) == "celine:triode-6fq7-ge";
+        }
+
+        /** 6CG7 (RETMA 9AJ): 6.3 V heater on pins 4 and 5 alone, pin 9 internal shield. */
+        bool is6cg7(const Element& element)
+        {
+            return modelId(element) == "celine:triode-6cg7-ge";
         }
 
         juce::String railName(double volts)
@@ -807,10 +828,23 @@ namespace Interchange
 
                 if (e.type == ElementType::Triode)
                 {
-                    // 12AX7, 12AT7, 12AU7 and 12AY7 share the noval pinout.
+                    // Dual noval triodes share the 1-2-3 / 6-7-8 section pins; 12AX7, 12AT7,
+                    // 12AU7 and 12AY7 take a centre-tapped heater on 4-5-9, while the 6FQ7
+                    // (pin 9 NC) and 6CG7 (pin 9 internal shield) run 6.3 V across 4-5 alone.
                     units.push_back(unitWith({"1", "2", "3"}));
                     units.push_back(unitWith({"6", "7", "8"}));
-                    units.push_back(heaterUnit({"4", "5", "9"}));
+
+                    if (is6fq7(e) || is6cg7(e))
+                    {
+                        units.push_back(heaterUnit({"4", "5"}));
+
+                        if (is6cg7(e))
+                            units.push_back(shieldUnit({"9"}));
+                    }
+                    else
+                    {
+                        units.push_back(heaterUnit({"4", "5", "9"}));
+                    }
                 }
                 else if (e.type == ElementType::Pentode)
                 {
@@ -827,7 +861,7 @@ namespace Interchange
                         // screen, 2 and 7, a unit of its own.
                         units.push_back(unitWith({"6", "1", "9", "3"}, {{"8", 3}}));
                         units.push_back(heaterUnit({"4", "5"}));
-                        units.push_back(shieldUnit("2", "7"));
+                        units.push_back(shieldUnit({"2", "7"}));
                     }
                     else
                     {
@@ -1215,6 +1249,8 @@ namespace Interchange
 
                                 if (rectifier)
                                     heater.attach["2"] = "RECT_FIL";
+                                else if (is6fq7(e) || is6cg7(e))
+                                    heater.attach = {{"4", "HTR_A"}, {"5", "HTR_B"}}; // 6.3 V only: no centre tap
                                 else
                                     heater.attach = {{"4", "HTR_B"}, {"5", "HTR_B"}, {"9", "HTR_A"}}; // 6.3 V: 4 and 5 together
 
@@ -1222,6 +1258,15 @@ namespace Interchange
                                     noteSupply(net);
 
                                 p.units.push_back(heater);
+
+                                if (! rectifier && is6cg7(e))
+                                {
+                                    // GE's 6CG7 sheet (RETMA 9AJ): pin 9 internal shield earthed.
+                                    Unit shield;
+                                    shield.unit = 4;
+                                    shield.attach = {{"9", "GND"}};
+                                    p.units.push_back(shield);
+                                }
                             }
 
                             done.insert(same.begin(), same.end());

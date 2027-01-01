@@ -110,6 +110,8 @@ namespace SchematicModel
                 case 5: return Circuit::TriodeModel::measured12ax7RSD2();
                 case 6: return Circuit::TriodeModel::measured12ax7EHX();
                 case 7: return Circuit::TriodeModel::ecc83ge();
+                case 8: return Circuit::TriodeModel::u6fq7();
+                case 9: return Circuit::TriodeModel::u6cg7();
                 default: return Circuit::TriodeModel::ecc83();
             }
         }

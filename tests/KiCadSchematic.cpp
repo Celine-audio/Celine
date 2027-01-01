@@ -519,6 +519,191 @@ TEST_CASE("An EF86 exports on its own pins, its screen earthed", "[kicad]")
     }
 }
 
+TEST_CASE("A 6FQ7 and a 6CG7 export on 6.3 V pins 4 and 5, with 6CG7 pin 9 earthed", "[kicad]")
+{
+    const int fq7Index = findModelById(ElementType::Triode, "celine:triode-6fq7-ge");
+    const int cg7Index = findModelById(ElementType::Triode, "celine:triode-6cg7-ge");
+    REQUIRE(fq7Index >= 0);
+    REQUIRE(cg7Index >= 0);
+
+    // Helper: wire one grounded-cathode triode stage so every pin is cleanly connected for ERC.
+    const auto addWiredTriode = [&](Schematic& sheet, int cx, int cy, int modelIndex)
+    {
+        auto& v = add(sheet, ElementType::Triode, cx, cy);
+        v.modelIndex = modelIndex;
+        const auto plate = v.getPinPosition(0);   // (cx, cy - 3)
+        const auto grid = v.getPinPosition(1);    // (cx - 3, cy)
+        const auto cathode = v.getPinPosition(2); // (cx, cy + 3)
+
+        auto& rp = add(sheet, ElementType::Resistor, plate.x, plate.y - 2);
+        rp.value = 100000.0;
+        const auto rpTop = rp.getPinPosition(0);
+
+        auto& sup = add(sheet, ElementType::VoltageSource, plate.x + 6, plate.y - 6);
+        sup.value = 250.0;
+        const auto supPlus = sup.getPinPosition(0);
+        const auto supMinus = sup.getPinPosition(1);
+        // Connect supply top (+250 V) to plate resistor top and supply bottom to GND.
+        sheet.addWire(rpTop, {rpTop.x, supPlus.y});
+        sheet.addWire({rpTop.x, supPlus.y}, supPlus);
+        add(sheet, ElementType::Ground, supMinus.x, supMinus.y + 2);
+
+        auto& rg = add(sheet, ElementType::Resistor, grid.x - 2, grid.y + 2);
+        rg.value = 1000000.0;
+        const auto rgTop = rg.getPinPosition(0);
+        const auto rgBot = rg.getPinPosition(1);
+        sheet.addWire(grid, rgTop);
+        add(sheet, ElementType::Ground, rgBot.x, rgBot.y + 2);
+
+        auto& rk = add(sheet, ElementType::Resistor, cathode.x, cathode.y + 2);
+        rk.value = 2700.0;
+        const auto rkBot = rk.getPinPosition(1);
+        add(sheet, ElementType::Ground, rkBot.x, rkBot.y + 2);
+    };
+
+    SECTION("Two 6FQ7 halves pack into one bottle with 4/5 heater and pin 9 omitted (NC)")
+    {
+        Schematic sheet;
+        addWiredTriode(sheet, 10, 20, fq7Index);
+        addWiredTriode(sheet, 30, 20, fq7Index);
+
+        Interchange::KiCadProject project;
+        const auto netlist = exportAndRead(sheet, "6fq7_dual", project, true);
+
+        CHECK(project.schematic.contains("Celine:6FQ7"));
+        CHECK(project.schematic.contains("\"HTR_A\""));
+        CHECK(project.schematic.contains("\"HTR_B\""));
+
+        if (! netlist)
+            return;
+
+        // Only one valve bottle (V1) for the two halves.
+        CHECK(netlist->footprintOf.count("V1") == 1);
+        CHECK(netlist->footprintOf.count("V2") == 0);
+
+        const auto netOf = [&](const char* pin)
+        {
+            const auto found = netlist->netOf.find({juce::String("V1"), juce::String(pin)});
+            return found == netlist->netOf.end() ? juce::String() : found->second;
+        };
+
+        // Heater across pins 4 and 5 alone (NOT strapped together like a 12AX7).
+        CHECK(netOf("4").endsWith("HTR_A"));
+        CHECK(netOf("5").endsWith("HTR_B"));
+        CHECK(netOf("4") != netOf("5"));
+
+        // EIA 9LP: pin 9 is NC on GE's 6FQ7 and omitted from the symbol.
+        CHECK(netOf("9").isEmpty());
+
+        // Both triode sections present on pins 1-2-3 and 6-7-8.
+        for (const char* pin : {"1", "2", "3", "6", "7", "8"})
+            CHECK(netOf(pin).isNotEmpty());
+    }
+
+    SECTION("Two 6CG7 halves pack into one bottle with 4/5 heater and pin 9 internal shield grounded")
+    {
+        Schematic sheet;
+        addWiredTriode(sheet, 10, 20, cg7Index);
+        addWiredTriode(sheet, 30, 20, cg7Index);
+
+        Interchange::KiCadProject project;
+        const auto netlist = exportAndRead(sheet, "6cg7_dual", project, true);
+
+        CHECK(project.schematic.contains("Celine:6CG7"));
+
+        if (! netlist)
+            return;
+
+        CHECK(netlist->footprintOf.count("V1") == 1);
+        CHECK(netlist->footprintOf.count("V2") == 0);
+
+        const auto netOf = [&](const char* pin)
+        {
+            const auto found = netlist->netOf.find({juce::String("V1"), juce::String(pin)});
+            return found == netlist->netOf.end() ? juce::String() : found->second;
+        };
+
+        CHECK(netOf("4").endsWith("HTR_A"));
+        CHECK(netOf("5").endsWith("HTR_B"));
+        CHECK(netOf("4") != netOf("5"));
+        CHECK(netOf("9") == "GND");
+
+        for (const char* pin : {"1", "2", "3", "6", "7", "8"})
+            CHECK(netOf(pin).isNotEmpty());
+    }
+
+    SECTION("Single 6CG7 half marks spare section NC while keeping heater 4/5 and pin 9 grounded")
+    {
+        Schematic sheet;
+        addWiredTriode(sheet, 10, 20, cg7Index);
+
+        Interchange::KiCadProject project;
+        const auto netlist = exportAndRead(sheet, "6cg7_single", project, true);
+
+        if (! netlist)
+            return;
+
+        const auto netOf = [&](const char* pin)
+        {
+            const auto found = netlist->netOf.find({juce::String("V1"), juce::String(pin)});
+            return found == netlist->netOf.end() ? juce::String() : found->second;
+        };
+
+        CHECK(netOf("4").endsWith("HTR_A"));
+        CHECK(netOf("5").endsWith("HTR_B"));
+        CHECK(netOf("9") == "GND");
+        CHECK(netOf("1").isNotEmpty());
+        CHECK(netOf("2").isNotEmpty());
+        CHECK(netOf("3").isNotEmpty());
+        // Spare half pins 6, 7, 8 are NC (unconnected).
+        CHECK(netOf("6").startsWith("unconnected-"));
+        CHECK(netOf("7").startsWith("unconnected-"));
+        CHECK(netOf("8").startsWith("unconnected-"));
+    }
+
+    SECTION("12AX7, 6FQ7 and 6CG7 on the same sheet keep their own heater and pin 9 wiring")
+    {
+        const int ax7Index = findModelById(ElementType::Triode, "celine:triode-12ax7-jj");
+        REQUIRE(ax7Index >= 0);
+
+        Schematic sheet;
+        addWiredTriode(sheet, 10, 20, ax7Index); // V1 (leftmost)
+        addWiredTriode(sheet, 30, 20, fq7Index); // V2
+        addWiredTriode(sheet, 50, 20, cg7Index); // V3
+
+        Interchange::KiCadProject project;
+        const auto netlist = exportAndRead(sheet, "triode_pinouts", project, true);
+
+        CHECK(project.schematic.contains("Celine:12AX7"));
+        CHECK(project.schematic.contains("Celine:6FQ7"));
+        CHECK(project.schematic.contains("Celine:6CG7"));
+
+        if (! netlist)
+            return;
+
+        const auto netOf = [&](const char* ref, const char* pin)
+        {
+            const auto found = netlist->netOf.find({juce::String(ref), juce::String(pin)});
+            return found == netlist->netOf.end() ? juce::String() : found->second;
+        };
+
+        // V1 (12AX7): 6.3 V centre-tapped (4+5 on HTR_B, 9 on HTR_A).
+        CHECK(netOf("V1", "4").endsWith("HTR_B"));
+        CHECK(netOf("V1", "5").endsWith("HTR_B"));
+        CHECK(netOf("V1", "9").endsWith("HTR_A"));
+
+        // V2 (6FQ7): 6.3 V across 4-5, pin 9 NC omitted.
+        CHECK(netOf("V2", "4").endsWith("HTR_A"));
+        CHECK(netOf("V2", "5").endsWith("HTR_B"));
+        CHECK(netOf("V2", "9").isEmpty());
+
+        // V3 (6CG7): 6.3 V across 4-5, pin 9 internal shield on GND.
+        CHECK(netOf("V3", "4").endsWith("HTR_A"));
+        CHECK(netOf("V3", "5").endsWith("HTR_B"));
+        CHECK(netOf("V3", "9") == "GND");
+    }
+}
+
 TEST_CASE("Real sheets export cleanly", "[kicad][.sheets]")
 {
     // KICAD_SHEETS names a folder of .celsch files to put through the same checks.
