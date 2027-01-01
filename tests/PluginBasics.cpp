@@ -5103,6 +5103,229 @@ TEST_CASE ("Resizing on PLAY or BENCH never resurfaces DESIGN's own panels", "[p
     });
 }
 
+TEST_CASE ("Oversampling sits right of OUTPUT on DESIGN, stays on BENCH, and sits under OUTPUT on PLAY", "[plugin][ui]")
+{
+    runWithinPluginEditor ([] (PluginProcessor& plugin)
+    {
+        auto* editor = dynamic_cast<PluginEditor*> (plugin.getActiveEditor());
+        REQUIRE (editor != nullptr);
+        editor->setSize (1280, 840);
+
+        auto& content = Celine::UiScale::contentOf (*editor);
+
+        Celine::WorkflowTabs* tabs = nullptr;
+        Celine::TestPage* bench = nullptr;
+        Celine::PlayPage* play = nullptr;
+        Celine::ControlStrip* strip = nullptr;
+        Celine::HeadingLabel* outputLabel = nullptr;
+        Celine::HeadingLabel* osLabel = nullptr;
+        juce::ComboBox* osBox = nullptr;
+
+        for (auto* child : content.getChildren())
+        {
+            if (auto* t = dynamic_cast<Celine::WorkflowTabs*> (child)) tabs = t;
+            if (auto* b = dynamic_cast<Celine::TestPage*> (child)) bench = b;
+            if (auto* p = dynamic_cast<Celine::PlayPage*> (child)) play = p;
+            if (auto* s = dynamic_cast<Celine::ControlStrip*> (child)) strip = s;
+            if (auto* l = dynamic_cast<Celine::HeadingLabel*> (child))
+            {
+                if (l->getText() == "OUTPUT") outputLabel = l;
+                if (l->getText() == "OVERSAMPLING") osLabel = l;
+            }
+            if (auto* c = dynamic_cast<juce::ComboBox*> (child))
+            {
+                if (c->getNumItems() == static_cast<int> (PluginProcessor::oversamplingFactors.size())
+                    && c->getItemText (0) == "Off")
+                    osBox = c;
+            }
+        }
+
+        REQUIRE (tabs != nullptr);
+        REQUIRE (bench != nullptr);
+        REQUIRE (play != nullptr);
+        REQUIRE (strip != nullptr);
+        REQUIRE (outputLabel != nullptr);
+        REQUIRE (osLabel != nullptr);
+        REQUIRE (osBox != nullptr);
+
+        // DESIGN: OVERSAMPLING sits directly to the right of OUTPUT on the same baseline.
+        CHECK (osLabel->isVisible());
+        CHECK (osBox->isVisible());
+        CHECK (osLabel->getX() > outputLabel->getRight());
+        CHECK (osLabel->getY() == outputLabel->getY());
+        CHECK (! osBox->getBounds().intersects (strip->getBounds()));
+
+        // BENCH: OVERSAMPLING remains visible and unobstructed below the bench panel.
+        tabs->setWorkflow (Celine::Workflow::bench, juce::sendNotificationSync);
+        CHECK (osLabel->isVisible());
+        CHECK (osBox->isVisible());
+        CHECK (juce::exactlyEqual (osBox->getAlpha(), 1.0f));
+        CHECK (! osBox->getBounds().intersects (bench->getBounds()));
+        CHECK (! osLabel->getBounds().intersects (bench->getBounds()));
+
+        // Changing oversampling on BENCH updates the processor.
+        osBox->setSelectedId (Celine::ControlStrip::oversamplingIdForFactor (4), juce::sendNotificationSync);
+        CHECK (plugin.oversamplingFactor == 4);
+
+        // PLAY: Design/Bench oversampling hides; PlayPage shows OVERSAMPLING directly under OUTPUT,
+        // aligned symmetrically with CHANNELS under INPUT.
+        tabs->setWorkflow (Celine::Workflow::play, juce::sendNotificationSync);
+        CHECK (! osBox->isVisible());
+        CHECK (! osLabel->isVisible());
+
+        Celine::HeadingLabel* playOutHeading = nullptr;
+        Celine::HeadingLabel* playOsHeading = nullptr;
+        juce::ComboBox* playChannelsBox = nullptr;
+        juce::ComboBox* playOsBox = nullptr;
+
+        for (auto* child : play->getChildren())
+        {
+            if (auto* l = dynamic_cast<Celine::HeadingLabel*> (child))
+            {
+                if (l->getText() == "OUTPUT") playOutHeading = l;
+                if (l->getText() == "OVERSAMPLING") playOsHeading = l;
+            }
+            if (auto* c = dynamic_cast<juce::ComboBox*> (child))
+            {
+                if (c->getItemText (0) == "Stereo") playChannelsBox = c;
+                if (c->getItemText (0) == "Off") playOsBox = c;
+            }
+        }
+
+        REQUIRE (playOutHeading != nullptr);
+        REQUIRE (playOsHeading != nullptr);
+        REQUIRE (playChannelsBox != nullptr);
+        REQUIRE (playOsBox != nullptr);
+
+        CHECK (playOsHeading->isVisible());
+        CHECK (playOsBox->isVisible());
+        CHECK (playOsHeading->getX() == playOutHeading->getX());
+        CHECK (playOsHeading->getY() > playOutHeading->getBottom());
+        CHECK (playOsBox->getY() == playChannelsBox->getY());
+        CHECK (playOsBox->getSelectedId() == Celine::ControlStrip::oversamplingIdForFactor (4));
+
+        // Changing oversampling on PLAY updates the processor and syncs Design/Bench's selector.
+        playOsBox->setSelectedId (Celine::ControlStrip::oversamplingIdForFactor (8), juce::sendNotificationSync);
+        CHECK (plugin.oversamplingFactor == 8);
+        CHECK (osBox->getSelectedId() == Celine::ControlStrip::oversamplingIdForFactor (8));
+
+        // RENDER: Design/Bench oversampling stays hidden.
+        tabs->setWorkflow (Celine::Workflow::render, juce::sendNotificationSync);
+        CHECK (! osBox->isVisible());
+    });
+}
+
+TEST_CASE ("PLAY cabinet IR analysis peak-normalises across 20 Hz to 20 kHz", "[plugin][ui]")
+{
+    // Silent IR is reported as silent rather than drawing a false flat 0 dB line.
+    const std::vector<float> zeros (1024, 0.0f);
+    const auto silent = Celine::PlayPage::analyseImpulseResponse (zeros.data(), static_cast<int> (zeros.size()), 48000.0);
+    CHECK (silent.silent);
+    CHECK (silent.levelsDb.empty());
+
+    // Ideal Dirac delta is flat at 0 dB across the entire 20 Hz..20 kHz axis.
+    std::vector<float> delta (2048, 0.0f);
+    delta[0] = 0.05f; // quiet (-26 dB) raw impulse must still peak-normalise to 0 dB
+    const auto flat = Celine::PlayPage::analyseImpulseResponse (delta.data(), static_cast<int> (delta.size()), 48000.0);
+    REQUIRE (! flat.silent);
+    REQUIRE (! flat.levelsDb.empty());
+    CHECK (flat.frequencies.front() == Catch::Approx (20.0f).epsilon (1.0e-3));
+    CHECK (flat.frequencies.back() == Catch::Approx (20000.0f).epsilon (1.0e-3));
+    for (const float db : flat.levelsDb)
+        CHECK (db == Catch::Approx (0.0f).margin (0.15f));
+
+    // A resonant low-mid cabinet-like impulse scaled down by -30 dB still peaks cleanly at 0 dB
+    // (never clipping off the top or sinking off the bottom of the display).
+    constexpr int n = 2048;
+    constexpr double sr = 48000.0;
+    std::vector<float> cab (n, 0.0f);
+    for (int i = 0; i < n; ++i)
+    {
+        const double t = static_cast<double> (i) / sr;
+        cab[static_cast<size_t> (i)] = static_cast<float> (
+            0.03 * std::exp (-t * 140.0) * std::sin (2.0 * juce::MathConstants<double>::pi * 160.0 * t)
+            + 0.008 * std::exp (-t * 900.0) * std::sin (2.0 * juce::MathConstants<double>::pi * 2200.0 * t));
+    }
+    const auto analysed = Celine::PlayPage::analyseImpulseResponse (cab.data(), n, sr);
+    REQUIRE (! analysed.silent);
+    REQUIRE (! analysed.levelsDb.empty());
+
+    float maxDb = -1000.0f;
+    for (const float db : analysed.levelsDb)
+        maxDb = juce::jmax (maxDb, db);
+
+    CHECK (maxDb == Catch::Approx (0.0f).margin (1.0e-4f));
+    CHECK (analysed.peakHz == Catch::Approx (160.0f).epsilon (0.12));
+}
+
+TEST_CASE ("PLAY standby LED leaves no residual accent colour when toggled off", "[plugin][ui]")
+{
+    runWithinPluginEditor ([] (PluginProcessor& plugin)
+    {
+        auto* editor = dynamic_cast<PluginEditor*> (plugin.getActiveEditor());
+        REQUIRE (editor != nullptr);
+        editor->setSize (1280, 840);
+
+        auto& content = Celine::UiScale::contentOf (*editor);
+        Celine::WorkflowTabs* tabs = nullptr;
+        Celine::PlayPage* play = nullptr;
+        for (auto* child : content.getChildren())
+        {
+            if (auto* t = dynamic_cast<Celine::WorkflowTabs*> (child)) tabs = t;
+            if (auto* p = dynamic_cast<Celine::PlayPage*> (child)) play = p;
+        }
+        REQUIRE (tabs != nullptr);
+        REQUIRE (play != nullptr);
+
+        tabs->setWorkflow (Celine::Workflow::play, juce::sendNotificationSync);
+
+        Celine::HeadingLabel* powerHeading = nullptr;
+        juce::Button* standbyBtn = nullptr;
+        for (auto* child : play->getChildren())
+        {
+            if (auto* l = dynamic_cast<Celine::HeadingLabel*> (child); l != nullptr && l->getText() == "POWER")
+                powerHeading = l;
+            if (auto* b = dynamic_cast<juce::Button*> (child); b != nullptr && b->getName() == "Standby")
+                standbyBtn = b;
+        }
+        REQUIRE (powerHeading != nullptr);
+        REQUIRE (standbyBtn != nullptr);
+
+        const auto accent = Celine::Theme::accent();
+        const auto lampScan = juce::Rectangle<int> (powerHeading->getX() - 10, powerHeading->getBottom(),
+                                                    powerHeading->getWidth() + 14, 40)
+                                  .getIntersection (play->getLocalBounds());
+
+        const auto countAccentPixels = [&] (const juce::Image& img)
+        {
+            int hits = 0;
+            for (int y = lampScan.getY(); y < lampScan.getBottom(); ++y)
+                for (int x = lampScan.getX(); x < lampScan.getRight(); ++x)
+                {
+                    const auto c = img.getPixelAt (x, y);
+                    const int dr = std::abs (c.getRed() - accent.getRed());
+                    const int dg = std::abs (c.getGreen() - accent.getGreen());
+                    const int db = std::abs (c.getBlue() - accent.getBlue());
+                    if (dr + dg + db < 120)
+                        ++hits;
+                }
+            return hits;
+        };
+
+        // Playing (not bypassed): power LED is lit in the accent colour.
+        standbyBtn->setToggleState (false, juce::sendNotificationSync);
+        play->syncToggles();
+        const auto litImg = play->createComponentSnapshot (play->getLocalBounds(), true, 1.0f);
+        CHECK (countAccentPixels (litImg) > 40);
+
+        // Standby (bypassed): power LED is off with zero accent pixels left in or left of its box.
+        standbyBtn->setToggleState (true, juce::sendNotificationSync);
+        play->syncToggles();
+        const auto offImg = play->createComponentSnapshot (play->getLocalBounds(), true, 1.0f);
+        CHECK (countAccentPixels (offImg) == 0);
+    });
+}
+
 TEST_CASE ("The workflow tabs read DESIGN then BENCH then RENDER then PLAY", "[plugin][ui]")
 {
     Celine::WorkflowTabs tabs;

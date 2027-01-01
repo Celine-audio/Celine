@@ -14,19 +14,139 @@ namespace Celine
         constexpr int pad = 8;
         constexpr int handleRise = 16;
 
+        constexpr float plotMinHz = 20.0f;
+        constexpr float plotMaxHz = 20000.0f;
+        constexpr float plotTopDb = 3.0f;
+        constexpr float plotFloorDb = -39.0f;
+        constexpr int responsePointCount = 280;
+        constexpr double smoothingOctaves = 1.0 / 12.0;
+
         juce::Font captionFont() { return Ui::spaced(Ui::medium(8.0f), 1.2f); }
 
-        /** The cabinet's response is read at these frequencies, from 50 Hz to 12 kHz. */
+        /** The cabinet's response is read at these frequencies, from 20 Hz to 20 kHz. */
         std::vector<float> responseFrequencies()
         {
-            std::vector<float> f(200);
+            std::vector<float> f(responsePointCount);
+            const float ratio = plotMaxHz / plotMinHz;
             for (size_t i = 0; i < f.size(); ++i)
-                f[i] = 50.0f * std::pow(240.0f, (float) i / (float) (f.size() - 1));
+                f[i] = plotMinHz * std::pow(ratio, static_cast<float>(i) / static_cast<float>(f.size() - 1));
             return f;
         }
 
-        constexpr std::array<float, 9> gridHz { 50, 100, 200, 500, 1000, 2000, 5000, 10000, 12000 };
+        constexpr std::array<float, 10> gridHz { 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000 };
+
+        juce::String formatFrequency(float hz)
+        {
+            if (hz >= 1000.0f)
+                return juce::String(hz / 1000.0f, hz >= 10000.0f ? 1 : 2) + " kHz";
+
+            return juce::String(juce::roundToInt(hz)) + " Hz";
+        }
+
+        /** Fractional-bin power average over [bLo, bHi] so low frequencies stay smooth
+            without polygonal stair-stepping while high frequencies stay O(1) via prefix sums. */
+        double averageBandPower(const std::vector<double>& power, const std::vector<double>& prefix,
+                                double bLo, double bHi) noexcept
+        {
+            const int maxBin = static_cast<int>(power.size()) - 1;
+            bLo = juce::jlimit(0.0, static_cast<double>(maxBin), bLo);
+            bHi = juce::jlimit(bLo, static_cast<double>(maxBin), bHi);
+            const double span = bHi - bLo;
+
+            if (span <= 1.0)
+            {
+                const double mid = 0.5 * (bLo + bHi);
+                const int i0 = juce::jlimit(0, maxBin, static_cast<int>(std::floor(mid)));
+                const int i1 = juce::jmin(maxBin, i0 + 1);
+                const double frac = mid - static_cast<double>(i0);
+                return power[static_cast<size_t>(i0)] * (1.0 - frac) + power[static_cast<size_t>(i1)] * frac;
+            }
+
+            const int iLo = juce::jlimit(0, maxBin, static_cast<int>(std::floor(bLo)));
+            const int iHi = juce::jlimit(iLo, maxBin, static_cast<int>(std::floor(bHi)));
+
+            if (iLo == iHi)
+                return power[static_cast<size_t>(iLo)];
+
+            const double leftPart = (static_cast<double>(iLo + 1) - bLo) * power[static_cast<size_t>(iLo)];
+            const double rightPart = (bHi - static_cast<double>(iHi)) * power[static_cast<size_t>(iHi)];
+            const double middle = iHi > iLo + 1 ? (prefix[static_cast<size_t>(iHi)] - prefix[static_cast<size_t>(iLo + 1)]) : 0.0;
+            return (leftPart + middle + rightPart) / span;
+        }
     } // namespace
+
+    //==========================================================================
+    PlayPage::CabinetAnalysis PlayPage::analyseImpulseResponse(const float* samples, int numSamples, double sampleRate)
+    {
+        CabinetAnalysis result;
+        const double rate = sampleRate > 0.0 ? sampleRate : 48000.0;
+        result.sampleRate = rate;
+        result.durationMs = numSamples > 0 ? static_cast<double>(numSamples) / rate * 1000.0 : 0.0;
+
+        if (samples == nullptr || numSamples <= 0)
+        {
+            result.silent = true;
+            return result;
+        }
+
+        constexpr int order = 15;
+        constexpr int size = 1 << order;
+        const int length = juce::jmin(numSamples, size);
+
+        float peak = 0.0f;
+        for (int i = 0; i < length; ++i)
+            peak = juce::jmax(peak, std::abs(samples[i]));
+
+        if (peak <= 1.0e-12f)
+        {
+            result.silent = true;
+            return result;
+        }
+
+        std::vector<float> data(static_cast<size_t>(2 * size), 0.0f);
+        std::copy(samples, samples + length, data.begin());
+        juce::dsp::FFT(order).performFrequencyOnlyForwardTransform(data.data(), true);
+
+        constexpr int bins = size / 2 + 1;
+        std::vector<double> power(static_cast<size_t>(bins), 0.0);
+        std::vector<double> prefix(static_cast<size_t>(bins + 1), 0.0);
+
+        for (int k = 0; k < bins; ++k)
+        {
+            const double mag = static_cast<double>(data[static_cast<size_t>(k)]);
+            power[static_cast<size_t>(k)] = mag * mag;
+            prefix[static_cast<size_t>(k + 1)] = prefix[static_cast<size_t>(k)] + power[static_cast<size_t>(k)];
+        }
+
+        const double binHz = rate / static_cast<double>(size);
+        const double halfBand = std::pow(2.0, 0.5 * smoothingOctaves);
+
+        result.frequencies = responseFrequencies();
+        result.levelsDb.resize(result.frequencies.size());
+
+        float loudest = -1000.0f;
+        float peakHz = result.frequencies.front();
+
+        for (size_t i = 0; i < result.frequencies.size(); ++i)
+        {
+            const double hz = static_cast<double>(result.frequencies[i]);
+            const double avgPower = averageBandPower(power, prefix, hz / halfBand / binHz, hz * halfBand / binHz);
+            const float db = static_cast<float>(10.0 * std::log10(juce::jmax(1.0e-24, avgPower)));
+            result.levelsDb[i] = db;
+
+            if (db > loudest)
+            {
+                loudest = db;
+                peakHz = result.frequencies[i];
+            }
+        }
+
+        for (auto& db : result.levelsDb)
+            db -= loudest;
+
+        result.peakHz = peakHz;
+        return result;
+    }
 
     //==========================================================================
     void PlayPage::StandbySwitch::paintButton(juce::Graphics& g, bool highlighted, bool down)
@@ -39,52 +159,99 @@ namespace Celine
                  juce::Justification::centred);
     }
 
+    juce::Rectangle<float> PlayPage::ResponsePlot::plotArea() const noexcept
+    {
+        return getLocalBounds().toFloat().withTrimmedLeft(42.0f).withTrimmedRight(16.0f)
+                                         .withTrimmedTop(12.0f).withTrimmedBottom(22.0f);
+    }
+
+    void PlayPage::ResponsePlot::mouseMove(const juce::MouseEvent& event)
+    {
+        if (analysis.levelsDb.empty())
+            return;
+
+        const auto area = plotArea();
+        if (! area.contains(event.position))
+        {
+            if (hoveredIndex != -1)
+            {
+                hoveredIndex = -1;
+                repaint();
+            }
+            return;
+        }
+
+        const float proportion = juce::jlimit(0.0f, 1.0f, (event.position.x - area.getX()) / area.getWidth());
+        const int idx = juce::jlimit(0, static_cast<int>(analysis.levelsDb.size()) - 1,
+                                     juce::roundToInt(proportion * static_cast<float>(analysis.levelsDb.size() - 1)));
+        if (idx != hoveredIndex)
+        {
+            hoveredIndex = idx;
+            repaint();
+        }
+    }
+
+    void PlayPage::ResponsePlot::mouseExit(const juce::MouseEvent&)
+    {
+        if (hoveredIndex != -1)
+        {
+            hoveredIndex = -1;
+            repaint();
+        }
+    }
+
     void PlayPage::ResponsePlot::paint(juce::Graphics& g)
     {
         g.setColour(Theme::phWindow());
         g.fillRect(getLocalBounds());
 
-        const auto area = getLocalBounds().toFloat().withTrimmedLeft(38.0f).withTrimmedRight(16.0f)
-                                                    .withTrimmedTop(14.0f).withTrimmedBottom(22.0f);
+        const auto area = plotArea();
         if (area.getWidth() < 40.0f || area.getHeight() < 30.0f)
             return;
 
-        const auto x = [&](float hz) { return area.getX() + area.getWidth() * std::log(hz / 50.0f) / std::log(240.0f); };
-        const auto y = [&](float db) { return area.getY() + area.getHeight() * (6.0f - db) / 24.0f; };
+        const float logSpan = std::log(plotMaxHz / plotMinHz);
+        const auto x = [&](float hz) { return area.getX() + area.getWidth() * std::log(hz / plotMinHz) / logSpan; };
+        const auto y = [&](float db) { return area.getY() + area.getHeight() * (plotTopDb - db) / (plotTopDb - plotFloorDb); };
         const auto mono = Ui::mono(6.8f);
 
-        for (const float db : { 6.0f, 0.0f, -6.0f, -12.0f, -18.0f })
+        for (const float db : { 0.0f, -6.0f, -12.0f, -18.0f, -24.0f, -30.0f, -36.0f })
         {
             const bool zero = juce::approximatelyEqual(db, 0.0f);
-            g.setColour(zero ? Theme::phDim().withAlpha(0.38f) : Theme::phRule());
+            g.setColour(zero ? Theme::phDim().withAlpha(0.42f) : Theme::phRule());
             g.fillRect(area.getX(), std::round(y(db)), area.getWidth(), 1.0f);
-            Ui::text(g, (db > 0 ? "+" : "") + juce::String((int) db),
-                     { 2.0f, y(db) - 6.0f, area.getX() - 8.0f, 12.0f },
+            const juce::String label = zero ? juce::String("0 dB") : juce::String(static_cast<int>(db));
+            Ui::text(g, label, { 2.0f, y(db) - 6.0f, area.getX() - 8.0f, 12.0f },
                      mono, zero ? Theme::phLabel() : Theme::phDim(), juce::Justification::centredRight);
         }
 
         for (const float hz : gridHz)
         {
+            const float gx = std::round(x(hz));
             g.setColour(Theme::phRule());
-            g.fillRect(std::round(x(hz)), area.getY(), 1.0f, area.getHeight());
-            const juce::String label = hz >= 1000.0f ? juce::String((int) (hz / 1000.0f)) + "K"
-                                                     : juce::String((int) hz);
-            Ui::text(g, label, { x(hz) - 22.0f, area.getBottom() + 4.0f, 44.0f, 14.0f },
+            g.fillRect(gx, area.getY(), 1.0f, area.getHeight());
+            const juce::String label = hz >= 1000.0f ? juce::String(static_cast<int>(hz / 1000.0f)) + "K"
+                                                     : juce::String(static_cast<int>(hz));
+            const float lx = juce::jlimit(area.getX() - 8.0f, area.getRight() - 32.0f, gx - 20.0f);
+            Ui::text(g, label, { lx, area.getBottom() + 4.0f, 40.0f, 14.0f },
                      mono, Theme::phDim(), juce::Justification::centred);
         }
 
-        if (levels.empty())
+        g.setColour(Theme::phRule());
+        g.drawRect(area, 1.0f);
+
+        if (analysis.levelsDb.empty())
         {
-            Ui::text(g, "NO IMPULSE RESPONSE LOADED", area, Ui::spaced(Ui::medium(7.8f), 1.4f),
-                     Theme::phDim(), juce::Justification::centred);
+            const juce::String msg = hasFile && analysis.silent ? "EMPTY IMPULSE RESPONSE" : "NO IMPULSE RESPONSE LOADED";
+            Ui::text(g, msg, area, Ui::spaced(Ui::medium(7.8f), 1.4f), Theme::phDim(), juce::Justification::centred);
             return;
         }
 
         juce::Path strokePath;
         juce::Path fillPath;
-        for (size_t i = 0; i < levels.size(); ++i)
+        for (size_t i = 0; i < analysis.levelsDb.size(); ++i)
         {
-            const juce::Point<float> p { x(frequencies[i]), y(juce::jlimit(-30.0f, 12.0f, levels[i])) };
+            const float clamped = juce::jlimit(plotFloorDb - 4.0f, plotTopDb + 2.0f, analysis.levelsDb[i]);
+            const juce::Point<float> p { x(analysis.frequencies[i]), y(clamped) };
             if (i == 0)
             {
                 strokePath.startNewSubPath(p);
@@ -97,26 +264,69 @@ namespace Celine
                 fillPath.lineTo(p);
             }
         }
-        fillPath.lineTo(x(frequencies.back()), area.getBottom());
+        fillPath.lineTo(x(analysis.frequencies.back()), area.getBottom());
         fillPath.closeSubPath();
 
         g.saveState();
         g.reduceClipRegion(area.toNearestInt());
 
         const auto curveColour = bypassed ? Theme::phDim().withAlpha(0.55f) : Theme::accent();
-        g.setGradientFill(juce::ColourGradient(curveColour.withAlpha(bypassed ? 0.08f : 0.20f), 0.0f, area.getY(),
+        g.setGradientFill(juce::ColourGradient(curveColour.withAlpha(bypassed ? 0.08f : 0.24f), 0.0f, area.getY(),
                                                curveColour.withAlpha(0.01f), 0.0f, area.getBottom(), false));
         g.fillPath(fillPath);
 
         g.setColour(curveColour);
         g.strokePath(strokePath, juce::PathStrokeType(bypassed ? 1.5f : 2.0f, juce::PathStrokeType::curved));
-        g.restoreState();
 
-        if (bypassed)
+        // Interactive hover cursor showing frequency and peak-relative magnitude.
+        if (juce::isPositiveAndBelow(hoveredIndex, static_cast<int>(analysis.levelsDb.size())))
         {
-            Ui::text(g, "CABINET BYPASSED", area.withTrimmedRight(8.0f).withTrimmedTop(4.0f).withHeight(14.0f),
+            const float hz = analysis.frequencies[static_cast<size_t>(hoveredIndex)];
+            const float db = analysis.levelsDb[static_cast<size_t>(hoveredIndex)];
+            const float cx = x(hz);
+            const float cy = juce::jlimit(area.getY(), area.getBottom(), y(db));
+
+            g.setColour(Theme::phDim().withAlpha(0.45f));
+            g.fillRect(std::round(cx), area.getY(), 1.0f, area.getHeight());
+
+            g.setColour(curveColour.withAlpha(0.28f));
+            g.fillEllipse(cx - 7.0f, cy - 7.0f, 14.0f, 14.0f);
+            g.setColour(curveColour);
+            g.fillEllipse(cx - 3.5f, cy - 3.5f, 7.0f, 7.0f);
+
+            const juce::String dbText = db >= -0.05f ? juce::String("0.0 dB") : juce::String(db, 1) + " dB";
+            const juce::String readout = formatFrequency(hz) + "   " + dbText;
+            const auto pillFont = Ui::mono(7.2f);
+            const float pillW = std::ceil(juce::GlyphArrangement::getStringWidth(pillFont, readout)) + 16.0f;
+            const float pillH = 20.0f;
+            const bool cursorOnRight = cx > area.getX() + area.getWidth() * 0.62f;
+            const float pillX = cursorOnRight ? (area.getX() + 8.0f) : (area.getRight() - pillW - 8.0f);
+            const juce::Rectangle<float> pill(pillX, area.getY() + 6.0f, pillW, pillH);
+
+            g.setColour(Theme::panel().withAlpha(0.92f));
+            g.fillRect(pill);
+            g.setColour(Theme::phRule());
+            g.drawRect(pill, 1.0f);
+            Ui::text(g, readout, pill, pillFont, Theme::phInk(), juce::Justification::centred);
+        }
+        else if (bypassed)
+        {
+            Ui::text(g, "CABINET BYPASSED", area.withTrimmedRight(8.0f).withTrimmedTop(5.0f).withHeight(14.0f),
                      Ui::spaced(Ui::medium(7.0f), 1.2f), Theme::phDim(), juce::Justification::centredRight);
         }
+        else
+        {
+            juce::String info;
+            info << "PEAK " << formatFrequency(analysis.peakHz).toUpperCase()
+                 << juce::String::fromUTF8("  \xc2\xb7  ")
+                 << juce::String(analysis.sampleRate / 1000.0, std::fmod(analysis.sampleRate, 1000.0) < 1.0 ? 0 : 1) << " KHZ"
+                 << juce::String::fromUTF8("  \xc2\xb7  ")
+                 << juce::String(analysis.durationMs, analysis.durationMs >= 100.0 ? 0 : 1) << " MS";
+            Ui::text(g, info, area.withTrimmedRight(8.0f).withTrimmedTop(5.0f).withHeight(14.0f),
+                     Ui::spaced(Ui::medium(6.8f), 1.0f), Theme::phDim(), juce::Justification::centredRight);
+        }
+
+        g.restoreState();
     }
 
     //==========================================================================
@@ -158,14 +368,27 @@ namespace Celine
         channelsAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(processorRef.apvts,
                                                                                                        "channels", channelsBox);
 
+        ControlStrip::populateOversamplingBox(oversamplingBox);
+        oversamplingBox.onChange = [this]
+        {
+            if (onOversamplingChanged)
+                onOversamplingChanged(ControlStrip::oversamplingFactorForId(oversamplingBox.getSelectedId()));
+        };
+        addAndMakeVisible(oversamplingBox);
+
         standby.setWantsKeyboardFocus(false);
         standby.setTooltip("Standby bypasses the amp, as the power button does");
-        standby.onStateChange = [this] { repaint(lamp); };
+        standby.onStateChange = [this]
+        {
+            lastStandbyState = standby.getToggleState();
+            repaint(lamp.expanded(8));
+        };
         addAndMakeVisible(standby);
         standbyAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(processorRef.apvts,
                                                                                                     "bypass", standby);
+        lastStandbyState = standby.getToggleState();
 
-        for (auto* heading : { &inputHeading, &outputHeading, &channelsHeading, &standbyHeading, &powerHeading })
+        for (auto* heading : { &inputHeading, &outputHeading, &channelsHeading, &oversamplingHeading, &standbyHeading, &powerHeading })
             addAndMakeVisible(heading);
 
         // The cabinet: the Output terminal's own switch and file.
@@ -202,11 +425,32 @@ namespace Celine
 
         addAndMakeVisible(response);
 
+        syncOversampling();
         refreshControls();
         refreshCabinet();
     }
 
     PlayPage::~PlayPage() = default;
+
+    void PlayPage::syncOversampling()
+    {
+        oversamplingBox.setSelectedId(ControlStrip::oversamplingIdForFactor(processorRef.oversamplingFactor),
+                                      juce::dontSendNotification);
+        repaint(foot);
+    }
+
+    void PlayPage::syncToggles()
+    {
+        strip.syncToggles();
+
+        const bool nowStandby = standby.getToggleState();
+        if (nowStandby != lastStandbyState)
+        {
+            lastStandbyState = nowStandby;
+            standby.repaint();
+            repaint(lamp.expanded(8));
+        }
+    }
 
     void PlayPage::refreshControls()
     {
@@ -299,8 +543,9 @@ namespace Celine
         {
             analysedCabinetFile = file;
             analysedCabinetStamp = stamp;
-            response.levels.clear();
-            response.frequencies.clear();
+            response.analysis = {};
+            response.hasFile = exists;
+            response.hoveredIndex = -1;
 
             if (exists)
             {
@@ -309,45 +554,15 @@ namespace Celine
 
                 if (std::unique_ptr<juce::AudioFormatReader> reader { formats.createReaderFor(file) })
                 {
-                    constexpr int order = 15;
-                    constexpr int size = 1 << order;
-                    const int length = (int) juce::jmin<juce::int64>(reader->lengthInSamples, size);
+                    constexpr int maxSamples = 1 << 15;
+                    const int length = static_cast<int>(juce::jmin<juce::int64>(reader->lengthInSamples, maxSamples));
 
-                    juce::AudioBuffer<float> buffer(1, size);
+                    juce::AudioBuffer<float> buffer(1, juce::jmax(1, length));
                     buffer.clear();
-                    if (length > 0 && reader->read(&buffer, 0, length, 0, true, false))
-                    {
-                        std::vector<float> data(2 * size, 0.0f);
-                        std::copy(buffer.getReadPointer(0), buffer.getReadPointer(0) + size, data.begin());
-                        juce::dsp::FFT(order).performFrequencyOnlyForwardTransform(data.data());
-
-                        const double rate = reader->sampleRate > 0.0 ? reader->sampleRate : 48000.0;
-                        const auto binOf = [&](double hz) { return juce::jlimit(1, size / 2 - 1, (int) std::round(hz / rate * size)); };
-
-                        response.frequencies = responseFrequencies();
-                        double reference = 0.0;
-                        int counted = 0;
-
-                        for (const auto hz : response.frequencies)
-                        {
-                            double power = 0.0;
-                            const int lo = binOf(hz * std::pow(2.0, -1.0 / 12.0)), hi = binOf(hz * std::pow(2.0, 1.0 / 12.0));
-                            for (int b = lo; b <= hi; ++b)
-                                power += (double) data[(size_t) b] * data[(size_t) b];
-
-                            const auto db = (float) (10.0 * std::log10(juce::jmax(1.0e-20, power / (hi - lo + 1))));
-                            response.levels.push_back(db);
-
-                            if (hz >= 200.0f && hz <= 5000.0f)
-                            {
-                                reference += db;
-                                ++counted;
-                            }
-                        }
-
-                        for (auto& level : response.levels)
-                            level -= (float) (reference / juce::jmax(1, counted));
-                    }
+                    if (length > 0 && reader->read(&buffer, 0, length, 0, true, true))
+                        response.analysis = analyseImpulseResponse(buffer.getReadPointer(0), length, reader->sampleRate);
+                    else
+                        response.analysis.silent = true;
                 }
             }
         }
@@ -448,17 +663,22 @@ namespace Celine
 
         inputColumn = { outer.getX(), headTop, column, headH - 10 - channelsHeight };
         channelsColumn = { outer.getX(), inputColumn.getBottom() + 10, column, channelsHeight };
-        outputColumn = { outer.getRight() - column, headTop, column, headH };
+        outputColumn = { outer.getRight() - column, headTop, column, headH - 10 - channelsHeight };
+        oversamplingColumn = { outer.getRight() - column, outputColumn.getBottom() + 10, column, channelsHeight };
 
         faderBox(inputColumn, inputFader.get(), inputReadout.get(), inputHeading);
         faderBox(outputColumn, outputFader.get(), outputReadout.get(), outputHeading);
 
+        const auto comboBox = [](juce::Rectangle<int> box, juce::ComboBox& combo, HeadingLabel& heading)
         {
-            auto content = channelsColumn.reduced(pad);
-            channelsHeading.setBounds(content.removeFromTop(ControlStrip::labelHeight));
+            auto content = box.reduced(pad);
+            heading.setBounds(content.removeFromTop(ControlStrip::labelHeight));
             content.removeFromTop(ControlStrip::labelGap);
-            channelsBox.setBounds(content.removeFromTop(ControlStrip::fieldHeight));
-        }
+            combo.setBounds(content.removeFromTop(ControlStrip::fieldHeight));
+        };
+
+        comboBox(channelsColumn, channelsBox, channelsHeading);
+        comboBox(oversamplingColumn, oversamplingBox, oversamplingHeading);
 
         // The amp head between INPUT and OUTPUT, scaled cleanly to headH.
         head = { inputColumn.getRight() + columnGap, headTop,
@@ -527,8 +747,8 @@ namespace Celine
     {
         g.fillAll(Theme::phPage());
 
-        // INPUT, CHANNELS and OUTPUT's boxes, framed with LEAN's 1px rule.
-        for (const auto& box : { inputColumn, channelsColumn, outputColumn })
+        // INPUT, CHANNELS, OUTPUT and OVERSAMPLING boxes, framed with LEAN's 1px rule.
+        for (const auto& box : { inputColumn, channelsColumn, outputColumn, oversamplingColumn })
         {
             g.setColour(Theme::panel());
             g.fillRect(box);
@@ -598,19 +818,33 @@ namespace Celine
             Ui::text(g, "IN", jack.toFloat().withY((float) jack.getBottom() + 6.0f).withHeight(12.0f).expanded(10.0f, 0.0f),
                      captionFont(), Theme::phDim(), juce::Justification::centred);
 
-            // POWER: lit while the amp plays.
+            // POWER: lit while the amp plays. Bulb sits 5 px inside `lamp` so its 5 px glow
+            // halo stays completely inside `lamp` and repaints cleanly without leaving residue.
             const bool playing = ! standby.getToggleState();
-            const auto bulb = juce::Rectangle<float>(14.0f, 14.0f).withPosition((float) lamp.getX(), (float) lamp.getCentreY() - 7.0f);
+            const auto bulb = juce::Rectangle<float>(14.0f, 14.0f).withPosition(
+                static_cast<float>(lamp.getX()) + 5.0f, static_cast<float>(lamp.getCentreY()) - 7.0f);
 
             if (playing)
             {
-                g.setColour(Theme::accent().withAlpha(0.35f));
+                g.setColour(Theme::accent().withAlpha(0.24f));
                 g.fillEllipse(bulb.expanded(5.0f));
+                g.setColour(Theme::accent().withAlpha(0.45f));
+                g.fillEllipse(bulb.expanded(2.0f));
+                g.setColour(Theme::accent());
+                g.fillEllipse(bulb);
+                g.setColour(juce::Colours::white.withAlpha(0.50f));
+                g.fillEllipse(bulb.getX() + 3.0f, bulb.getY() + 2.5f, 3.5f, 3.5f);
+            }
+            else
+            {
+                g.setColour(Theme::phWindow());
+                g.fillEllipse(bulb);
+                g.setColour(Theme::phRule());
+                g.drawEllipse(bulb.reduced(0.6f), 1.2f);
             }
 
-            g.setColour(playing ? Theme::accent() : Theme::phRule());
-            g.fillEllipse(bulb);
-            Ui::text(g, playing ? "ON" : "OFF", lamp.toFloat().withTrimmedLeft(24.0f), Ui::mono(7.2f), Theme::phDim());
+            Ui::text(g, playing ? "ON" : "OFF", lamp.toFloat().withTrimmedLeft(28.0f), Ui::mono(7.2f),
+                     playing ? Theme::phInk() : Theme::phDim());
 
             // The panel's foot: the sheet it is, and how it runs.
             g.setColour(Theme::phRule());
@@ -621,8 +855,10 @@ namespace Celine
                                                           : juce::String("unsaved sheet");
             Ui::text(g, footLabel, foot.toFloat().reduced(16.0f, 0.0f), Ui::mono(7.2f), Theme::phDim());
 
-            juce::String running;
-            running << processorRef.oversamplingFactor << juce::String::fromUTF8("\xc3\x97") << " OVERSAMPLED";
+            const juce::String running = processorRef.oversamplingFactor == 1
+                                             ? juce::String("OVERSAMPLING OFF")
+                                             : juce::String(processorRef.oversamplingFactor)
+                                                   + juce::String::fromUTF8("\xc3\x97 OVERSAMPLED");
             Ui::text(g, running, foot.toFloat().reduced(16.0f, 0.0f), captionFont(), Theme::phDim(),
                      juce::Justification::centredRight);
         }

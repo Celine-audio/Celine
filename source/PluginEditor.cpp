@@ -100,6 +100,8 @@ PluginEditor::PluginEditor (PluginProcessor& p)
         inspector.setElement (canvas.getSelectedElement());
     };
 
+    playPage.onOversamplingChanged = [this] (int factor) { applyOversamplingFactor (factor); };
+
     workflowTabs.onChange = [this] (Celine::Workflow w) { showWorkflow (w); };
     root.addAndMakeVisible (workflowTabs);
 
@@ -517,6 +519,7 @@ void PluginEditor::buildBottomBand()
     root.addAndMakeVisible (inputBar);
     root.addAndMakeVisible (channelsBar);
     root.addAndMakeVisible (outputBar);
+    root.addAndMakeVisible (oversamplingBar);
 
     // Tooltips are set with the readouts (see applyLevelReadouts).
     if (auto* inputParam = processorRef.apvts.getParameter ("input"))
@@ -542,6 +545,13 @@ void PluginEditor::buildBottomBand()
 
     root.addAndMakeVisible (channelModeBox);
 
+    Celine::ControlStrip::populateOversamplingBox (oversamplingBox);
+    oversamplingBox.onChange = [this]
+    {
+        applyOversamplingFactor (Celine::ControlStrip::oversamplingFactorForId (oversamplingBox.getSelectedId()));
+    };
+    root.addAndMakeVisible (oversamplingBox);
+
     root.addAndMakeVisible (controlStrip);
 
     // A different number of controls changes the bar's width.
@@ -551,11 +561,12 @@ void PluginEditor::buildBottomBand()
     controlStrip.onControlMoved = [this] (const std::vector<int>& ids, float position)
     { writeControlPositionToSchematic (ids, position); };
 
-    for (auto* label : { &inputLabel, &outputLabel, &channelModeLabel })
+    for (auto* label : { &inputLabel, &outputLabel, &channelModeLabel, &oversamplingLabel })
         root.addAndMakeVisible (label);
 
     // Set dB or dBu formatting on both Design and Play level fields.
     applyLevelReadouts();
+    syncOversamplingControls();
     bypassAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
         processorRef.apvts, "bypass", *bypassButton);
     channelModeAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
@@ -629,6 +640,7 @@ void PluginEditor::schematicChangedExternally()
     lastBuildError.clear();
     pendingRebuild = false;
     refreshRebuildButtonColour();
+    syncOversamplingControls();
     setStatus (processorRef.presetFile != juce::File{}
                    ? "Loaded " + processorRef.presetFile.getFileName()
                    : juce::String ("Loaded."),
@@ -874,6 +886,7 @@ void PluginEditor::applyBuildResult (const SchematicModel::BuildResult& result,
     lastBuildError.clear();
     pendingRebuild = false;
     refreshRebuildButtonColour();
+    syncOversamplingControls();
 
     refreshControls();
 
@@ -997,6 +1010,8 @@ void PluginEditor::timerCallback()
     // Switch buttons have no attachment; keep them in step with the parameter.
     controlStrip.syncToggles();
     playPage.syncToggles();
+    if (syncedOversamplingFactor != processorRef.oversamplingFactor)
+        syncOversamplingControls();
     refreshPlayName();
 
     // Free the circuit the last Rebuild faded out (the audio thread can't).
@@ -1785,39 +1800,39 @@ void PluginEditor::showSaveMenu()
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (saveButton.get()));
 }
 
+void PluginEditor::applyOversamplingFactor (int factor)
+{
+    if (factor == processorRef.oversamplingFactor)
+    {
+        syncOversamplingControls();
+        return;
+    }
+
+    const auto result = processorRef.setOversamplingFactor (factor);
+    const auto msg = factor == 1  ? juce::String ("Oversampling off.")
+                   : factor <= 4  ? juce::String (factor) + "x oversampling. Reduces aliasing but increases CPU usage."
+                   : factor == 8  ? juce::String ("8x oversampling. About 7x usage.")
+                                  : juce::String ("16x oversampling. About 13x usage, best kept for rendering.");
+    applyBuildResult (result, msg);
+    syncOversamplingControls();
+}
+
+void PluginEditor::syncOversamplingControls()
+{
+    syncedOversamplingFactor = processorRef.oversamplingFactor;
+    oversamplingBox.setSelectedId (Celine::ControlStrip::oversamplingIdForFactor (syncedOversamplingFactor),
+                                   juce::dontSendNotification);
+    playPage.syncOversampling();
+}
+
 void PluginEditor::showSettingsMenu()
 {
-    // Settings: simulation, display, audio device, then the plugin itself.
+    // Settings: display, audio device, then the plugin itself.
     juce::PopupMenu menu;
     const juce::Component::SafePointer<PluginEditor> safe (this);
 
     // --------------------------------------------------------------------------
-    // Oversampling
-    menu.addSectionHeader ("Oversampling");
-
-    for (const int factor : PluginProcessor::oversamplingFactors)
-    {
-        juce::PopupMenu::Item item (factor == 1 ? "Off" : juce::String (factor) + juce::String ("x"));
-        item.isTicked = processorRef.oversamplingFactor == factor;
-        item.setAction ([safe, factor]
-        {
-            if (safe == nullptr)
-                return;
-
-            const auto result = safe->processorRef.setOversamplingFactor (factor);
-            const auto msg = factor == 1  ? juce::String ("Oversampling off.")
-                           : factor <= 4  ? juce::String (factor) + "x oversampling. Reduces aliasing but increases CPU usage."
-                           : factor == 8  ? juce::String ("8x oversampling. About 7x usage.")
-                                          : juce::String ("16x oversampling. About 13x usage, best kept for rendering.");
-            safe->applyBuildResult (result, msg);
-        });
-
-        menu.addItem (item);
-    }
-
-    // --------------------------------------------------------------------------
     // Level display: gain, or dBu calibration levels.
-    menu.addSeparator();
     menu.addSectionHeader ("Levels");
 
     juce::PopupMenu::Item dbu ("Show input and output in dBu");
@@ -1933,8 +1948,9 @@ void PluginEditor::applyColours()
     if (logo != nullptr)
         Celine::Assets::tint (*logo, Celine::Theme::phInk());
 
-    // CHANNELS' chevron in the accent, as the band's captions' rules are.
+    // CHANNELS and OVERSAMPLING chevrons in the accent, as the band's captions' rules are.
     channelModeBox.setColour (juce::ComboBox::arrowColourId, Celine::Theme::accent());
+    oversamplingBox.setColour (juce::ComboBox::arrowColourId, Celine::Theme::accent());
 
     sidePaneNotice.applyColours();
     refreshRebuildButtonColour();
@@ -2311,7 +2327,12 @@ void PluginEditor::layOutBand()
     auto channelsContent = channelsBox.reduced (pad);
     placeField (channelsContent, channelModeBox, channelModeLabel);
 
-    const auto outputBox = boxAt (inspectorHome.getRight() - boxWidth, 1);
+    const auto oversamplingBounds = boxAt (inspectorHome.getRight() - boxWidth, 1);
+    oversamplingBar.setBounds (oversamplingBounds);
+    auto oversamplingContent = oversamplingBounds.reduced (pad);
+    placeField (oversamplingContent, oversamplingBox, oversamplingLabel);
+
+    const auto outputBox = boxAt (oversamplingBounds.getX() - pad - boxWidth, 1);
     outputBar.setBounds (outputBox);
     auto outputContent = outputBox.reduced (pad);
     if (outputField != nullptr)
@@ -2640,6 +2661,7 @@ void PluginEditor::showWorkflow (Celine::Workflow w)
     if (w == Workflow::play)
     {
         refreshPlayName();
+        playPage.syncOversampling();
         playPage.refreshCabinet();
         playPage.toFront (false);
     }
@@ -2750,12 +2772,11 @@ juce::Rectangle<int> PluginEditor::libraryArea() const
 
     // Flush with the window's right-hand edge, as the bench is; from the palette's right,
     // which stays, its Library entry lit, or less when the table needs less.
+    // Stops above the bottom band so INPUT/CHANNELS/OUTPUT/OVERSAMPLING stay clear.
     const int right = page.getRight() + pageInset;
     const int left = juce::jmax (paletteHome.getRight() + margin, right - libraryPanel.getPreferredWidth());
     auto area = page.withLeft (left).withRight (right);
-
-    if (! controlStrip.isEmpty())
-        area.setBottom (bandTop - margin);
+    area.setBottom (bandTop - margin);
 
     return area;
 }
@@ -2817,11 +2838,10 @@ juce::Rectangle<int> PluginEditor::benchPageArea() const
 
     // Flush with the pane, since the sheet under it would show through a gap, and with the
     // window's right-hand edge: a panel of the window's, not one more card on the sheet.
+    // Stops above the bottom band so both the knob strip and the oversampling selector remain
+    // clear and accessible on BENCH even when the sheet has no knobs.
     auto area = page.withTrimmedLeft (benchSheetArea().getWidth()).withRight (page.getRight() + pageInset);
-
-    // Above the knob strip, which stays where DESIGN has it, on the sheet.
-    if (! controlStrip.isEmpty())
-        area.setBottom (bandTop - margin);
+    area.setBottom (bandTop - margin);
 
     return area;
 }
@@ -2868,6 +2888,13 @@ void PluginEditor::placeSheetAndBench()
 
         c->setAlpha (design);
         c->setVisible (! fullPage && design > 0.0f);
+    }
+
+    // Oversampling stays visible on both DESIGN and BENCH (hidden on full-page PLAY/RENDER).
+    for (auto* c : std::initializer_list<juce::Component*> { &oversamplingBar, &oversamplingBox, &oversamplingLabel })
+    {
+        c->setAlpha (1.0f);
+        c->setVisible (! fullPage);
     }
 
     // Put away once the sheet is in its pane; on the way back it is already up (showWorkflow

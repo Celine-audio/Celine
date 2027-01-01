@@ -210,6 +210,12 @@ private:
         level when the dBu setting is on (see PluginProcessor::inputGainToDbu). */
     void applyLevelReadouts();
 
+    /** Applies a new oversampling factor, rebuilds the circuit, and syncs all selectors. */
+    void applyOversamplingFactor (int factor);
+
+    /** Syncs Design/Bench and Play oversampling selectors to the processor's current factor. */
+    void syncOversamplingControls();
+
     /** The smallest window size. resized() won't store a size below it. 1180 x 796 fits
         all four workflow tabs cleanly beside the preset field and actions, plus the full
         palette, its Library row and zoom card without scrolling (a palette row more needs
@@ -461,7 +467,7 @@ private:
         }
     };
 
-    BandBar inputBar, channelsBar, outputBar;
+    BandBar inputBar, channelsBar, outputBar, oversamplingBar;
 
     /** Top of the bottom band. */
     int bandTop = 0;
@@ -627,8 +633,9 @@ private:
     /** Input and output gain at the ends of the band. */
     Celine::HeadingLabel inputLabel { {}, "INPUT" }, outputLabel { {}, "OUTPUT" };
     std::unique_ptr<Celine::PowerButton> bypassButton;
-    juce::ComboBox channelModeBox;
-    Celine::HeadingLabel channelModeLabel { {}, "CHANNELS" };
+    juce::ComboBox channelModeBox, oversamplingBox;
+    Celine::HeadingLabel channelModeLabel { {}, "CHANNELS" }, oversamplingLabel { {}, "OVERSAMPLING" };
+    int syncedOversamplingFactor = 1;
 
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> bypassAttachment;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> channelModeAttachment;

@@ -31,8 +31,11 @@ namespace Celine
         /** Re-reads the cabinet from the sheet and redraws its response. */
         void refreshCabinet();
 
-        /** Updates the knobs' switches from their parameters; from the editor's timer. */
-        void syncToggles() { strip.syncToggles(); }
+        /** Syncs the oversampling selector and amp footer to the processor's current factor. */
+        void syncOversampling();
+
+        /** Updates the knobs' switches and standby lamp from their parameters; from the editor's timer. */
+        void syncToggles();
 
         /** Pushes a part's position to its knob, as the band's strip does. */
         void pushPositionFor(int elementId) { strip.pushPositionFor(elementId); }
@@ -49,6 +52,23 @@ namespace Celine
         /** The Output terminal's cabinet changed here (switched, or another file). */
         std::function<void()> onCabinetChanged;
 
+        /** The user picked a new oversampling factor from PLAY's selector. */
+        std::function<void(int factor)> onOversamplingChanged;
+
+        /** Computed cabinet frequency response (20 Hz to 20 kHz, peak-normalised to 0 dB). */
+        struct CabinetAnalysis
+        {
+            std::vector<float> frequencies;
+            std::vector<float> levelsDb; // relative to peak (max == 0 dB)
+            float peakHz = 0.0f;
+            double sampleRate = 0.0;
+            double durationMs = 0.0;
+            bool silent = false;
+        };
+
+        /** Analyses a mono impulse response buffer for the PLAY cabinet display. */
+        static CabinetAnalysis analyseImpulseResponse(const float* samples, int numSamples, double sampleRate);
+
         void paint(juce::Graphics&) override;
         void resized() override;
         void visibilityChanged() override;
@@ -61,13 +81,18 @@ namespace Celine
             void paintButton(juce::Graphics&, bool highlighted, bool down) override;
         };
 
-        /** The cabinet's response: the impulse response's magnitude on a log axis. */
+        /** The cabinet's response: the impulse response's magnitude on a log axis with hover readout. */
         struct ResponsePlot : juce::Component
         {
-            std::vector<float> levels; // dB, one per point of `frequencies`
-            std::vector<float> frequencies;
+            CabinetAnalysis analysis;
+            bool hasFile = false;
             bool bypassed = false;
+            int hoveredIndex = -1;
+
+            juce::Rectangle<float> plotArea() const noexcept;
             void paint(juce::Graphics&) override;
+            void mouseMove(const juce::MouseEvent&) override;
+            void mouseExit(const juce::MouseEvent&) override;
         };
 
         void analyseCabinetPlotIfNeeded();
@@ -82,11 +107,12 @@ namespace Celine
 
         std::unique_ptr<LeanFader> inputFader, outputFader;
         std::unique_ptr<LeanLevelField> inputReadout, outputReadout;
-        juce::ComboBox channelsBox;
+        juce::ComboBox channelsBox, oversamplingBox;
         HeadingLabel inputHeading { {}, "INPUT" }, outputHeading { {}, "OUTPUT" }, channelsHeading { {}, "CHANNELS" },
-            standbyHeading { {}, "STANDBY" }, powerHeading { {}, "POWER" };
+            oversamplingHeading { {}, "OVERSAMPLING" }, standbyHeading { {}, "STANDBY" }, powerHeading { {}, "POWER" };
 
         StandbySwitch standby;
+        bool lastStandbyState = false;
         juce::ToggleButton cabinetOn;
         juce::TextButton previousIr { juce::String::fromUTF8("\xe2\x80\xb9") }, nextIr { juce::String::fromUTF8("\xe2\x80\xba") },
             irName, loadIr { "LOAD" };
@@ -103,7 +129,7 @@ namespace Celine
         bool cabinetPlotDirty = true;
 
         // Layout, worked out in resized() and drawn in paint().
-        juce::Rectangle<int> inputColumn, channelsColumn, outputColumn, head, grille, plate, panel, jack, foot,
+        juce::Rectangle<int> inputColumn, channelsColumn, outputColumn, oversamplingColumn, head, grille, plate, panel, jack, foot,
             cabinet, cabinetHeader, lamp;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PlayPage)

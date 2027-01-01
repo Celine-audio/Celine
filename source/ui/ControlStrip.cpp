@@ -288,6 +288,37 @@ namespace Celine
         return inDbu ? "Output level, in dBu at the circuit" : "Output level";
     }
 
+    void ControlStrip::populateOversamplingBox(juce::ComboBox& box)
+    {
+        box.clear(juce::dontSendNotification);
+
+        int id = 1;
+        for (const int factor : PluginProcessor::oversamplingFactors)
+            box.addItem(factor == 1 ? "Off" : juce::String(factor) + "x", id++);
+
+        box.setWantsKeyboardFocus(false);
+        box.setTooltip("Oversampling factor. Higher values reduce aliasing at the cost of more CPU");
+    }
+
+    int ControlStrip::oversamplingIdForFactor(int factor) noexcept
+    {
+        const auto& factors = PluginProcessor::oversamplingFactors;
+        for (size_t i = 0; i < factors.size(); ++i)
+            if (factors[i] == factor)
+                return static_cast<int>(i) + 1;
+
+        return 1;
+    }
+
+    int ControlStrip::oversamplingFactorForId(int itemId) noexcept
+    {
+        const auto& factors = PluginProcessor::oversamplingFactors;
+        const int idx = itemId - 1;
+        return juce::isPositiveAndBelow(idx, static_cast<int>(factors.size()))
+                   ? factors[static_cast<size_t>(idx)]
+                   : 1;
+    }
+
     void ControlStrip::configureLevelReadout(LeanLevelField* field, bool isInput, bool inDbu)
     {
         if (field == nullptr)

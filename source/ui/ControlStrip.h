@@ -172,6 +172,13 @@ namespace Celine
         /** Tooltip string matching the active dB/dBu display mode for input or output controls. */
         static juce::String levelTooltip(bool isInput, bool inDbu);
 
+        /** Populates an oversampling selector combo box with the processor's factors. */
+        static void populateOversamplingBox(juce::ComboBox& box);
+
+        /** Maps between `PluginProcessor::oversamplingFactors` values and 1-based combo IDs. */
+        static int oversamplingIdForFactor(int factor) noexcept;
+        static int oversamplingFactorForId(int itemId) noexcept;
+
         /** A pot's position as a percentage (the same as the inspector shows). */
         static juce::String formatPosition(double position);
 

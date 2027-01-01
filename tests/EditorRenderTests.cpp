@@ -401,3 +401,106 @@ TEST_CASE ("BENCH's measurements (pictures)", "[.measurementpictures]")
 
     WARN (folder.getFullPathName());
 }
+
+/*
+    PLAY tab rendered on the desktop with a resonant bass-heavy cabinet IR loaded, then
+    toggled into STANDBY to verify the LED halo clears cleanly and the IR plot stays readable.
+
+        ./Tests "[.playpictures]"
+*/
+TEST_CASE ("PLAY tab with cabinet IR and standby toggle (pictures)", "[.playpictures]")
+{
+    PluginProcessor plugin;
+    plugin.prepareToPlay (48000.0, 512);
+    plugin.rebuild();
+
+    // Synthesise a bass-heavy resonant cabinet IR (strong low-mid body, deep 1 kHz notch,
+    // 2 kHz presence bump, steep rolloff above 5 kHz) and load it onto the Output terminal.
+    const auto irFile = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("celine-test-cab-410.wav");
+    irFile.deleteFile();
+    {
+        constexpr int samples = 2048;
+        constexpr double rate = 48000.0;
+        juce::AudioBuffer<float> ir (1, samples);
+        auto* dst = ir.getWritePointer (0);
+        for (int i = 0; i < samples; ++i)
+        {
+            const double t = static_cast<double> (i) / rate;
+            // Strong low-mid resonance (~160 Hz) + 1.8 kHz presence + sharp 950 Hz comb notch
+            const double body = 0.25 * std::exp (-t * 160.0) * std::sin (2.0 * juce::MathConstants<double>::pi * 160.0 * t);
+            const double mid  = 0.08 * std::exp (-t * 420.0) * std::sin (2.0 * juce::MathConstants<double>::pi * 420.0 * t);
+            const double pres = 0.06 * std::exp (-t * 950.0) * std::sin (2.0 * juce::MathConstants<double>::pi * 1850.0 * t);
+            const double air  = 0.025 * std::exp (-t * 1800.0) * std::sin (2.0 * juce::MathConstants<double>::pi * 4100.0 * t);
+            dst[i] = static_cast<float> (body + mid + pres + air);
+        }
+        // Delay-subtract to carve a deep realistic speaker notch near 1 kHz.
+        for (int i = samples - 1; i >= 24; --i)
+            dst[i] -= 0.45f * dst[i - 24];
+
+        juce::WavAudioFormat wav;
+        if (std::unique_ptr<juce::OutputStream> stream = irFile.createOutputStream())
+        {
+            const auto options = juce::AudioFormatWriterOptions()
+                                     .withSampleRate (rate)
+                                     .withNumChannels (1)
+                                     .withBitsPerSample (24);
+            if (auto writer = wav.createWriterFor (stream, options))
+                writer->writeFromAudioSampleBuffer (ir, 0, samples);
+        }
+    }
+
+    for (auto& e : plugin.getSchematic().getElements())
+        if (e.type == SchematicModel::ElementType::Output)
+        {
+            e.cabEnabled = true;
+            e.cabFile = irFile.getFullPathName();
+        }
+    plugin.refreshCabinet();
+
+    const std::unique_ptr<juce::AudioProcessorEditor> made (plugin.createEditorAndMakeActive());
+    auto* editor = dynamic_cast<PluginEditor*> (made.get());
+    REQUIRE (editor != nullptr);
+    editor->setSize (1280, 820);
+
+    const auto folderName = juce::SystemStats::getEnvironmentVariable ("PLAY_PICTURES", {});
+    const auto folder = folderName.isNotEmpty() ? juce::File (folderName)
+                                                : juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("play-pictures");
+    folder.createDirectory();
+
+    const auto save = [&] (const juce::String& name)
+    {
+        const auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f);
+        const auto file = folder.getChildFile (name + ".png");
+        file.deleteFile();
+        if (auto stream = std::unique_ptr<juce::FileOutputStream> (file.createOutputStream()))
+            juce::PNGImageFormat().writeImageToStream (image, *stream);
+    };
+
+    Celine::WorkflowTabs* tabs = nullptr;
+    Celine::PlayPage* play = nullptr;
+    for (auto* child : Celine::UiScale::contentOf (*editor).getChildren())
+    {
+        if (auto* t = dynamic_cast<Celine::WorkflowTabs*> (child)) tabs = t;
+        if (auto* p = dynamic_cast<Celine::PlayPage*> (child)) play = p;
+    }
+    REQUIRE (tabs != nullptr);
+    REQUIRE (play != nullptr);
+
+    editor->addToDesktop (juce::ComponentPeer::windowIsTemporary);
+    editor->setTopLeftPosition (40, 40);
+    editor->setVisible (true);
+    tabs->setWorkflow (Celine::Workflow::play, juce::sendNotificationSync);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+    save ("1-play-active-ir");
+
+    for (auto* child : play->getChildren())
+        if (auto* b = dynamic_cast<juce::Button*> (child); b != nullptr && b->getName() == "Standby")
+            b->setToggleState (true, juce::sendNotificationSync);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+    save ("2-play-standby-on");
+
+    editor->removeFromDesktop();
+    plugin.editorBeingDeleted (made.get());
+    irFile.deleteFile();
+    WARN (folder.getFullPathName());
+}
