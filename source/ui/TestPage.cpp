@@ -1536,6 +1536,14 @@ namespace Celine
             refreshLiveTab();
     }
 
+    void TestPage::lookAndFeelChanged()
+    {
+        runButton.setColour (juce::TextButton::buttonColourId, Theme::accent());
+        runButton.setColour (juce::TextButton::textColourOffId, juce::Colours::white);
+        refreshResponses();
+        repaint();
+    }
+
     bool TestPage::isLive() const noexcept
     {
         return processorRef.benchLive;

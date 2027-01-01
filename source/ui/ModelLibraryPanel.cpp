@@ -170,7 +170,7 @@ namespace Celine
 
             g.setColour(fill);
             g.fillRect(box);
-            Ui::text(g, word, box, Ui::spaced(Ui::bold(7.0f), 1.0f), filled ? Theme::text() : Theme::phInk(),
+            Ui::text(g, word, box, Ui::spaced(Ui::bold(7.0f), 1.0f), filled ? juce::Colours::white : Theme::phInk(),
                      juce::Justification::centred);
         }
     } // namespace

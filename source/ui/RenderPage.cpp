@@ -2120,6 +2120,12 @@ namespace Celine
 
     RenderPage::~RenderPage()
     {
+        if (syntaxHelpCallout != nullptr)
+        {
+            syntaxHelpCallout->setLookAndFeel (nullptr);
+            syntaxHelpCallout->dismiss();
+            syntaxHelpCallout = nullptr;
+        }
         clearMatrixFocus();
         stop();
     }
@@ -2132,6 +2138,8 @@ namespace Celine
 
         if (matrixContent != nullptr)
             matrixContent->refreshStyles();
+        if (syntaxHelpCallout != nullptr)
+            syntaxHelpCallout->repaint();
         jumpClippedButton.setColour (juce::TextButton::textColourOffId, Theme::danger());
         refreshActionStates();
         repaint();
@@ -2506,9 +2514,22 @@ namespace Celine
         if (! isShowing())
             return;
 
+        if (syntaxHelpCallout != nullptr)
+        {
+            syntaxHelpCallout->setLookAndFeel (nullptr);
+            syntaxHelpCallout->dismiss();
+            syntaxHelpCallout = nullptr;
+        }
+
         auto content = std::make_unique<SyntaxHelpContent>();
         const auto target = syntaxHelpButton.getScreenBounds();
-        juce::CallOutBox::launchAsynchronously (std::move (content), target, nullptr);
+        syntaxHelpCallout = &juce::CallOutBox::launchAsynchronously (std::move (content), target, nullptr);
+
+        if (syntaxHelpCallout != nullptr)
+        {
+            syntaxHelpCallout->setLookAndFeel (&getLookAndFeel());
+            syntaxHelpCallout->toFront (true);
+        }
     }
 
     int RenderPage::getClippedOutputsCount() const noexcept

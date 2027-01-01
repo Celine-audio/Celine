@@ -214,6 +214,7 @@ namespace Celine
         Ui::Toggle cabinetToggle { "Include cabinet IR" };
 
         std::unique_ptr<juce::FileChooser> fileChooser;
+        juce::Component::SafePointer<juce::CallOutBox> syntaxHelpCallout;
 
         // Cached control list & row expansions
         std::vector<SchematicModel::LiveControl> cachedControls;

@@ -189,7 +189,7 @@ namespace Celine
             g.fillRoundedRectangle(bounds, Theme::paletteEntryCornerRadius);
 
             // Dark ink: the palette is a light surface.
-            const auto ink = (active ? Theme::text() : Theme::textOnPanel()).withMultipliedAlpha(live ? 1.0f : 0.35f);
+            const auto ink = (active ? juce::Colours::white : Theme::textOnPanel()).withMultipliedAlpha(live ? 1.0f : 0.35f);
 
             // Symbol in a square on the left, name beside it.
             auto symbolArea = bounds.removeFromLeft(bounds.getHeight());
@@ -2262,11 +2262,11 @@ namespace Celine
 
         if (highlighted || down)
         {
-            g.setColour(Theme::text().withAlpha(down ? 0.16f : 0.1f));
+            g.setColour(Theme::phInk().withAlpha(down ? 0.16f : 0.1f));
             g.fillRoundedRectangle(bounds, 4.0f);
         }
 
-        Icons::draw(g, "xmark-solid-full.svg", bounds, 11.0f, Theme::text(), highlighted || down ? 0.95f : 0.5f);
+        Icons::draw(g, "xmark-solid-full.svg", bounds, 11.0f, Theme::phInk(), highlighted || down ? 0.95f : 0.5f);
     }
 
     void MessageConsole::timerCallback()
@@ -2413,11 +2413,11 @@ namespace Celine
         if (status.isNotEmpty())
             addRow(status, statusIsError     ? Theme::error()
                            : statusIsWarning ? Theme::warning()
-                                             : Theme::text().withAlpha(0.8f),
+                                             : Theme::phInk().withAlpha(0.8f),
                    -1);
 
         if (messages.empty() && status.isEmpty())
-            addRow("Nothing to report.", Theme::text().withAlpha(0.35f), -1);
+            addRow("Nothing to report.", Theme::phInk().withAlpha(0.35f), -1);
 
         for (const auto& message : messages)
         {
@@ -2481,7 +2481,7 @@ namespace Celine
 
         // Same console frame grammar as Bench/Render: dark translucent ground, severity-tinted
         // hairline border, crisp 2 px left status stripe, and matching tinted prompt glyph.
-        g.setColour(Theme::consoleBackground().withMultipliedAlpha(0.90f));
+        g.setColour(Theme::phPage().withMultipliedAlpha(0.90f));
         g.fillRoundedRectangle(bounds, radius);
 
         g.setColour(statusCol.withAlpha(0.55f));

@@ -97,15 +97,15 @@ namespace Celine
     {
         // Transparent: the field painted behind it is the background.
         search.setColour (juce::TextEditor::backgroundColourId, juce::Colours::transparentBlack);
-        search.setColour (juce::TextEditor::textColourId, Theme::text());
+        search.setColour (juce::TextEditor::textColourId, Theme::phInk());
         search.setColour (juce::TextEditor::highlightColourId, Theme::accent().withAlpha (0.4f));
-        search.setColour (juce::CaretComponent::caretColourId, Theme::text());
-        search.applyColourToAllText (Theme::text());
+        search.setColour (juce::CaretComponent::caretColourId, Theme::phInk());
+        search.applyColourToAllText (Theme::phInk());
 
         // Set again with the text, since the placeholder colour goes with it.
         search.setTextToShowWhenEmpty (folder.isDirectory() ? "Search in " + folder.getFileName() + "..."
                                                             : "Search presets...",
-                                       Theme::comment());
+                                       Theme::phLabel());
     }
 
     //==========================================================================
@@ -529,7 +529,7 @@ namespace Celine
         if (entry.kind == Kind::separator)
         {
             // The line sits `gap` into the separator row, matching the list's top padding.
-            g.setColour (Theme::line().withAlpha (0.16f));
+            g.setColour (Theme::phRule());
             g.fillRect (juce::Rectangle<float> (8.0f, (float) gap, (float) width - 16.0f, 1.0f));
             return;
         }
@@ -549,7 +549,7 @@ namespace Celine
         if (current)
         {
             const auto mark = bounds.removeFromRight (16.0f);
-            g.setColour (lit ? Theme::text() : Theme::accent());
+            g.setColour (lit ? juce::Colours::white : Theme::accent());
             g.fillEllipse (juce::Rectangle<float> (6.0f, 6.0f).withCentre (mark.getCentre()));
         }
 
@@ -557,14 +557,15 @@ namespace Celine
         const auto chevron = bounds.removeFromLeft ((float) chevronWidth);
 
         if (isFolderKind (entry.kind))
-            drawChevron (g, chevron, entry.open, Theme::comment());
+            drawChevron (g, chevron, entry.open, lit ? juce::Colours::white : Theme::phLabel());
 
         // Folders and actions brighter, presets dimmer, notes dimmest.
-        g.setColour (entry.kind == Kind::note ? Theme::comment()
-                   : lit || current           ? Theme::text()
+        g.setColour (lit              ? juce::Colours::white
+                   : entry.kind == Kind::note ? Theme::phLabel()
+                   : current          ? Theme::phInk()
                    : entry.kind == Kind::preset || entry.kind == Kind::factoryPreset
-                                              ? Theme::textDim()
-                                              : Theme::text());
+                                      ? Theme::phDim()
+                                      : Theme::phInk());
 
         // Truncated with an ellipsis when too long.
         g.setFont (Fonts::light (fontHeight));
@@ -573,7 +574,7 @@ namespace Celine
         // A faint line between root groups inside a section.
         if (hasDividerBelow (row) && ! hasSectionBreakBelow (row))
         {
-            g.setColour (Theme::line().withAlpha (0.06f));
+            g.setColour (Theme::phRule().withAlpha (0.45f));
             g.fillRect (juce::Rectangle<float> (14.0f, (float) height - 1.0f, (float) width - 28.0f, 1.0f));
         }
     }
@@ -650,7 +651,7 @@ namespace Celine
         if (! shown.isEmpty())
             return;
 
-        g.setColour (Theme::comment());
+        g.setColour (Theme::phLabel());
         g.setFont (Fonts::light (fontHeight));
         g.drawFittedText ("Nothing matches that", body.reduced (16.0f, 0.0f).toNearestInt(),
                           juce::Justification::centred, 1);
@@ -661,7 +662,7 @@ namespace Celine
         // Magnifying glass, drawn over the search field.
         const auto field = search.getBounds().toFloat();
         const auto lens = juce::Rectangle<float> (14.0f, 14.0f).withCentre ({ field.getX() + 14.0f, field.getCentreY() });
-        Icons::draw (g, "magnifying-glass.svg", lens, 13.0f, Theme::comment());
+        Icons::draw (g, "magnifying-glass.svg", lens, 13.0f, Theme::phLabel());
     }
 
     void PresetLibraryPanel::resized()

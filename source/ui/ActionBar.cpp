@@ -20,28 +20,28 @@ namespace Celine
         // Delete's icon is red, the theme's danger colour, as bypass's is.
         icon = Assets::drawable (file);
         if (icon != nullptr)
-            Assets::tint (*icon, destructive ? Theme::danger() : Theme::headerText());
+            Assets::tint (*icon, destructive ? Theme::danger() : Theme::phInk());
         repaint();
     }
 
     void ActionBar::ActionButton::paintButton (juce::Graphics& g, bool highlighted, bool down)
     {
         const auto area = getLocalBounds().toFloat().reduced (0.5f);
-        const auto ground = Theme::consoleBackground();
+        const auto ground = Theme::phPage();
 
         // On its own: its own rounded square. In a block: the block is drawn behind.
         if (! grouped)
         {
             g.setColour (ground);
             g.fillRoundedRectangle (area, cornerRadius);
-            g.setColour (Theme::headerText().withAlpha (0.1f));
+            g.setColour (Theme::phInk().withAlpha (0.1f));
             g.drawRoundedRectangle (area.reduced (0.5f), cornerRadius, 1.0f);
         }
 
         if (highlighted || down)
         {
             const auto hover = destructive ? Theme::danger().withAlpha (down ? 0.35f : 0.22f)
-                                           : Theme::headerText().withAlpha (down ? 0.18f : 0.1f);
+                                           : Theme::phInk().withAlpha (down ? 0.18f : 0.1f);
             g.setColour (hover);
             g.fillRoundedRectangle (grouped ? area.reduced (3.0f) : area, grouped ? cornerRadius - 3.0f : cornerRadius);
         }
@@ -124,12 +124,12 @@ namespace Celine
 
         // The turning block's ground, with a hairline between its buttons.
         const auto block = turnBlock();
-        g.setColour (Theme::consoleBackground());
+        g.setColour (Theme::phPage());
         g.fillRoundedRectangle (block, cornerRadius);
-        g.setColour (Theme::headerText().withAlpha (0.1f));
+        g.setColour (Theme::phInk().withAlpha (0.1f));
         g.drawRoundedRectangle (block.reduced (0.5f), cornerRadius, 1.0f);
 
-        g.setColour (Theme::headerText().withAlpha (0.12f));
+        g.setColour (Theme::phInk().withAlpha (0.12f));
         for (auto* b : { &mirror, &flip })
             g.fillRect ((float) b->getX() - 0.5f, block.getY() + 9.0f, 1.0f, block.getHeight() - 18.0f);
     }

@@ -2988,7 +2988,7 @@ void PluginEditor::SidePaneBuildNotice::paint (juce::Graphics& g)
     const auto statusCol = failed ? Celine::Theme::error() : Celine::Theme::warning();
     const float radius = Celine::Theme::consoleCornerRadius;
 
-    g.setColour (Celine::Theme::consoleBackground().withMultipliedAlpha (0.90f));
+    g.setColour (Celine::Theme::phPage().withMultipliedAlpha (0.90f));
     g.fillRoundedRectangle (bounds, radius);
 
     g.setColour (statusCol.withAlpha (0.55f));
@@ -3011,7 +3011,7 @@ void PluginEditor::SidePaneBuildNotice::paint (juce::Graphics& g)
 
     textArea.removeFromTop (2);
     juce::AttributedString wrapped;
-    wrapped.append (detail, Ui::medium (7.4f), Celine::Theme::text().withAlpha (0.76f));
+    wrapped.append (detail, Ui::medium (7.4f), Celine::Theme::phInk().withAlpha (0.76f));
     juce::TextLayout layout;
     layout.createLayout (wrapped, static_cast<float> (juce::jmax (1, textArea.getWidth())));
     layout.draw (g, textArea.toFloat());

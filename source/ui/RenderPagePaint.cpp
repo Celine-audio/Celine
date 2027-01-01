@@ -249,7 +249,7 @@ namespace Celine
 
         const float textW = static_cast<float> (juce::jmax (60, area.getWidth() - 38));
         juce::AttributedString wrapped;
-        wrapped.append (detail, Ui::medium (7.2f), Theme::text().withAlpha (0.76f));
+        wrapped.append (detail, Ui::medium (7.2f), Theme::phInk().withAlpha (0.76f));
         juce::TextLayout layout;
         layout.createLayout (wrapped, textW);
 
@@ -258,7 +258,7 @@ namespace Celine
         const auto card = area.removeFromBottom (prefH).toFloat();
         const float radius = Theme::consoleCornerRadius;
 
-        g.setColour (Theme::consoleBackground().withMultipliedAlpha (0.90f));
+        g.setColour (Theme::phPage().withMultipliedAlpha (0.90f));
         g.fillRoundedRectangle (card, radius);
         g.setColour (statusCol.withAlpha (0.55f));
         g.drawRoundedRectangle (card.reduced (0.5f), radius, 1.0f);
