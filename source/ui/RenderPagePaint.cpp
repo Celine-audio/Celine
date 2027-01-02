@@ -307,12 +307,37 @@ namespace Celine
                   draggingFiles ? Theme::accent() : Theme::phInk(), juce::Justification::centred);
     }
 
+    RenderPage::WaveformAlignment RenderPage::computeWaveformAlignment (bool inputStereo,
+                                                                        bool outputStereo,
+                                                                        double inputDurationSeconds,
+                                                                        double outputDurationSeconds) noexcept
+    {
+        WaveformAlignment align;
+        align.labelWidth = (inputStereo || outputStereo) ? 18.0f : 0.0f;
+
+        const double inDur = CircuitComponents::Finite::isFinite (inputDurationSeconds) && inputDurationSeconds > 0.0
+                                 ? inputDurationSeconds : 0.0;
+        const double outDur = CircuitComponents::Finite::isFinite (outputDurationSeconds) && outputDurationSeconds > 0.0
+                                  ? outputDurationSeconds : inDur;
+        const double total = juce::jmax (inDur, outDur);
+
+        if (total > 1.0e-9)
+        {
+            align.inputWidthFraction = static_cast<float> (juce::jlimit (0.0, 1.0, inDur / total));
+            align.outputWidthFraction = static_cast<float> (juce::jlimit (0.0, 1.0, outDur / total));
+        }
+
+        return align;
+    }
+
     void RenderPage::drawWaveformPane (juce::Graphics& g,
                                        juce::Rectangle<int> area,
                                        const OfflineRender::WaveformOverview& overview,
                                        juce::Colour colour,
                                        bool isInput,
                                        bool floatingPointFormat,
+                                       float sharedLabelWidth,
+                                       float widthFraction,
                                        float revealProgress,
                                        float sweepProgress) const
     {
@@ -324,9 +349,11 @@ namespace Celine
         const int laneCount = stereo ? 2 : 1;
         const float laneGap = stereo ? 6.0f : 0.0f;
         const float laneH = (bounds.getHeight() - laneGap) / static_cast<float> (laneCount);
-        const float labelW = stereo ? 18.0f : 0.0f;
+        const float labelW = juce::jmax (sharedLabelWidth, stereo ? 18.0f : 0.0f);
         const float waveX = bounds.getX() + labelW;
         const float waveW = juce::jmax (1.0f, bounds.getWidth() - labelW);
+        const float clampedFrac = juce::jlimit (0.0f, 1.0f, widthFraction);
+        const float activeW = juce::jmax (1.0f, waveW * clampedFrac);
 
         const auto layout = processorRef.renderState.settings.channelLayout;
         const auto laneAlpha = [&] (int lane) -> float
@@ -351,10 +378,11 @@ namespace Celine
             const float halfH = (laneRect.getHeight() * 0.45f) * juce::jlimit (0.0f, 1.0f, revealProgress);
             const float alpha = laneAlpha (lane);
 
-            if (stereo)
+            if (labelW > 0.0f)
             {
                 const juce::Rectangle<float> tagRect (bounds.getX(), laneRect.getY(), labelW - 4.0f, laneRect.getHeight());
-                Ui::text (g, lane == 0 ? "L" : "R", tagRect, Ui::mono (7.2f),
+                const juce::String tag = stereo ? (lane == 0 ? "L" : "R") : "M";
+                Ui::text (g, tag, tagRect, Ui::mono (7.2f),
                           Theme::phDim().withMultipliedAlpha (alpha), juce::Justification::centredLeft);
             }
 
@@ -370,7 +398,7 @@ namespace Celine
             if (totalCols <= 0 || drawnCols <= 0)
                 continue;
 
-            const float colW = waveW / static_cast<float> (totalCols);
+            const float colW = activeW / static_cast<float> (totalCols);
             const float barW = juce::jmax (1.0f, std::ceil (colW));
             const auto normalCol = colour.withAlpha ((isInput ? 0.78f : 0.88f) * alpha);
             const auto hotCol = Theme::danger().withAlpha (0.95f * alpha);
@@ -393,9 +421,25 @@ namespace Celine
             }
         }
 
+        // When the output includes a ring-out tail longer than the source, mark where the source
+        // ends so the aligned time axis stays immediately clear.
+        if (isInput && clampedFrac < 0.999f)
+        {
+            const float endX = std::round (waveX + activeW);
+            const float tailW = juce::jmax (0.0f, waveX + waveW - endX);
+            g.setColour (Theme::phRule().withAlpha (0.75f));
+            g.fillRect (endX, bounds.getY(), 1.0f, bounds.getHeight());
+            if (tailW >= 34.0f)
+            {
+                Ui::text (g, "TAIL", juce::Rectangle<float> (endX + 4.0f, bounds.getY(), tailW - 6.0f, bounds.getHeight()),
+                          Ui::spaced (Ui::medium (6.4f), 1.2f), Theme::phDim().withAlpha (0.55f),
+                          juce::Justification::centred);
+            }
+        }
+
         if (sweepProgress >= 0.0f && sweepProgress <= 1.0f)
         {
-            const float cursorX = waveX + waveW * sweepProgress;
+            const float cursorX = waveX + activeW * sweepProgress;
             const float trailW = juce::jmin (48.0f, cursorX - waveX);
             if (trailW > 1.0f)
             {
@@ -413,8 +457,6 @@ namespace Celine
     void RenderPage::paint (juce::Graphics& g)
     {
         g.fillAll (Theme::phPage());
-
-        const float launch = launchTween.get();
 
         // 1. Top bar: page title + preset badge + status line.
         g.setColour (Theme::phRule());
@@ -531,12 +573,6 @@ namespace Celine
 
         // 3. KPI strip.
         drawKpiBar (g, kpiBar);
-        if (launch < 1.0f)
-        {
-            g.setColour (Theme::accent().withAlpha (0.75f * (1.0f - launch)));
-            g.fillRect (static_cast<float> (kpiBar.getX()), static_cast<float> (kpiBar.getY()),
-                        static_cast<float> (kpiBar.getWidth()) * launch, 2.0f);
-        }
 
         // 4. Parameter Matrix Card.
         g.setColour (Theme::phWell());
@@ -680,18 +716,39 @@ namespace Celine
                           Ui::mono (7.0f), rightCol, juce::Justification::centredRight);
         };
 
+        const auto preview = currentPreviewResult();
+        const auto previewFileName = currentPreviewLabel();
+
+        const bool renderingNow = isRendering();
+        const bool inputStereo = source->overview.channels >= 2 && ! source->overview.ch1.empty();
+        const bool outputStereo = renderingNow
+                                      ? (cachedLiveOverview.channels >= 2 && ! cachedLiveOverview.ch1.empty())
+                                  : (preview != nullptr && preview->ok())
+                                      ? (preview->outputOverview.channels >= 2 && ! preview->outputOverview.ch1.empty())
+                                      : (OfflineRender::outputChannelsFor (processorRef.renderState.settings.channelLayout) >= 2);
+
+        const double clampedTail = CircuitComponents::Finite::isFinite (processorRef.renderState.settings.tailSeconds)
+                                       ? juce::jlimit (0.0, 10.0, processorRef.renderState.settings.tailSeconds)
+                                       : 0.0;
+        const double outputDur = renderingNow
+                                     ? (source->durationSeconds + clampedTail)
+                                 : (preview != nullptr && preview->ok() && preview->durationSeconds > 0.0)
+                                     ? preview->durationSeconds
+                                     : source->durationSeconds;
+
+        const auto align = computeWaveformAlignment (inputStereo, outputStereo,
+                                                     source->durationSeconds, outputDur);
+
         const juce::String inRight = source->file.getFileName().toUpperCase()
                                    + juce::String::fromUTF8 ("  \xc2\xb7  ")
                                    + formatLinearPeakDb (source->overview.peakLinear);
         drawSubHeader (inputHeader, "INPUT WAVEFORM", inRight, 0, Theme::phDim());
         drawWaveformPane (g, inputPlotArea, source->overview,
-                          Theme::phInk(), true, true, inputRevealTween.get() * (0.85f + 0.15f * launch), -1.0f);
+                          Theme::phInk(), true, true, align.labelWidth, align.inputWidthFraction,
+                          inputRevealTween.get(), -1.0f);
 
         g.setColour (Theme::phRule());
         g.fillRect (waveformWell.getX() + 1, outputHeaderBar.getY() - 1, waveformWell.getWidth() - 2, 1);
-
-        const auto preview = currentPreviewResult();
-        const auto previewFileName = currentPreviewLabel();
 
         juce::String outRight;
         juce::Colour outRightCol = Theme::phDim();
@@ -737,9 +794,13 @@ namespace Celine
         drawSubHeader (outputHeaderBar, "RENDERED OUTPUT", outRight, rightPad, outRightCol);
 
         const auto outPlot = outputPlotArea;
-        if (isRendering())
+        if (renderingNow)
         {
             const float prog = juce::jlimit (0.0f, 1.0f, batchWorker != nullptr ? displayBatchItemProgress : displayProgress);
+            const float sweep = cachedLiveOverview.columns > 0
+                                    ? juce::jlimit (0.0f, 1.0f, static_cast<float> (cachedLiveOverview.filledColumns)
+                                                                    / static_cast<float> (cachedLiveOverview.columns))
+                                    : prog;
             g.setColour (Theme::phTrack());
             g.fillRect (outPlot.getX(), outPlot.getY(), outPlot.getWidth(), 2);
             g.setColour (Theme::accent());
@@ -748,13 +809,15 @@ namespace Celine
 
             const bool liveFloat = OfflineRender::formatSpec (processorRef.renderState.settings.format).floatingPoint;
             drawWaveformPane (g, outPlot.withTrimmedTop (2), cachedLiveOverview,
-                              Theme::accent(), false, liveFloat, 1.0f, prog);
+                              Theme::accent(), false, liveFloat, align.labelWidth, align.outputWidthFraction,
+                              1.0f, sweep);
         }
         else if (preview != nullptr && preview->ok())
         {
             const bool previewFloat = OfflineRender::formatSpec (preview->format).floatingPoint;
             drawWaveformPane (g, outPlot, preview->outputOverview,
-                              Theme::accent(), false, previewFloat, outputRevealTween.get(), -1.0f);
+                              Theme::accent(), false, previewFloat, align.labelWidth, align.outputWidthFraction,
+                              outputRevealTween.get(), -1.0f);
 
             const float rev = outputRevealTween.get();
             if (rev < 1.0f)

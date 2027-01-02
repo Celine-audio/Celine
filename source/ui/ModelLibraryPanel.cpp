@@ -18,9 +18,9 @@ namespace Celine
         constexpr int headingHeight = 26;
         constexpr int statusHeight = 32;
         constexpr int cellInset = 2;
-        constexpr int actionColumnWidth = 88;
+        constexpr int actionColumnWidth = 118;
         constexpr int nameColumnWidth = 128;
-        constexpr int kindColumnWidth = 118;
+        constexpr int kindColumnWidth = 130;
         constexpr int descriptionColumnWidth = 168;
         constexpr int authorColumnWidth = 92;
         constexpr int parameterColumnWidth = 80;
@@ -57,18 +57,24 @@ namespace Celine
         {
             // Ifs rather than a switch: every other type is named by the table, which a switch
             // over the whole enum would have to list.
-            if (type == ElementType::Diode)      return "Diodes";
-            if (type == ElementType::Transistor) return "BJTs";
-            if (type == ElementType::Jfet)       return "JFETs";
-            if (type == ElementType::Mosfet)     return "MOSFETs";
+            if (type == ElementType::Diode)       return "Diodes";
+            if (type == ElementType::Transistor)  return "BJTs";
+            if (type == ElementType::Jfet)        return "JFETs";
+            if (type == ElementType::Mosfet)      return "MOSFETs";
+            if (type == ElementType::Triode)      return "Triodes";
+            if (type == ElementType::Pentode)     return "Pentodes";
+            if (type == ElementType::VacuumDiode) return "Rectifiers";
             return getElementInfo(type).name;
         }
 
         juce::String kindTooltipFor(ElementType type)
         {
-            if (type == ElementType::Diode)      return "Diode type and schematic symbol";
-            if (type == ElementType::Transistor) return "Polarity and Darlington configuration";
+            if (type == ElementType::Diode)       return "Diode type and schematic symbol";
+            if (type == ElementType::Transistor)  return "Polarity and Darlington configuration";
             if (type == ElementType::Jfet || type == ElementType::Mosfet) return "Channel type (N-channel or P-channel)";
+            if (type == ElementType::Triode)      return "Valve equation set (Koren or Dempwolf-Zolzer)";
+            if (type == ElementType::Pentode)     return "Valve equation set (Koren)";
+            if (type == ElementType::VacuumDiode) return "Rectifier equation set (Child-Langmuir)";
             return "Device kind and symbol";
         }
 
@@ -171,6 +177,35 @@ namespace Celine
             g.setColour(fill);
             g.fillRect(box);
             Ui::text(g, word, box, Ui::spaced(Ui::bold(7.0f), 1.0f), filled ? juce::Colours::white : Theme::phInk(),
+                     juce::Justification::centred);
+        }
+
+        /** Lightweight ghost word button for per-row SPICE export: stays subtle across many rows
+            and lights up cleanly on hover/press. */
+        void drawSpiceCopyButton(juce::Graphics& g, juce::Rectangle<float> area, bool hovered, bool down)
+        {
+            const auto box = area.reduced(2.0f, 5.0f);
+
+            if (down)
+            {
+                g.setColour(Theme::accent());
+                g.fillRect(box);
+            }
+            else if (hovered)
+            {
+                g.setColour(Theme::phControl());
+                g.fillRect(box);
+            }
+
+            g.setColour(down    ? Theme::accent()
+                      : hovered ? Theme::accent().withAlpha(0.6f)
+                                : Theme::phRule().withMultipliedAlpha(0.8f));
+            g.drawRect(box, 1.0f);
+
+            Ui::text(g, "SPICE", box, Ui::spaced(Ui::bold(6.4f), 0.7f),
+                     down    ? juce::Colours::white
+                   : hovered ? Theme::phInk()
+                             : Theme::phInk().withMultipliedAlpha(0.72f),
                      juce::Justification::centred);
         }
     } // namespace
@@ -342,6 +377,11 @@ namespace Celine
         {
             setWantsKeyboardFocus(false);
 
+            const auto activeKind = kind == RowKind::factory ? getFactoryModelKind(model.type, factoryIndex) : model.kind;
+            copySpice.setTooltip(usesSpiceSubcircuit(model.type, activeKind)
+                                     ? "Copy SPICE .subckt card to clipboard"
+                                     : "Copy SPICE .model card to clipboard");
+
             if (kind == RowKind::library)
             {
                 for (const auto& column : columns)
@@ -389,6 +429,13 @@ namespace Celine
             };
             duplicate.onClick = [this] { panel.duplicateRow(*this); };
             addAndMakeVisible(duplicate);
+
+            copySpice.painter = [](juce::Graphics& g, juce::Rectangle<float> area, bool hovered, bool down)
+            {
+                drawSpiceCopyButton(g, area, hovered, down);
+            };
+            copySpice.onClick = [this] { panel.copySpiceCardForRow(*this); };
+            addAndMakeVisible(copySpice);
 
             show(model);
         }
@@ -443,9 +490,21 @@ namespace Celine
             for (auto* field : fields)
             {
                 const auto key = field->getName();
+                if (const auto* col = columnFor(key); col != nullptr && col->parameter != nullptr)
+                {
+                    const bool active = isParameterActiveForKind(model.type, model.kind, key);
+                    field->setVisible(active);
+                    field->setEnabled(active);
+                }
+
                 if (! field->hasKeyboardFocus(true) && ! dirtyKeys.contains(key))
                     field->setText(textFor(key), juce::dontSendNotification);
             }
+
+            const auto activeKind = kind == RowKind::factory ? getFactoryModelKind(model.type, factoryIndex) : model.kind;
+            copySpice.setTooltip(usesSpiceSubcircuit(model.type, activeKind)
+                                     ? "Copy SPICE .subckt card to clipboard"
+                                     : "Copy SPICE .model card to clipboard");
 
             if (kind == RowKind::library)
             {
@@ -616,10 +675,11 @@ namespace Celine
                 }
                 else if (column.key == actionKey)
                 {
-                    // Two equal halves: duplicate in the left on every row, so the duplicates
-                    // line up down the table, and what is particular to the row in the right.
+                    // Three aligned slots: duplicate icon, SPICE copy button, and the row's own
+                    // action (remove cross on library rows, ADD on sheet rows, blank on factory).
                     auto actions = cell.reduced(cellInset, 0);
-                    duplicate.setBounds(actions.removeFromLeft(actions.getWidth() / 2));
+                    duplicate.setBounds(actions.removeFromLeft(28));
+                    copySpice.setBounds(actions.removeFromLeft(44));
                     other.setBounds(actions);
                 }
             }
@@ -632,6 +692,7 @@ namespace Celine
 
             // A model nobody here can edit is read, dimmer than one that is yours.
             const auto ink = kind == RowKind::factory ? Theme::phInk().withMultipliedAlpha(0.8f) : Theme::phInk();
+            const auto activeKind = kind == RowKind::factory ? getFactoryModelKind(model.type, factoryIndex) : model.kind;
             int x = 0;
 
             for (const auto& column : columns)
@@ -639,9 +700,17 @@ namespace Celine
                 const auto cell = juce::Rectangle<int>(x, 0, column.width, getHeight());
                 x += column.width;
 
-                if (fieldFor(column.key) != nullptr || column.key == actionKey
+                auto* field = fieldFor(column.key);
+                if ((field != nullptr && field->isVisible()) || column.key == actionKey
                     || (column.key == kindKey && kind == RowKind::library))
                     continue;
+
+                if (column.parameter != nullptr && ! isParameterActiveForKind(model.type, activeKind, column.parameter->name))
+                {
+                    cellText(g, juce::String::fromUTF8("\xe2\x80\x94"), cell, valueFont(),
+                             Theme::phDim().withMultipliedAlpha(0.55f));
+                    continue;
+                }
 
                 const bool numeric = column.parameter != nullptr;
                 const bool dim = column.key == kindKey || column.key == authorKey || column.key == descriptionKey;
@@ -671,6 +740,16 @@ namespace Celine
                 kindBox.setSelectedItemIndex(juce::jmax(0, getModelKinds(model.type).indexOf(model.kind)),
                                              juce::dontSendNotification);
                 panel.setStatus("Could not save " + model.name + ".", StatusKind::error);
+            }
+            else
+            {
+                show(model);
+                if (model.type == ElementType::Triode && nextKind.equalsIgnoreCase("Dempwolf-Zolzer")
+                    && ! panel.isShowingAllParameters())
+                {
+                    panel.setStatus(model.name + " saved. Switch to ALL to edit Dempwolf-Zolzer parameters.",
+                                    StatusKind::info);
+                }
             }
         }
 
@@ -749,7 +828,7 @@ namespace Celine
         juce::OwnedArray<juce::TextEditor> fields;
         juce::StringArray dirtyKeys;
         juce::ComboBox kindBox { "Kind" };
-        Ui::PaintedButton duplicate { "Duplicate model" }, other { "Model action" };
+        Ui::PaintedButton duplicate { "Duplicate model" }, copySpice { "Copy SPICE card" }, other { "Model action" };
     };
 
     //==========================================================================
@@ -768,10 +847,11 @@ namespace Celine
                 addAndMakeVisible(field);
             }
 
-            name.setTooltip("Model name (or paste a SPICE .model card and press Enter)");
+            name.setTooltip("Model name (or paste a SPICE card and press Enter)");
             description.setTooltip("Optional note shown in the inspector");
 
             kindBox.setTooltip(kindTooltipFor(type));
+            kindBox.onChange = [this] { updateActiveParameterFields(true); };
             addAndMakeVisible(kindBox);
 
             add.setTooltip("Add model to your library (Enter)");
@@ -795,6 +875,7 @@ namespace Celine
             name.clear();
             description.clear();
             applyColours();
+            updateActiveParameterFields(false);
             resized();
         }
 
@@ -806,7 +887,29 @@ namespace Celine
 
             rebuildValueFields(std::move(cols));
             applyColours();
+            updateActiveParameterFields(false);
             resized();
+        }
+
+        void updateActiveParameterFields(bool notifyHint)
+        {
+            const auto currentKind = getKind();
+
+            for (auto* field : values)
+            {
+                const bool active = isParameterActiveForKind(type, currentKind, field->getName());
+                field->setVisible(active);
+                field->setEnabled(active);
+            }
+
+            if (notifyHint && type == ElementType::Triode
+                && currentKind.equalsIgnoreCase("Dempwolf-Zolzer")
+                && ! panel.isShowingAllParameters())
+            {
+                panel.setStatus("Switch to ALL to edit Dempwolf-Zolzer parameters.", StatusKind::info);
+            }
+
+            repaint();
         }
 
         void rebuildValueFields(std::vector<Column> cols)
@@ -910,6 +1013,22 @@ namespace Celine
 
             auto who = ModelLibrary::instance().getAuthor();
             cellText(g, who.isNotEmpty() ? who : juce::String("anonymous"), authorCell, nameFont(), Theme::phDim());
+
+            const auto currentKind = getKind();
+            int x = 0;
+
+            for (const auto& column : columns)
+            {
+                const auto cell = juce::Rectangle<int>(x, 0, column.width, getHeight());
+                x += column.width;
+
+                if (column.parameter != nullptr
+                    && ! isParameterActiveForKind(type, currentKind, column.parameter->name))
+                {
+                    cellText(g, juce::String::fromUTF8("\xe2\x80\x94"), cell, valueFont(),
+                             Theme::phDim().withMultipliedAlpha(0.55f));
+                }
+            }
         }
 
         LibraryField name { "New name" }, description { "New description" };
@@ -927,8 +1046,10 @@ namespace Celine
     //==========================================================================
     const std::vector<ElementType>& ModelLibraryPanel::getTypes()
     {
-        static const std::vector<ElementType> types { ElementType::Diode, ElementType::Transistor,
-                                                      ElementType::Jfet, ElementType::Mosfet };
+        static const std::vector<ElementType> types {
+            ElementType::Diode, ElementType::Transistor, ElementType::Jfet, ElementType::Mosfet,
+            ElementType::Triode, ElementType::Pentode, ElementType::VacuumDiode
+        };
         return types;
     }
 
@@ -968,7 +1089,7 @@ namespace Celine
         closeButton.onClick = [this] { if (onClose) onClose(); };
         addAndMakeVisible(closeButton);
 
-        pasteButton.setTooltip("Paste a SPICE .model card from the clipboard");
+        pasteButton.setTooltip("Paste a SPICE .model or tube .subckt card from the clipboard");
         pasteButton.painter = [](juce::Graphics& g, juce::Rectangle<float> area, bool hovered, bool down)
         {
             drawWordButton(g, area, "PASTE", false, hovered, down);
@@ -1447,9 +1568,16 @@ namespace Celine
 
         dismissPrompt();
 
+        const bool isValve = (type == ElementType::Triode || type == ElementType::Pentode
+                              || type == ElementType::VacuumDiode);
+        const auto promptText = isValve
+                                    ? ("Changing " + model->name + " to " + newKind
+                                       + " updates the valve formulation on every part using it.")
+                                    : ("Changing " + model->name + " to " + newKind
+                                       + " updates its symbol and polarity on every part using it.");
+
         confirmPrompt = Ui::showPrompt(
-            this, "Model Library", "Change model kind",
-            "Changing " + model->name + " to " + newKind + " updates its symbol and polarity on every part using it.",
+            this, "Model Library", "Change model kind", promptText,
             { "Cancel", "Change" },
             [safe = juce::Component::SafePointer<ModelLibraryPanel>(this), type, modelId, newKind](int choice)
             {
@@ -1500,12 +1628,16 @@ namespace Celine
         newRow->name.setText(parsed.name, juce::dontSendNotification);
         newRow->kindBox.setSelectedItemIndex(juce::jmax(0, getModelKinds(parsed.type).indexOf(parsed.kind)),
                                              juce::dontSendNotification);
+        newRow->updateActiveParameterFields(false);
 
         int hiddenSetCount = 0;
         const auto defaults = getDefaultSpiceValues(parsed.type);
 
         for (const auto& parameter : getSpiceParameters(parsed.type))
         {
+            if (! isParameterActiveForKind(parsed.type, parsed.kind, parameter.name))
+                continue;
+
             const auto found = parsed.parameters.find(parameter.name);
             if (auto* field = newRow->valueField(parameter.name))
             {
@@ -1539,7 +1671,7 @@ namespace Celine
         storeAuthor();
 
         const auto nameText = newRow->name.getText().trim();
-        if (nameText.startsWithIgnoreCase(".model"))
+        if (nameText.startsWithIgnoreCase(".model") || nameText.startsWithIgnoreCase(".subckt"))
         {
             pasteSpiceCard(nameText);
             return false; // Populated the row only; user reviews and clicks ADD.
@@ -1568,6 +1700,9 @@ namespace Celine
 
         for (const auto& parameter : getSpiceParameters(shownType))
         {
+            if (! isParameterActiveForKind(shownType, model.kind, parameter.name))
+                continue;
+
             auto* field = newRow->valueField(parameter.name);
             bool hasText = false;
             juce::String typed;
@@ -1698,6 +1833,43 @@ namespace Celine
             return duplicateRow(*row);
 
         return false;
+    }
+
+    juce::String ModelLibraryPanel::copySpiceCardForRow(const Row& row)
+    {
+        const bool isFactory = row.getKind() == RowKind::factory;
+        const auto card = isFactory ? formatFactorySpiceCard(shownType, row.getFactoryIndex())
+                                    : formatSpiceCard(row.getModel());
+        if (card.isEmpty())
+            return {};
+
+        const auto displayName = isFactory ? getModelName(shownType, row.getFactoryIndex())
+                                           : row.getModel().name;
+        const auto activeKind = isFactory ? getFactoryModelKind(shownType, row.getFactoryIndex())
+                                          : row.getModel().kind;
+
+        juce::SystemClipboard::copyTextToClipboard(card);
+        setStatus("Copied SPICE " + juce::String(usesSpiceSubcircuit(shownType, activeKind) ? ".subckt" : ".model")
+                      + " for " + displayName + ".",
+                  StatusKind::info);
+        return card;
+    }
+
+    juce::String ModelLibraryPanel::copyFactorySpiceCard(int factoryIndex)
+    {
+        for (auto* row : rows)
+            if (row->getKind() == RowKind::factory && row->getFactoryIndex() == factoryIndex)
+                return copySpiceCardForRow(*row);
+
+        return {};
+    }
+
+    juce::String ModelLibraryPanel::copyModelSpiceCard(const juce::String& modelId)
+    {
+        if (auto* row = findRow(modelId))
+            return copySpiceCardForRow(*row);
+
+        return {};
     }
 
     juce::ComboBox* ModelLibraryPanel::getLibraryKindBox(const juce::String& modelId)

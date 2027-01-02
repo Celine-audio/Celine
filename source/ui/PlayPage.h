@@ -43,6 +43,17 @@ namespace Celine
         /** The name on the head's plate, and what it is. */
         void setSheetName(const juce::String& name, const juce::String& kind);
 
+        /** Updates the build-status warning banner shown above the amp head when the circuit
+            was modified since the last build or the last build failed. */
+        void setBuildNotice(bool failed, bool pending, const juce::String& detail);
+
+        bool hasBuildNotice() const noexcept { return buildFailed || buildPending; }
+        bool isBuildNoticeFailed() const noexcept { return buildFailed; }
+        juce::Rectangle<int> getBuildNoticeBounds() const noexcept { return buildNoticeArea; }
+
+        /** Footer wording for the active oversampling factor on PLAY. */
+        static juce::String oversamplingFooterText(int factor);
+
         /** Updates INPUT and OUTPUT readouts for dB gain or dBu calibration. */
         void applyLevelReadouts(bool inDbu);
 
@@ -72,6 +83,7 @@ namespace Celine
         void paint(juce::Graphics&) override;
         void resized() override;
         void visibilityChanged() override;
+        void lookAndFeelChanged() override;
 
        private:
         /** STANDBY: a field reading PLAY, lit, while the amp plays, STANDBY while bypassed. */
@@ -97,6 +109,8 @@ namespace Celine
         };
 
         void analyseCabinetPlotIfNeeded();
+        void refreshNoticeIcon();
+        void drawBuildNoticeCard(juce::Graphics& g, juce::Rectangle<int> area) const;
         SchematicModel::Element* outputTerminal() const;
         void stepCabinet(int direction);
         void chooseCabinet();
@@ -125,6 +139,11 @@ namespace Celine
         std::unique_ptr<juce::FileChooser> chooser;
 
         juce::String sheetName, sheetKind;
+        bool buildFailed = false;
+        bool buildPending = false;
+        juce::String buildNoticeDetail;
+        std::unique_ptr<juce::Drawable> noticeIcon;
+
         juce::File analysedCabinetFile;
         juce::Time analysedCabinetStamp;
         juce::int64 analysedCabinetSize = -1;
@@ -132,7 +151,7 @@ namespace Celine
         bool cabinetPlotDirty = true;
 
         // Layout, worked out in resized() and drawn in paint().
-        juce::Rectangle<int> inputColumn, channelsColumn, outputColumn, oversamplingColumn, head, grille, plate, panel, jack, foot,
+        juce::Rectangle<int> buildNoticeArea, inputColumn, channelsColumn, outputColumn, oversamplingColumn, head, grille, plate, panel, jack, foot,
             cabinet, cabinetHeader, lamp;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PlayPage)

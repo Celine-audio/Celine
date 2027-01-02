@@ -2303,15 +2303,6 @@ namespace Celine
         sheetChanged (resetSheet);
     }
 
-    void RenderPage::triggerLaunchAnimation()
-    {
-        launchTween.setTarget (0.0f, false);
-        launchTween.setTarget (1.0f, isShowing());
-        if (launchTween.isMoving() && ! isTimerRunning())
-            startTimerHz (60);
-        repaint();
-    }
-
     void RenderPage::visibilityChanged()
     {
         if (! isVisible())
@@ -2327,7 +2318,7 @@ namespace Celine
             refreshStatus();
             resized();
 
-            if (isRendering() || isLoadingFile() || launchTween.isMoving()
+            if (isRendering() || isLoadingFile()
                 || inputRevealTween.isMoving() || outputRevealTween.isMoving() || dropHoverTween.isMoving())
                 startTimerHz (60);
             repaint();
@@ -3635,8 +3626,6 @@ namespace Celine
     {
         bool keepTicking = false;
 
-        if (launchTween.tick())
-            keepTicking = true;
         if (inputRevealTween.tick())
             keepTicking = true;
         if (outputRevealTween.tick())

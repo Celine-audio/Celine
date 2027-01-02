@@ -144,6 +144,10 @@ namespace Celine
         bool duplicateFactoryModel(int factoryIndex);
         bool duplicateModel(const juce::String& modelId);
 
+        /** Copies a row's SPICE `.model` or `.subckt` card to the clipboard and returns it. */
+        juce::String copyFactorySpiceCard(int factoryIndex);
+        juce::String copyModelSpiceCard(const juce::String& modelId);
+
         bool removeModel(const juce::String& modelId);
         bool keepModel(const juce::String& modelId);
         bool keepSlot(int slot);
@@ -186,6 +190,7 @@ namespace Celine
         std::optional<SchematicModel::UserModel> lookupSheetModel(const juce::String& modelId) const;
         void eraseDraftsForSlot(SchematicModel::ElementType type, int slot);
         bool duplicateRow(const Row& row);
+        juce::String copySpiceCardForRow(const Row& row);
         void showHint();
         void layOutTable();
 

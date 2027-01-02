@@ -46,8 +46,18 @@ namespace Celine
         /** Updates the inline build-status warning card at the bottom of the left rail. */
         void setBuildNotice (bool failed, bool pending, const juce::String& detail);
 
-        /** Triggers the subtle entrance settle animation when the RENDER page opens. */
-        void triggerLaunchAnimation();
+        /** Shared horizontal geometry keeping input and rendered output waveforms aligned across
+            channel-layout changes (stereo/mono) and non-zero tail durations. */
+        struct WaveformAlignment
+        {
+            float labelWidth = 0.0f;
+            float inputWidthFraction = 1.0f;
+            float outputWidthFraction = 1.0f;
+        };
+
+        static WaveformAlignment computeWaveformAlignment (bool inputStereo, bool outputStereo,
+                                                           double inputDurationSeconds,
+                                                           double outputDurationSeconds) noexcept;
 
         /** Loads an audio file asynchronously (also used by tests and drag-and-drop). */
         void loadAudioFile (const juce::File& file);
@@ -175,6 +185,8 @@ namespace Celine
                                juce::Colour colour,
                                bool isInput,
                                bool floatingPointFormat,
+                               float sharedLabelWidth,
+                               float widthFraction,
                                float revealProgress,
                                float sweepProgress) const;
 
@@ -250,7 +262,6 @@ namespace Celine
         OfflineRender::WaveformOverview cachedLiveOverview;
 
         // Motion / animations
-        Motion::Tween launchTween { 1.0f };
         Motion::Tween inputRevealTween { 1.0f };
         Motion::Tween outputRevealTween { 1.0f };
         Motion::Tween dropHoverTween { 0.0f };

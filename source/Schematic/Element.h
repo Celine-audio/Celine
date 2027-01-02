@@ -367,13 +367,14 @@ namespace SchematicModel
     }
 
     /** The types whose models can also be the user's own: a SPICE card typed in
-        the Library panel (ModelLibrary.h). Not valves, which are fitted by hand to measured
-        curves rather than described by a card, nor the op-amps and the LM386, which are
-        macromodels rather than devices. */
+        the Library panel (ModelLibrary.h). Covers the discrete semiconductors and
+        vacuum tubes, but not the op-amps and LM386 macromodels. */
     inline constexpr bool supportsLibraryModels(ElementType type) noexcept
     {
         return type == ElementType::Diode || type == ElementType::Transistor
-            || type == ElementType::Jfet || type == ElementType::Mosfet;
+            || type == ElementType::Jfet || type == ElementType::Mosfet
+            || type == ElementType::Triode || type == ElementType::Pentode
+            || type == ElementType::VacuumDiode;
     }
 
     /** How many models the table above ships for a type. A part's `modelIndex` at or past

@@ -5209,6 +5209,35 @@ TEST_CASE ("Oversampling sits right of OUTPUT on DESIGN, stays on BENCH, and sit
         CHECK (plugin.oversamplingFactor == 8);
         CHECK (osBox->getSelectedId() == Celine::ControlStrip::oversamplingIdForFactor (8));
 
+        // PLAY faceplate oversampling wording.
+        CHECK (Celine::PlayPage::oversamplingFooterText (1) == "NO OVERSAMPLING");
+        CHECK (Celine::PlayPage::oversamplingFooterText (2) == "2x OVERSAMPLING");
+        CHECK (Celine::PlayPage::oversamplingFooterText (4) == "4x OVERSAMPLING");
+        CHECK (Celine::PlayPage::oversamplingFooterText (8) == "8x OVERSAMPLING");
+        CHECK (Celine::PlayPage::oversamplingFooterText (16) == "16x OVERSAMPLING");
+
+        // PLAY build notice: hidden when clean, shown on modified circuit and on failed build,
+        // without overlapping any PLAY controls.
+        CHECK_FALSE (play->hasBuildNotice());
+        CHECK (play->getBuildNoticeBounds().isEmpty());
+
+        play->setBuildNotice (false, true, "Click Rebuild to apply changes here.");
+        CHECK (play->hasBuildNotice());
+        CHECK_FALSE (play->isBuildNoticeFailed());
+        CHECK_FALSE (play->getBuildNoticeBounds().isEmpty());
+        for (auto* child : play->getChildren())
+            if (child->isVisible())
+                CHECK_FALSE (child->getBounds().intersects (play->getBuildNoticeBounds()));
+
+        play->setBuildNotice (true, false, "Ground terminal is missing.");
+        CHECK (play->hasBuildNotice());
+        CHECK (play->isBuildNoticeFailed());
+        CHECK_FALSE (play->getBuildNoticeBounds().isEmpty());
+
+        play->setBuildNotice (false, false, {});
+        CHECK_FALSE (play->hasBuildNotice());
+        CHECK (play->getBuildNoticeBounds().isEmpty());
+
         // RENDER: Design/Bench oversampling stays hidden.
         tabs->setWorkflow (Celine::Workflow::render, juce::sendNotificationSync);
         CHECK (! osBox->isVisible());

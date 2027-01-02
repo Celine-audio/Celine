@@ -3,6 +3,7 @@
 #include "Lean.h"
 #include "PluginLookAndFeel.h"
 #include <CelineEngine/Components/Finite.h>
+#include <CelineUI/EmbeddedAssets.h>
 #include <CelineUI/Theme.h>
 #include <juce_dsp/juce_dsp.h>
 
@@ -504,6 +505,88 @@ namespace Celine
         repaint();
     }
 
+    void PlayPage::refreshNoticeIcon()
+    {
+        noticeIcon = Assets::drawable("terminal-solid-full.svg");
+        if (noticeIcon != nullptr)
+            Assets::tint(*noticeIcon, buildFailed ? Theme::error() : Theme::warning());
+    }
+
+    void PlayPage::setBuildNotice(bool failed, bool pending, const juce::String& detail)
+    {
+        if (buildFailed == failed && buildPending == pending && buildNoticeDetail == detail)
+            return;
+
+        const bool visibilityChanged = (buildFailed || buildPending) != (failed || pending);
+        buildFailed = failed;
+        buildPending = pending;
+        buildNoticeDetail = detail;
+
+        if (buildFailed || buildPending)
+            refreshNoticeIcon();
+        else
+            noticeIcon.reset();
+
+        if (visibilityChanged || buildFailed || buildPending)
+            resized();
+        repaint();
+    }
+
+    juce::String PlayPage::oversamplingFooterText(int factor)
+    {
+        return factor <= 1 ? juce::String("NO OVERSAMPLING")
+                           : juce::String(factor) + "x OVERSAMPLING";
+    }
+
+    void PlayPage::lookAndFeelChanged()
+    {
+        if (buildFailed || buildPending)
+            refreshNoticeIcon();
+        repaint();
+    }
+
+    void PlayPage::drawBuildNoticeCard(juce::Graphics& g, juce::Rectangle<int> area) const
+    {
+        if ((! buildFailed && ! buildPending) || area.isEmpty())
+            return;
+
+        const auto statusCol = buildFailed ? Theme::error() : Theme::warning();
+        const juce::String headline = buildFailed ? "Circuit last failed to build"
+                                                  : "Circuit was modified since last build";
+        const juce::String detail = buildNoticeDetail.isNotEmpty()
+                                        ? buildNoticeDetail
+                                        : (buildFailed ? "Still using the previous build. Fix the circuit and click Rebuild."
+                                                       : "Click Rebuild to apply changes here.");
+
+        const auto card = area.toFloat();
+        const float radius = Theme::consoleCornerRadius;
+
+        g.setColour(Theme::panel());
+        g.fillRoundedRectangle(card, radius);
+        g.setColour(statusCol.withAlpha(0.55f));
+        g.drawRoundedRectangle(card.reduced(0.5f), radius, 1.0f);
+        g.setColour(statusCol);
+        g.fillRect(card.getX() + 1.0f, card.getY() + 1.0f, 2.0f, card.getHeight() - 2.0f);
+
+        if (noticeIcon != nullptr)
+        {
+            noticeIcon->drawWithin(g, juce::Rectangle<float>(card.getX() + 12.0f, card.getY() + 14.0f, 14.0f, 14.0f),
+                                   juce::RectanglePlacement::centred, 1.0f);
+        }
+
+        auto textBox = area.withTrimmedLeft(34).withTrimmedRight(12).reduced(0, 7);
+        g.setFont(Ui::bold(8.4f));
+        g.setColour(statusCol);
+        g.drawText(headline, textBox.removeFromTop(17), juce::Justification::centredLeft, true);
+
+        textBox.removeFromTop(2);
+        juce::AttributedString wrapped;
+        wrapped.append(detail, Ui::medium(7.4f), Theme::phInk().withAlpha(0.76f));
+        juce::TextLayout layout;
+        layout.createLayout(wrapped, static_cast<float>(juce::jmax(1, textBox.getWidth())));
+        layout.draw(g, textBox.toFloat());
+    }
+
     void PlayPage::applyLevelReadouts(bool inDbu)
     {
         ControlStrip::configureLevelReadout(inputReadout.get(), true, inDbu);
@@ -682,6 +765,25 @@ namespace Celine
         if (outer.getWidth() < 320 || outer.getHeight() < 320)
             return;
 
+        buildNoticeArea = {};
+        if (buildFailed || buildPending)
+        {
+            const juce::String detail = buildNoticeDetail.isNotEmpty()
+                                            ? buildNoticeDetail
+                                            : (buildFailed ? "Still using the previous build. Fix the circuit and click Rebuild."
+                                                           : "Click Rebuild to apply changes here.");
+            const float textW = static_cast<float>(juce::jmax(120, outer.getWidth() - 46));
+            juce::AttributedString wrapped;
+            wrapped.append(detail, Ui::medium(7.4f));
+            juce::TextLayout layout;
+            layout.createLayout(wrapped, textW);
+
+            const int detailH = juce::jmax(15, juce::roundToInt(std::ceil(layout.getHeight())));
+            const int noticeH = juce::jlimit(46, 92, 7 + 17 + 2 + detailH + 7);
+            buildNoticeArea = outer.removeFromTop(noticeH);
+            outer.removeFromTop(10);
+        }
+
         constexpr int rowGap = 14;
         const int availH = outer.getHeight() - handleRise - rowGap;
         const int headH = juce::jlimit(278, 336, availH * 46 / 100);
@@ -789,6 +891,8 @@ namespace Celine
     void PlayPage::paint(juce::Graphics& g)
     {
         g.fillAll(Theme::phPage());
+
+        drawBuildNoticeCard(g, buildNoticeArea);
 
         // INPUT, CHANNELS, OUTPUT and OVERSAMPLING boxes, framed with LEAN's 1px rule.
         for (const auto& box : { inputColumn, channelsColumn, outputColumn, oversamplingColumn })
@@ -898,11 +1002,8 @@ namespace Celine
                                                           : juce::String("unsaved sheet");
             Ui::text(g, footLabel, foot.toFloat().reduced(16.0f, 0.0f), Ui::mono(7.2f), Theme::phDim());
 
-            const juce::String running = processorRef.oversamplingFactor == 1
-                                             ? juce::String("OVERSAMPLING OFF")
-                                             : juce::String(processorRef.oversamplingFactor)
-                                                   + juce::String::fromUTF8("\xc3\x97 OVERSAMPLED");
-            Ui::text(g, running, foot.toFloat().reduced(16.0f, 0.0f), captionFont(), Theme::phDim(),
+            Ui::text(g, oversamplingFooterText(processorRef.oversamplingFactor),
+                     foot.toFloat().reduced(16.0f, 0.0f), captionFont(), Theme::phDim(),
                      juce::Justification::centredRight);
         }
 

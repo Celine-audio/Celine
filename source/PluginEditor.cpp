@@ -2725,6 +2725,7 @@ void PluginEditor::showWorkflow (Celine::Workflow w)
 
     if (w == Workflow::play)
     {
+        refreshSidePaneNotice();
         refreshPlayName();
         playPage.syncOversampling();
         playPage.refreshCabinet();
@@ -2735,7 +2736,6 @@ void PluginEditor::showWorkflow (Celine::Workflow w)
         refreshSidePaneNotice();
         renderPage.refreshFromCircuit();
         renderPage.toFront (false);
-        renderPage.triggerLaunchAnimation();
     }
     else if (w == Workflow::bench)
     {
@@ -3121,6 +3121,7 @@ void PluginEditor::refreshSidePaneNotice()
             : juce::String();
 
     renderPage.setBuildNotice (failed, pendingRebuild, detail);
+    playPage.setBuildNotice (failed, pendingRebuild, detail);
     if (sidePaneNotice.setState (failed, pendingRebuild, detail))
         placeSidePaneNotice();
 }

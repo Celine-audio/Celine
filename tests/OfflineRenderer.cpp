@@ -1194,6 +1194,28 @@ TEST_CASE ("RenderPage preserves invalid gains on unit switch and hides preview 
         // Select unrendered output 1 -> REVEAL must hide instead of pointing to output 0.
         renderPage->selectOutput (1, false);
         CHECK_FALSE (revealBtn->isVisible());
+
+        // 3. Input and output waveform geometry stays horizontally aligned across channel layouts
+        //    (stereo input -> mono output and mono input -> stereo output) and non-zero tails.
+        {
+            const auto stToMono = Celine::RenderPage::computeWaveformAlignment (true, false, 4.0, 4.0);
+            CHECK (stToMono.labelWidth == Catch::Approx (18.0f));
+            CHECK (stToMono.inputWidthFraction == Catch::Approx (1.0f));
+            CHECK (stToMono.outputWidthFraction == Catch::Approx (1.0f));
+
+            const auto monoToSt = Celine::RenderPage::computeWaveformAlignment (false, true, 4.0, 4.0);
+            CHECK (monoToSt.labelWidth == Catch::Approx (18.0f));
+            CHECK (monoToSt.inputWidthFraction == Catch::Approx (1.0f));
+            CHECK (monoToSt.outputWidthFraction == Catch::Approx (1.0f));
+
+            const auto monoBoth = Celine::RenderPage::computeWaveformAlignment (false, false, 4.0, 4.0);
+            CHECK (monoBoth.labelWidth == Catch::Approx (0.0f));
+
+            const auto withTail = Celine::RenderPage::computeWaveformAlignment (true, true, 4.0, 6.0);
+            CHECK (withTail.labelWidth == Catch::Approx (18.0f));
+            CHECK (withTail.inputWidthFraction == Catch::Approx (4.0f / 6.0f));
+            CHECK (withTail.outputWidthFraction == Catch::Approx (1.0f));
+        }
     });
 }
 

@@ -57,8 +57,8 @@ namespace SchematicModel
         a type without them (see supportsLibraryModels()). */
     const std::vector<SpiceParameter>& getSpiceParameters(ElementType type);
 
-    /** The most any type offers: a BJT's thirteen. */
-    inline constexpr int maxSpiceParameters = 13;
+    /** The most any type offers: a Triode's sixteen (Koren + Dempwolf-Zolzer). */
+    inline constexpr int maxSpiceParameters = 16;
 
     /** A type's parameter by its SPICE name, or null. */
     const SpiceParameter* findSpiceParameter(ElementType type, const juce::String& name);
@@ -83,17 +83,33 @@ namespace SchematicModel
     /** True for the core parameters shown in the library panel's collapsed (BASIC) view. */
     bool isBasicSpiceParameter(ElementType type, const juce::String& name);
 
+    /** True when `name` is actively used by `kind` (e.g. Koren vs Dempwolf-Zolzer triode
+        formulations). Always true for device types whose kinds share all parameters. */
+    bool isParameterActiveForKind(ElementType type, const juce::String& kind, const juce::String& name);
+
     /** Returns a warning if a mathematically valid value is far outside typical device ranges
         and may hurt solver convergence; empty string when normal. */
     juce::String checkSpiceSoftRange(const SpiceParameter& parameter, double value);
 
-    /** Parses a SPICE `.model NAME TYPE (KEY=VAL ...)` card (including `+` continuation lines
-        and `*` comments). Populates `out` with type, name, kind, and recognised parameters,
-        lists unrecognised parameters in `ignoredOut`, and returns false with `errorOut` on
-        syntax or unsupported device errors. */
+    /** Parses a SPICE `.model NAME TYPE (KEY=VAL ...)` card or a Koren-style tube /
+        Darlington `.subckt` card (including `+` continuation lines and `*` comments).
+        Populates `out` with type, name, kind, and recognised parameters, lists unrecognised
+        parameters in `ignoredOut`, and returns false with `errorOut` on syntax or
+        unsupported device errors. */
     struct UserModel;
     bool parseSpiceModelCard(const juce::String& cardText, UserModel& out,
                              juce::StringArray& ignoredOut, juce::String& errorOut);
+
+    /** True when `formatSpiceCard()` emits a `.SUBCKT` rather than a `.model` card
+        (Darlington BJTs and all vacuum tubes). */
+    bool usesSpiceSubcircuit(ElementType type, const juce::String& kind);
+
+    /** Formats a model as a copy-paste-ready SPICE `.model` or `.SUBCKT` card suitable
+        for both Céline's PASTE action and external SPICE simulators (ngspice, LTspice). */
+    juce::String formatSpiceCard(ElementType type, const juce::String& name,
+                                 const juce::String& kind, const SpiceValues& values);
+    juce::String formatSpiceCard(const UserModel& model);
+    juce::String formatFactorySpiceCard(ElementType type, int factoryIndex);
 
     //==========================================================================
     /** The kinds a type's models can be, the first a new model's. Each is also the model's
@@ -115,6 +131,9 @@ namespace SchematicModel
     Circuit::BjtModel transistorModelFrom(const SpiceValues& values, const juce::String& kind);
     Circuit::JfetModel jfetModelFrom(const SpiceValues& values, const juce::String& kind);
     Circuit::MosfetModel mosfetModelFrom(const SpiceValues& values, const juce::String& kind);
+    Circuit::TriodeModel triodeModelFrom(const SpiceValues& values, const juce::String& kind);
+    Circuit::PentodeModel pentodeModelFrom(const SpiceValues& values, const juce::String& kind);
+    Circuit::VacuumDiodeModel rectifierModelFrom(const SpiceValues& values, const juce::String& kind);
 
     //==========================================================================
     // The engine's model for a placed part, as the builder stamps it: its factory model,
@@ -124,6 +143,9 @@ namespace SchematicModel
     Circuit::BjtModel transistorModelOf(const Element& element);
     Circuit::JfetModel jfetModelOf(const Element& element);
     Circuit::MosfetModel mosfetModelOf(const Element& element);
+    Circuit::TriodeModel triodeModelOf(const Element& element);
+    Circuit::PentodeModel pentodeModelOf(const Element& element);
+    Circuit::VacuumDiodeModel rectifierModelOf(const Element& element);
 
     //==========================================================================
     /** A value in SPICE's notation, to four significant figures, and the unit: "5.461nA",

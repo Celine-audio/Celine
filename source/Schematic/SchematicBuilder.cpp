@@ -78,6 +78,48 @@ namespace SchematicModel
         }
     }
 
+    Circuit::TriodeModel triodeModelFor(int index)
+    {
+        switch (index)
+        {
+            case 1: return Circuit::TriodeModel::ecc81();
+            case 2: return Circuit::TriodeModel::ecc12ay7();
+            case 3: return Circuit::TriodeModel::ecc82();
+            case 4: return Circuit::TriodeModel::measured12ax7RSD();
+            case 5: return Circuit::TriodeModel::measured12ax7RSD2();
+            case 6: return Circuit::TriodeModel::measured12ax7EHX();
+            case 7: return Circuit::TriodeModel::ecc83ge();
+            case 8: return Circuit::TriodeModel::u6fq7();
+            case 9: return Circuit::TriodeModel::u6cg7();
+            default: return Circuit::TriodeModel::ecc83();
+        }
+    }
+
+    Circuit::VacuumDiodeModel rectifierModelFor(int index)
+    {
+        switch (index)
+        {
+            case 1: return Circuit::VacuumDiodeModel::u5u4gb();
+            case 2: return Circuit::VacuumDiodeModel::u5y3gt();
+            default: return Circuit::VacuumDiodeModel::gz34();
+        }
+    }
+
+    Circuit::PentodeModel pentodeModelFor(int index)
+    {
+        switch (index)
+        {
+            case 1: return Circuit::PentodeModel::u6l6gc();
+            case 2: return Circuit::PentodeModel::el84();
+            case 3: return Circuit::PentodeModel::kt66();
+            case 4: return Circuit::PentodeModel::kt77();
+            case 5: return Circuit::PentodeModel::u6v6();
+            case 6: return Circuit::PentodeModel::kt88();
+            case 7: return Circuit::PentodeModel::ef806s();
+            case 8: return Circuit::PentodeModel::ef86();
+            default: return Circuit::PentodeModel::el34();
+        }
+    }
 
     namespace
     {
@@ -97,49 +139,6 @@ namespace SchematicModel
                 return Circuit::Waveform::Square;
 
             return Circuit::Waveform::Sine;
-        }
-
-        Circuit::TriodeModel triodeModelFor(int index)
-        {
-            switch (index)
-            {
-                case 1: return Circuit::TriodeModel::ecc81();
-                case 2: return Circuit::TriodeModel::ecc12ay7();
-                case 3: return Circuit::TriodeModel::ecc82();
-                case 4: return Circuit::TriodeModel::measured12ax7RSD();
-                case 5: return Circuit::TriodeModel::measured12ax7RSD2();
-                case 6: return Circuit::TriodeModel::measured12ax7EHX();
-                case 7: return Circuit::TriodeModel::ecc83ge();
-                case 8: return Circuit::TriodeModel::u6fq7();
-                case 9: return Circuit::TriodeModel::u6cg7();
-                default: return Circuit::TriodeModel::ecc83();
-            }
-        }
-
-        Circuit::VacuumDiodeModel rectifierModelFor(int index)
-        {
-            switch (index)
-            {
-                case 1: return Circuit::VacuumDiodeModel::u5u4gb();
-                case 2: return Circuit::VacuumDiodeModel::u5y3gt();
-                default: return Circuit::VacuumDiodeModel::gz34();
-            }
-        }
-
-        Circuit::PentodeModel pentodeModelFor(int index)
-        {
-            switch (index)
-            {
-                case 1: return Circuit::PentodeModel::u6l6gc();
-                case 2: return Circuit::PentodeModel::el84();
-                case 3: return Circuit::PentodeModel::kt66();
-                case 4: return Circuit::PentodeModel::kt77();
-                case 5: return Circuit::PentodeModel::u6v6();
-                case 6: return Circuit::PentodeModel::kt88();
-                case 7: return Circuit::PentodeModel::ef806s();
-                case 8: return Circuit::PentodeModel::ef86();
-                default: return Circuit::PentodeModel::el34();
-            }
         }
 
         Circuit::OpAmpModel opAmpModelFor(int index)
@@ -369,6 +368,9 @@ namespace SchematicModel
                 {
                     for (const auto& parameter : getSpiceParameters(element.type))
                     {
+                        if (! isParameterActiveForKind(element.type, model->kind, parameter.name))
+                            continue;
+
                         if (const auto found = model->parameters.find(parameter.name); found != model->parameters.end())
                         {
                             if (const auto warning = checkSpiceSoftRange(parameter, found->second); warning.isNotEmpty())
@@ -760,16 +762,16 @@ namespace SchematicModel
                     break;
 
                 case ElementType::Triode:
-                    device(circuit.addTriode(net(0), net(1), net(2), triodeModelFor(element.modelIndex)));
+                    device(circuit.addTriode(net(0), net(1), net(2), triodeModelOf(element)));
                     break;
 
                 case ElementType::VacuumDiode:
-                    device(circuit.addVacuumDiode(net(0), net(1), rectifierModelFor(element.modelIndex)));
+                    device(circuit.addVacuumDiode(net(0), net(1), rectifierModelOf(element)));
                     break;
 
                 case ElementType::Pentode:
                     // No suppressor node: the Koren model has none (g3 at the cathode).
-                    device(circuit.addPentode(net(0), net(1), net(2), net(3), pentodeModelFor(element.modelIndex)));
+                    device(circuit.addPentode(net(0), net(1), net(2), net(3), pentodeModelOf(element)));
                     break;
 
                 case ElementType::OpAmp:

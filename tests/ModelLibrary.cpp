@@ -135,6 +135,46 @@ namespace
             if (name == "CGS")    return m.capGateSource;
             if (name == "CGD")    return m.capGateDrain;
         }
+        else if (e.type == ElementType::Triode)
+        {
+            const auto m = triodeModelOf (e);
+            if (name == "MU")    return m.mu;
+            if (name == "EX")    return m.ex;
+            if (name == "KG1")   return m.kg1;
+            if (name == "KP")    return m.kp;
+            if (name == "KVB")   return m.kvb;
+            if (name == "GGRID") return m.gridPerveance;
+            if (name == "CGK")   return m.capGridCathode;
+            if (name == "CGP")   return m.capGridPlate;
+            if (name == "CPK")   return m.capPlateCathode;
+            if (name == "G")     return m.dzG;
+            if (name == "C")     return m.dzC;
+            if (name == "GAMMA") return m.dzGamma;
+            if (name == "GG")    return m.dzGg;
+            if (name == "CG")    return m.dzCg;
+            if (name == "XI")    return m.dzXi;
+            if (name == "IG0")   return m.dzIg0;
+        }
+        else if (e.type == ElementType::Pentode)
+        {
+            const auto m = pentodeModelOf (e);
+            if (name == "MU")    return m.mu;
+            if (name == "EX")    return m.ex;
+            if (name == "KG1")   return m.kg1;
+            if (name == "KG2")   return m.kg2;
+            if (name == "KP")    return m.kp;
+            if (name == "KVB")   return m.kvb;
+            if (name == "VA")    return m.plateSlopeVoltage;
+            if (name == "GGRID") return m.gridPerveance;
+            if (name == "CGK")   return m.capGridCathode;
+            if (name == "CGP")   return m.capGridPlate;
+            if (name == "CPK")   return m.capPlateCathode;
+        }
+        else if (e.type == ElementType::VacuumDiode)
+        {
+            const auto m = rectifierModelOf (e);
+            if (name == "PERV") return m.perveance;
+        }
 
         FAIL ("no engine field for " << name);
         return 0.0;
@@ -249,7 +289,7 @@ namespace
 } // namespace
 
 //==============================================================================
-TEST_CASE ("The library covers the semiconductors a SPICE card describes, and no valve", "[models]")
+TEST_CASE ("The library covers semiconductors and vacuum tubes, and no macromodels", "[models]")
 {
     for (int i = 0; i < numElementTypes; ++i)
     {
@@ -262,12 +302,16 @@ TEST_CASE ("The library covers the semiconductors a SPICE card describes, and no
         CHECK ((int) getSpiceParameters (type).size() <= maxSpiceParameters);
     }
 
-    for (const auto type : { ElementType::Triode, ElementType::Pentode, ElementType::VacuumDiode,
-                             ElementType::OpAmp, ElementType::PowerAmp })
+    for (const auto type : { ElementType::Triode, ElementType::Pentode, ElementType::VacuumDiode })
+        CHECK (supportsLibraryModels (type));
+
+    for (const auto type : { ElementType::OpAmp, ElementType::PowerAmp, ElementType::Resistor })
         CHECK (! supportsLibraryModels (type));
 
-    // Each column's tooltip is a few words, with no full stop.
+    // Each column's tooltip is a few words, with no full stop, and no factory value triggers
+    // a soft-range warning on its active parameters.
     for (const auto type : libraryTypes())
+    {
         for (const auto& p : getSpiceParameters (type))
         {
             const juce::String tip (p.tooltip);
@@ -275,6 +319,20 @@ TEST_CASE ("The library covers the semiconductors a SPICE card describes, and no
             CHECK (! tip.endsWithChar ('.'));
             CHECK (tip.length() <= 90);
         }
+
+        for (int i = 0; i < getFactoryModelCount (type); ++i)
+        {
+            const auto kind = getFactoryModelKind (type, i);
+            const auto values = getFactorySpiceValues (type, i);
+            for (const auto& p : getSpiceParameters (type))
+            {
+                if (! isParameterActiveForKind (type, kind, p.name))
+                    continue;
+                INFO (getModelName (type, i) << " " << p.name << " = " << values.at (p.name));
+                CHECK (checkSpiceSoftRange (p, values.at (p.name)).isEmpty());
+            }
+        }
+    }
 }
 
 TEST_CASE ("A library model's id is minted once, as author:name:hash", "[models]")
@@ -309,9 +367,9 @@ TEST_CASE ("A library model's id is minted once, as author:name:hash", "[models]
     // Refused: no name, a value out of range, a type with no card.
     CHECK (library.add (cardOf (ElementType::Diode, "  ")).isEmpty());
     CHECK (library.add (cardOf (ElementType::Diode, "Bad", {}, { { "IS", -1.0 } })).isEmpty());
-    auto valve = cardOf (ElementType::Diode, "Valve");
-    valve.type = ElementType::Triode;
-    CHECK (library.add (valve).isEmpty());
+    auto opamp = cardOf (ElementType::Diode, "OpAmp");
+    opamp.type = ElementType::OpAmp;
+    CHECK (library.add (opamp).isEmpty());
 }
 
 TEST_CASE ("The library is a file beside the settings, read back as it was written", "[models]")
@@ -1616,11 +1674,393 @@ TEST_CASE ("The KiCad export writes a library model as the nearest factory part,
     CHECK (isReversePolarity (ElementType::Transistor, getClosestFactoryModel (ElementType::Transistor, "PNP Darlington")));
     CHECK (getModelName (ElementType::Mosfet, getClosestFactoryModel (ElementType::Mosfet, "P-channel")) == "BS250");
     CHECK (getModelGroup (ElementType::Diode, getClosestFactoryModel (ElementType::Diode, "LED")) == "LED");
+    CHECK (getModelGroup (ElementType::Triode, getClosestFactoryModel (ElementType::Triode, "Koren")) == "Koren");
+    CHECK (getModelGroup (ElementType::Triode, getClosestFactoryModel (ElementType::Triode, "Dempwolf-Zolzer")) == "Dempwolf-Zolzer");
+    CHECK (getModelGroup (ElementType::Pentode, getClosestFactoryModel (ElementType::Pentode, "Koren")) == "Koren");
+    CHECK (getModelGroup (ElementType::VacuumDiode, getClosestFactoryModel (ElementType::VacuumDiode, "Child-Langmuir")) == "Child-Langmuir");
 
     // The sheet itself is untouched.
     for (const auto& e : sheet.getElements())
         if (e.type == ElementType::Diode)
             CHECK (getModelId (e.type, e.modelIndex) == id);
+}
+
+TEST_CASE ("Custom triode, pentode and rectifier library models simulate, carry, parse and export", "[models][document][ui]")
+{
+    ScratchLibrary scratch;
+    auto& library = ModelLibrary::instance();
+
+    auto place = [] (Schematic& s, ElementType t, juce::Point<int> onto, int pinIndex = 0, int orientation = 0)
+    {
+        const auto id = s.addElement (t, 0, 0);
+        auto* e = s.findElement (id);
+        e->orientation = orientation;
+        const auto at = e->getPinPosition (pinIndex);
+        e->x = onto.x - at.x;
+        e->y = onto.y - at.y;
+        return id;
+    };
+
+    // 1. Triode stage: every factory triode (both Koren and Dempwolf-Zolzer) duplicated
+    // into the library produces bit-identical output, and editing MU or DZ G moves the signal.
+    {
+        Schematic stage;
+        const auto tube = stage.addElement (ElementType::Triode, 30, 0);
+        auto pin = [&] (int id, int idx) { return stage.findElement (id)->getPinPosition (idx); };
+
+        const auto plate = pin (tube, 0), grid = pin (tube, 1), cathode = pin (tube, 2);
+        place (stage, ElementType::Input, grid);
+        place (stage, ElementType::Output, plate);
+
+        const auto ra = place (stage, ElementType::Resistor, plate, 1);
+        stage.findElement (ra)->value = 100000.0;
+        const auto bplus = place (stage, ElementType::VoltageSource, pin (ra, 0), 0, 2);
+        stage.findElement (bplus)->value = 250.0;
+        place (stage, ElementType::Ground, pin (bplus, 1));
+
+        const auto rk = place (stage, ElementType::Resistor, cathode, 0);
+        stage.findElement (rk)->value = 1500.0;
+        place (stage, ElementType::Ground, pin (rk, 1));
+
+        for (int f = 0; f < getFactoryModelCount (ElementType::Triode); ++f)
+        {
+            INFO (getModelName (ElementType::Triode, f));
+            stage.findElement (tube)->modelIndex = f;
+            const auto shipped = render (stage, 0.5f);
+
+            auto dup = UserModel::duplicateOf (ElementType::Triode, f);
+            const auto dupId = library.add (dup);
+            REQUIRE (dupId.isNotEmpty());
+
+            stage.findElement (tube)->modelIndex = indexOf (ElementType::Triode, dupId);
+            CHECK (largestDifference (render (stage, 0.5f), shipped) == 0.0);
+        }
+
+        // Editing a Koren triode changes gain.
+        const auto korenId = library.add (cardOf (ElementType::Triode, "Hot Koren", "celine:triode-12ax7-jj", { { "MU", 140.0 } }));
+        REQUIRE (korenId.isNotEmpty());
+        stage.findElement (tube)->modelIndex = 0;
+        const auto baselineKoren = render (stage, 0.5f);
+        stage.findElement (tube)->modelIndex = indexOf (ElementType::Triode, korenId);
+        CHECK (largestDifference (render (stage, 0.5f), baselineKoren) > 1.0e-2);
+
+        // Editing a Dempwolf-Zolzer triode changes output.
+        const int rsd = findModelById (ElementType::Triode, "celine:triode-12ax7-rsd");
+        REQUIRE (rsd >= 0);
+        stage.findElement (tube)->modelIndex = rsd;
+        const auto baselineDz = render (stage, 0.5f);
+        const auto dzId = library.add (cardOf (ElementType::Triode, "Hot DZ", "celine:triode-12ax7-rsd", { { "G", 3.5e-3 } }));
+        REQUIRE (dzId.isNotEmpty());
+        stage.findElement (tube)->modelIndex = indexOf (ElementType::Triode, dzId);
+        const auto heardDz = render (stage, 0.5f);
+        CHECK (largestDifference (heardDz, baselineDz) > 1.0e-2);
+
+        // Sheet carries custom tube model cleanly to another machine.
+        const auto xmlText = stage.toValueTree().createXml()->toString();
+        scratch.moveToAnotherMachine();
+        Schematic reopened;
+        reopened.restoreFromValueTree (juce::ValueTree::fromXml (xmlText));
+        CHECK (reopened.takeLoadWarnings().isEmpty());
+        CHECK (reopened.takeLoadNotes().size() == 1);
+        CHECK (largestDifference (render (reopened, 0.5f), heardDz) == 0.0);
+
+        // KiCad export maps custom triode to nearest factory part with a warning.
+        const auto kicad = Interchange::toKiCadProject (reopened, "custom_triode");
+        CHECK (std::any_of (kicad.warnings.begin(), kicad.warnings.end(),
+                            [] (const juce::String& w) { return w.contains ("Hot DZ as 12AX7 RSD"); }));
+    }
+
+    // 2. Pentode stage: duplicate matches bit-for-bit, custom KG1/VA moves output, KiCad exports cleanly.
+    {
+        Schematic stage;
+        const auto tube = stage.addElement (ElementType::Pentode, 30, 0);
+        auto pin = [&] (int id, int idx) { return stage.findElement (id)->getPinPosition (idx); };
+
+        const auto plate = pin (tube, 0), screen = pin (tube, 1), grid = pin (tube, 2), cathode = pin (tube, 3);
+        place (stage, ElementType::Input, grid);
+        place (stage, ElementType::Output, plate);
+
+        const auto ra = place (stage, ElementType::Resistor, plate, 1);
+        stage.findElement (ra)->value = 2500.0;
+        const auto bplus = place (stage, ElementType::VoltageSource, pin (ra, 0), 0, 2);
+        stage.findElement (bplus)->value = 300.0;
+        place (stage, ElementType::Ground, pin (bplus, 1));
+
+        const auto vg2 = place (stage, ElementType::VoltageSource, screen, 0, 1);
+        stage.findElement (vg2)->value = 250.0;
+        place (stage, ElementType::Ground, pin (vg2, 1));
+
+        const auto rk = place (stage, ElementType::Resistor, cathode, 0);
+        stage.findElement (rk)->value = 220.0;
+        place (stage, ElementType::Ground, pin (rk, 1));
+
+        for (int f = 0; f < getFactoryModelCount (ElementType::Pentode); ++f)
+        {
+            INFO (getModelName (ElementType::Pentode, f));
+            stage.findElement (tube)->modelIndex = f;
+            const auto shipped = render (stage, 1.0f);
+
+            const auto dupId = library.add (UserModel::duplicateOf (ElementType::Pentode, f));
+            REQUIRE (dupId.isNotEmpty());
+            stage.findElement (tube)->modelIndex = indexOf (ElementType::Pentode, dupId);
+            CHECK (largestDifference (render (stage, 1.0f), shipped) == 0.0);
+        }
+
+        stage.findElement (tube)->modelIndex = 0;
+        const auto baseOut = render (stage, 1.0f);
+        const auto customPentId = library.add (cardOf (ElementType::Pentode, "Custom EL34", "celine:pentode-el34-jj", { { "KG1", 450.0 }, { "VA", 500.0 } }));
+        REQUIRE (customPentId.isNotEmpty());
+        stage.findElement (tube)->modelIndex = indexOf (ElementType::Pentode, customPentId);
+        CHECK (largestDifference (render (stage, 1.0f), baseOut) > 1.0e-2);
+
+        const auto kicad = Interchange::toKiCadProject (stage, "custom_pentode");
+        CHECK (std::any_of (kicad.warnings.begin(), kicad.warnings.end(),
+                            [] (const juce::String& w) { return w.contains ("Custom EL34 as EL34 JJ"); }));
+    }
+
+    // 3. Vacuum diode (rectifier): duplicate matches bit-for-bit, custom PERV changes sag.
+    {
+        Schematic stage;
+        const auto rect = stage.addElement (ElementType::VacuumDiode, 30, 0);
+        auto pin = [&] (int id, int idx) { return stage.findElement (id)->getPinPosition (idx); };
+
+        const auto plate = pin (rect, 0), cathode = pin (rect, 1);
+        const auto bias = place (stage, ElementType::VoltageSource, plate, 0, 2);
+        stage.findElement (bias)->value = 200.0;
+        place (stage, ElementType::Input, pin (bias, 1));
+
+        place (stage, ElementType::Output, cathode);
+        const auto load = place (stage, ElementType::Resistor, cathode, 0);
+        stage.findElement (load)->value = 2200.0;
+        place (stage, ElementType::Ground, pin (load, 1));
+
+        for (int f = 0; f < getFactoryModelCount (ElementType::VacuumDiode); ++f)
+        {
+            INFO (getModelName (ElementType::VacuumDiode, f));
+            stage.findElement (rect)->modelIndex = f;
+            const auto shipped = render (stage, 20.0f);
+
+            const auto dupId = library.add (UserModel::duplicateOf (ElementType::VacuumDiode, f));
+            REQUIRE (dupId.isNotEmpty());
+            stage.findElement (rect)->modelIndex = indexOf (ElementType::VacuumDiode, dupId);
+            CHECK (largestDifference (render (stage, 20.0f), shipped) == 0.0);
+        }
+
+        stage.findElement (rect)->modelIndex = 0;
+        const auto stiff = render (stage, 20.0f);
+        const auto saggyId = library.add (cardOf (ElementType::VacuumDiode, "Saggy Rect", "celine:rect-gz34-jj", { { "PERV", 2.0e-4 } }));
+        REQUIRE (saggyId.isNotEmpty());
+        stage.findElement (rect)->modelIndex = indexOf (ElementType::VacuumDiode, saggyId);
+        CHECK (largestDifference (render (stage, 20.0f), stiff) > 1.0e-2);
+
+        const auto kicad = Interchange::toKiCadProject (stage, "custom_rect");
+        CHECK (std::any_of (kicad.warnings.begin(), kicad.warnings.end(),
+                            [] (const juce::String& w) { return w.contains ("Saggy Rect as GZ34 JJ"); }));
+    }
+
+    // 4. SPICE card & Koren .SUBCKT PARAMS: pasting for Triode, Pentode, and Rectifier.
+    {
+        UserModel parsed;
+        juce::StringArray ignored;
+        juce::String error;
+
+        const juce::String korenTriodeSubckt =
+            "* Norman Koren style triode\n"
+            ".SUBCKT 12AX7_KOREN 1 2 3 ; P G C\n"
+            "X1 1 2 3 TRIODE PARAMS: MU=100 EX=1.4 KG1=1060 KP=600 KVB=300\n"
+            "+ RGI=2000 CCG=2.3P CGP=2.4P CCP=.9P\n"
+            ".ENDS\n";
+        REQUIRE (parseSpiceModelCard (korenTriodeSubckt, parsed, ignored, error));
+        CHECK (parsed.type == ElementType::Triode);
+        CHECK (parsed.name == "12AX7_KOREN");
+        CHECK (parsed.kind == "Koren");
+        CHECK (parsed.parameters.at ("MU") == Catch::Approx (100.0));
+        CHECK (parsed.parameters.at ("KG1") == Catch::Approx (1060.0));
+        CHECK (parsed.parameters.at ("CGK") == Catch::Approx (2.3e-12));
+        CHECK (parsed.parameters.at ("CGP") == Catch::Approx (2.4e-12));
+        CHECK (parsed.parameters.at ("CPK") == Catch::Approx (0.9e-12));
+        CHECK (ignored.contains ("RGI"));
+
+        const juce::String korenPentodeSubckt =
+            ".SUBCKT EL34_CUSTOM P S G K PARAMS: MU=11 EX=1.35 KG1=650 KG2=4200 KP=60 KVB=24 VA=1800 CCG1=15P CGA=1.1P CAK=8P\n"
+            ".ENDS\n";
+        REQUIRE (parseSpiceModelCard (korenPentodeSubckt, parsed, ignored, error));
+        CHECK (parsed.type == ElementType::Pentode);
+        CHECK (parsed.name == "EL34_CUSTOM");
+        CHECK (parsed.kind == "Koren");
+        CHECK (parsed.parameters.at ("KG2") == Catch::Approx (4200.0));
+        CHECK (parsed.parameters.at ("VA") == Catch::Approx (1800.0));
+        CHECK (parsed.parameters.at ("CGK") == Catch::Approx (15.0e-12));
+        CHECK (parsed.parameters.at ("CGP") == Catch::Approx (1.1e-12));
+        CHECK (parsed.parameters.at ("CPK") == Catch::Approx (8.0e-12));
+        CHECK (ignored.isEmpty());
+
+        const juce::String dzTriodeCard =
+            ".model 12AX7_MEASURED TRIODE (MU=98 G=2.1m C=3.5 GAMMA=1.27 GG=500u CG=10.2 XI=1.3 IG0=50n)\n";
+        REQUIRE (parseSpiceModelCard (dzTriodeCard, parsed, ignored, error));
+        CHECK (parsed.type == ElementType::Triode);
+        CHECK (parsed.kind == "Dempwolf-Zolzer");
+        CHECK (parsed.parameters.at ("G") == Catch::Approx (2.1e-3));
+        CHECK (parsed.parameters.at ("GAMMA") == Catch::Approx (1.27));
+        CHECK (parsed.parameters.at ("IG0") == Catch::Approx (50.0e-9));
+
+        const juce::String rectCard = ".model 5U4_CUSTOM VDIODE (PERV=750u)\n";
+        REQUIRE (parseSpiceModelCard (rectCard, parsed, ignored, error));
+        CHECK (parsed.type == ElementType::VacuumDiode);
+        CHECK (parsed.kind == "Child-Langmuir");
+        CHECK (parsed.parameters.at ("PERV") == Catch::Approx (750.0e-6));
+
+        // Unrelated non-tube subcircuit is cleanly rejected.
+        CHECK_FALSE (parseSpiceModelCard (".SUBCKT MY_OPAMP 1 2 3\nR1 1 2 10k\n.ENDS\n", parsed, ignored, error));
+        CHECK (error.isNotEmpty());
+
+        // Panel paste + Triode Koren <-> Dempwolf-Zolzer active field visibility.
+        Celine::ModelLibraryPanel panel;
+        panel.setSize (panel.getPreferredWidth(), 700);
+        REQUIRE (panel.pasteSpiceCard (korenTriodeSubckt));
+        CHECK (panel.getShownType() == ElementType::Triode);
+        REQUIRE (panel.addNewModel());
+        const auto pasted = library.getLibraryModels (ElementType::Triode).back();
+        CHECK (pasted.name == "12AX7_KOREN");
+        CHECK (pasted.parameters.at ("CGK") == Catch::Approx (2.3e-12)); // preserved even in BASIC view
+
+        // Switching to Dempwolf-Zolzer hides Koren-only fields and enables DZ fields in ALL view.
+        panel.setShowAllParameters (true);
+        panel.getNewKind().setText ("Dempwolf-Zolzer", juce::sendNotificationSync);
+        REQUIRE (panel.getNewValueField ("MU") != nullptr);
+        CHECK (panel.getNewValueField ("MU")->isVisible());
+        REQUIRE (panel.getNewValueField ("EX") != nullptr);
+        CHECK_FALSE (panel.getNewValueField ("EX")->isVisible());
+        REQUIRE (panel.getNewValueField ("G") != nullptr);
+        CHECK (panel.getNewValueField ("G")->isVisible());
+    }
+}
+
+TEST_CASE ("Every factory and custom library model exports a valid SPICE .model or .subckt that round-trips cleanly", "[models][ui]")
+{
+    ScratchLibrary scratch;
+    auto& library = ModelLibrary::instance();
+
+    // 1. Every single factory model across all 7 types exports and parses back losslessly.
+    for (const auto type : libraryTypes())
+    {
+        for (int f = 0; f < getFactoryModelCount (type); ++f)
+        {
+            const auto expectedKind = getFactoryModelKind (type, f);
+            const auto expectedValues = getFactorySpiceValues (type, f);
+            const auto card = formatFactorySpiceCard (type, f);
+
+            INFO (getModelName (type, f) << ":\n" << card);
+            REQUIRE (card.isNotEmpty());
+
+            if (usesSpiceSubcircuit (type, expectedKind))
+            {
+                CHECK (card.contains (".SUBCKT "));
+                CHECK (card.contains (".ENDS "));
+            }
+            else
+            {
+                CHECK (card.contains (".model "));
+            }
+
+            UserModel parsed;
+            juce::StringArray ignored;
+            juce::String error;
+            REQUIRE (parseSpiceModelCard (card, parsed, ignored, error));
+            CHECK (error.isEmpty());
+            CHECK (ignored.isEmpty());
+            CHECK (parsed.type == type);
+            CHECK (parsed.kind == expectedKind);
+
+            for (const auto& p : getSpiceParameters (type))
+            {
+                if (! isParameterActiveForKind (type, expectedKind, p.name))
+                    continue;
+                INFO (getModelName (type, f) << " param " << p.name);
+                CHECK (parsed.parameters.at (p.name)
+                       == Catch::Approx (expectedValues.at (p.name)).epsilon (1.0e-12).margin (1.0e-30));
+            }
+        }
+    }
+
+    // 2. Custom edge cases: MOSFET non-default NSUB + VDMOS CGDMAX/CGDMIN, PNP Darlington,
+    //    Koren triode with explicit zero capacitances/grid conduction, and Pentode VA=0.
+    {
+        auto customMos = cardOf (ElementType::Mosfet, "Custom P-MOS", "celine:mosfet-bs250",
+                                 { { "NSUB", 2.35 }, { "CGD", 14.5e-12 }, { "CGS", 33.0e-12 } });
+        const auto mosCard = formatSpiceCard (customMos);
+        CHECK (mosCard.contains ("VDMOS(PCHAN "));
+        CHECK (mosCard.contains ("CGDMAX=1.45e-11 CGDMIN=1.45e-11"));
+        CHECK (mosCard.contains ("* celine: nsub=2.35"));
+
+        UserModel parsed;
+        juce::StringArray ignored;
+        juce::String error;
+        REQUIRE (parseSpiceModelCard (mosCard, parsed, ignored, error));
+        CHECK (ignored.isEmpty());
+        CHECK (parsed.kind == "P-channel");
+        CHECK (parsed.parameters.at ("NSUB") == Catch::Approx (2.35));
+        CHECK (parsed.parameters.at ("CGD") == Catch::Approx (14.5e-12));
+
+        auto customDarl = cardOf (ElementType::Transistor, "PNP Pair", "celine:bjt-mpsa13", { { "BF", 180.0 } });
+        customDarl.kind = "PNP Darlington";
+        const auto darlCard = formatSpiceCard (customDarl);
+        CHECK (darlCard.contains (".SUBCKT PNP_Pair C B E"));
+        CHECK (darlCard.contains ("Q1 C B INT PNP_Pair_DIE"));
+        CHECK (darlCard.contains ("Q2 C INT E PNP_Pair_DIE"));
+        CHECK (darlCard.contains (".model PNP_Pair_DIE PNP("));
+        REQUIRE (parseSpiceModelCard (darlCard, parsed, ignored, error));
+        CHECK (ignored.isEmpty());
+        CHECK (parsed.type == ElementType::Transistor);
+        CHECK (parsed.kind == "PNP Darlington");
+        CHECK (parsed.parameters.at ("BF") == Catch::Approx (180.0));
+
+        auto zeroCapTriode = cardOf (ElementType::Triode, "Dry 12AX7", "celine:triode-12ax7-jj",
+                                     { { "GGRID", 0.0 }, { "CGK", 0.0 }, { "CGP", 0.0 }, { "CPK", 0.0 } });
+        const auto dryCard = formatSpiceCard (zeroCapTriode);
+        CHECK_FALSE (dryCard.contains ("\nCgk "));
+        CHECK_FALSE (dryCard.contains ("\nBg "));
+        REQUIRE (parseSpiceModelCard (dryCard, parsed, ignored, error));
+        CHECK (ignored.isEmpty());
+        CHECK (parsed.parameters.at ("GGRID") == 0.0);
+        CHECK (parsed.parameters.at ("CGK") == 0.0);
+        CHECK (parsed.parameters.at ("CGP") == 0.0);
+        CHECK (parsed.parameters.at ("CPK") == 0.0);
+    }
+
+    // 3. UI copy button works on factory, library, and sheet rows and round-trips via pasteSpiceCard.
+    {
+        Celine::ModelLibraryPanel panel;
+        panel.setSize (panel.getPreferredWidth(), 700);
+
+        panel.showType (ElementType::Triode);
+        const auto factoryCard = panel.copyFactorySpiceCard (0);
+        REQUIRE (factoryCard.contains (".SUBCKT 12AX7_JJ "));
+        CHECK (panel.getStatus().contains ("Copied SPICE .subckt for 12AX7 JJ"));
+
+        // Paste right back into the panel from another type tab.
+        panel.showType (ElementType::Diode);
+        REQUIRE (panel.pasteSpiceCard (factoryCard));
+        CHECK (panel.getShownType() == ElementType::Triode);
+        REQUIRE (panel.addNewModel());
+
+        const auto added = library.getLibraryModels (ElementType::Triode).back();
+        const auto customCard = panel.copyModelSpiceCard (added.id);
+        REQUIRE (customCard.contains (".SUBCKT 12AX7_JJ "));
+        CHECK (panel.getStatus().contains ("Copied SPICE .subckt for 12AX7_JJ"));
+
+        // Sheet-only ("Not in your library") row copy works too.
+        auto sheetDiode = cardOf (ElementType::Diode, "Brought Zener", "celine:zener-5v1", { { "BV", 6.8 } });
+        sheetDiode.id = "friend:brought-zener:12345678";
+        sheetDiode.author = "Friend";
+        REQUIRE (library.carry (sheetDiode) >= 0);
+
+        panel.showType (ElementType::Diode);
+        const auto sheetCard = panel.copyModelSpiceCard (sheetDiode.id);
+        REQUIRE (sheetCard.contains (".model Brought_Zener D("));
+        CHECK (sheetCard.contains ("* celine: kind=Zener"));
+        CHECK (panel.getStatus().contains ("Copied SPICE .model for Brought Zener"));
+    }
 }
 
 TEST_CASE ("SPICE values read and write as SPICE writes them", "[models]")
@@ -2199,7 +2639,8 @@ TEST_CASE ("The model library over the sheet (pictures)", "[.librarypictures]")
             if (! panel->isVisible())
                 palette->onLibraryChosen();
 
-            for (const auto type : { ElementType::Diode, ElementType::Transistor, ElementType::Mosfet })
+            for (const auto type : { ElementType::Diode, ElementType::Transistor, ElementType::Mosfet,
+                                     ElementType::Triode, ElementType::Pentode, ElementType::VacuumDiode })
             {
                 panel->showType (type);
                 const auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f);
