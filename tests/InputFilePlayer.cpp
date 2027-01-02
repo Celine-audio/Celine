@@ -230,8 +230,9 @@ TEST_CASE ("The file player plays once, loops, and stops", "[file input]")
         CHECK (isSilent (block));
     }
 
-    SECTION ("once: every sample, then silence, then Play starts it over")
+    SECTION ("once: smooth fade-in, bit-exact steady state, then silence, then Play starts it over")
     {
+        const int fadeSamples = juce::jmax (1, juce::roundToInt (48000.0 * InputFilePlayer::transportFadeSeconds));
         player.play();
         CHECK (player.isFileMode());
 
@@ -244,7 +245,9 @@ TEST_CASE ("The file player plays once, loops, and stops", "[file input]")
             heard.copyFrom (0, at, block, 0, 0, 256);
         }
 
-        for (int i = 0; i < length; ++i)
+        // First fadeSamples ramp smoothly from 0 to 1, then every remaining sample is bit-exact.
+        CHECK (std::abs (heard.getSample (0, 0)) < std::abs (audio.getSample (0, 0)) * 0.05f);
+        for (int i = fadeSamples; i < length; ++i)
             REQUIRE (juce::exactlyEqual (heard.getSample (0, i), audio.getSample (0, i)));
 
         for (int i = length; i < heard.getNumSamples(); ++i)
@@ -254,8 +257,8 @@ TEST_CASE ("The file player plays once, loops, and stops", "[file input]")
         CHECK (player.getStatus().position == length);
 
         player.play();
-        const auto again = renderBlock (player, 1, 16);
-        CHECK (juce::exactlyEqual (again.getSample (0, 0), audio.getSample (0, 0)));
+        const auto again = renderBlock (player, 1, fadeSamples + 16);
+        CHECK (juce::exactlyEqual (again.getSample (0, fadeSamples), audio.getSample (0, fadeSamples)));
     }
 
     SECTION ("the end is noticed on the block the file finishes in")
@@ -284,18 +287,32 @@ TEST_CASE ("The file player plays once, loops, and stops", "[file input]")
         CHECK (player.isPlaying());
     }
 
-    SECTION ("Stop silences it and goes back to the start")
+    SECTION ("Stop fades smoothly to silence and goes back to the start")
     {
+        const int fadeSamples = juce::jmax (1, juce::roundToInt (48000.0 * InputFilePlayer::transportFadeSeconds));
         player.play();
-        renderBlock (player, 1, 300);
+        const auto preStop = renderBlock (player, 1, fadeSamples + 100);
+        const float lastPreStop = preStop.getSample (0, preStop.getNumSamples() - 1);
         player.stop();
+        CHECK (player.getStatus().position == 0);
+
+        // Fade-out ramps cleanly without a click-sized discontinuity, then exact silence follows.
+        const auto fadeOut = renderBlock (player, 1, fadeSamples + 64);
+        float maxStopStep = std::abs (fadeOut.getSample (0, 0) - lastPreStop);
+        for (int i = 1; i < fadeOut.getNumSamples(); ++i)
+            maxStopStep = juce::jmax (maxStopStep, std::abs (fadeOut.getSample (0, i) - fadeOut.getSample (0, i - 1)));
+        CHECK (maxStopStep < 0.02f);
 
         CHECK (isSilent (renderBlock (player, 1, 64)));
         CHECK (player.getStatus().position == 0);
 
         player.play();
-        const auto block = renderBlock (player, 1, 16);
-        CHECK (juce::exactlyEqual (block.getSample (0, 0), audio.getSample (0, 0)));
+        const auto restarted = renderBlock (player, 1, fadeSamples + 16);
+        float maxRestartStep = std::abs (restarted.getSample (0, 0));
+        for (int i = 1; i < fadeSamples; ++i)
+            maxRestartStep = juce::jmax (maxRestartStep, std::abs (restarted.getSample (0, i) - restarted.getSample (0, i - 1)));
+        CHECK (maxRestartStep < 0.02f);
+        CHECK (juce::exactlyEqual (restarted.getSample (0, fadeSamples), audio.getSample (0, fadeSamples)));
     }
 
     SECTION ("going back to live input stops the file")
@@ -316,8 +333,10 @@ TEST_CASE ("The file player plays once, loops, and stops", "[file input]")
 TEST_CASE ("A file's channels reach the circuit's the way the channel modes would", "[file input]")
 {
     Scratch scratch;
-    const auto stereo = ramp (2, 200);
-    const auto mono = ramp (1, 200);
+    const int fadeSamples = juce::jmax (1, juce::roundToInt (48000.0 * InputFilePlayer::transportFadeSeconds));
+    const int totalSamples = fadeSamples + 200;
+    const auto stereo = ramp (2, totalSamples);
+    const auto mono = ramp (1, totalSamples);
 
     InputFilePlayer player;
     player.prepare (48000.0);
@@ -328,9 +347,9 @@ TEST_CASE ("A file's channels reach the circuit's the way the channel modes woul
         REQUIRE (player.waitUntilLoaded (10000));
         player.play();
 
-        const auto block = renderBlock (player, 2, 200);
+        const auto block = renderBlock (player, 2, totalSamples);
 
-        for (int i = 0; i < 200; ++i)
+        for (int i = fadeSamples; i < totalSamples; ++i)
         {
             REQUIRE (juce::exactlyEqual (block.getSample (0, i), stereo.getSample (0, i)));
             REQUIRE (juce::exactlyEqual (block.getSample (1, i), stereo.getSample (1, i)));
@@ -343,7 +362,7 @@ TEST_CASE ("A file's channels reach the circuit's the way the channel modes woul
         REQUIRE (player.waitUntilLoaded (10000));
         player.play();
 
-        const auto block = renderBlock (player, 1, 200);
+        const auto block = renderBlock (player, 1, totalSamples);
 
         // The ramp's two channels cancel, so the mix averages to zero (taking only the left
         // wouldn't).
@@ -356,14 +375,52 @@ TEST_CASE ("A file's channels reach the circuit's the way the channel modes woul
         REQUIRE (player.waitUntilLoaded (10000));
         player.play();
 
-        const auto block = renderBlock (player, 2, 200);
+        const auto block = renderBlock (player, 2, totalSamples);
 
-        for (int i = 0; i < 200; ++i)
+        for (int i = fadeSamples; i < totalSamples; ++i)
         {
             REQUIRE (juce::exactlyEqual (block.getSample (0, i), mono.getSample (0, i)));
             REQUIRE (juce::exactlyEqual (block.getSample (1, i), mono.getSample (0, i)));
         }
     }
+}
+
+TEST_CASE ("Switching from file playback back to live input crossfades without clicking", "[file input]")
+{
+    Scratch scratch;
+    const int fadeSamples = juce::jmax (1, juce::roundToInt (48000.0 * InputFilePlayer::transportFadeSeconds));
+
+    juce::AudioBuffer<float> fileAudio (1, fadeSamples * 6);
+    for (int i = 0; i < fileAudio.getNumSamples(); ++i)
+        fileAudio.setSample (0, i, 0.5f);
+
+    InputFilePlayer player;
+    player.prepare (48000.0);
+    player.load (writeWav (scratch / "dc.wav", fileAudio, 48000.0));
+    REQUIRE (player.waitUntilLoaded (10000));
+
+    // Reach full steady-state playback at +0.5.
+    player.play();
+    const auto steady = renderBlock (player, 1, fadeSamples + 64);
+    const float lastFileSample = steady.getSample (0, steady.getNumSamples() - 1);
+    REQUIRE (juce::exactlyEqual (lastFileSample, 0.5f));
+
+    // Switch back to live input carrying -0.5: an uncrossfaded cut would jump by 1.0 in one sample.
+    player.setFileMode (false);
+    juce::AudioBuffer<float> live (1, fadeSamples + 64);
+    for (int i = 0; i < live.getNumSamples(); ++i)
+        live.setSample (0, i, -0.5f);
+
+    float* ptrs[] = { live.getWritePointer (0) };
+    const bool replaced = player.render (ptrs, 1, live.getNumSamples());
+    CHECK_FALSE (replaced);
+
+    float maxStep = std::abs (live.getSample (0, 0) - lastFileSample);
+    for (int i = 1; i < live.getNumSamples(); ++i)
+        maxStep = juce::jmax (maxStep, std::abs (live.getSample (0, i) - live.getSample (0, i - 1)));
+
+    CHECK (maxStep < 0.02f);
+    CHECK (juce::exactlyEqual (live.getSample (0, live.getNumSamples() - 1), -0.5f));
 }
 
 TEST_CASE ("A file that will not load leaves the last one playing and says why", "[file input]")
@@ -492,9 +549,10 @@ TEST_CASE ("The plugin plays the file in place of its input, and bypass gives th
         }
     }
 
-    SECTION ("playing, bypassed: the file comes out bit for bit")
+    SECTION ("playing, bypassed: after fade-in the file comes out bit for bit")
     {
         REQUIRE (plugin.getLatencySamples() == 0);
+        const int fadeSamples = juce::jmax (1, juce::roundToInt (48000.0 * InputFilePlayer::transportFadeSeconds));
         player.play();
 
         for (int b = 0; b < 8; ++b)
@@ -504,7 +562,8 @@ TEST_CASE ("The plugin plays the file in place of its input, and bypass gives th
 
             for (int c = 0; c < 2; ++c)
                 for (int i = 0; i < 512; ++i)
-                    REQUIRE (juce::exactlyEqual (buffer.getSample (c, i), take.getSample (c, b * 512 + i)));
+                    if (b * 512 + i >= fadeSamples)
+                        REQUIRE (juce::exactlyEqual (buffer.getSample (c, i), take.getSample (c, b * 512 + i)));
         }
 
         CHECK_FALSE (player.isPlaying());

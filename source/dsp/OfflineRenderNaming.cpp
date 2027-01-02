@@ -125,16 +125,17 @@ namespace OfflineRender
         const auto& spec = formatSpec(format);
         const auto base = Detail::truncateStemToMaxBytes(Detail::sanitiseReadablePart(rawStem));
         const auto safeBase = base.isNotEmpty() ? base : juce::String("Celine");
-
-        juce::String candidate = safeBase + spec.extension;
-        int suffix = 2;
-        while (usedNamesLower.count(candidate.toLowerCase()) > 0)
-            candidate = safeBase + " (" + juce::String(suffix++) + ")" + spec.extension;
-
-        usedNamesLower.insert(candidate.toLowerCase());
         const auto dir = outputDirectory != juce::File{}
                              ? outputDirectory
                              : juce::File::getCurrentWorkingDirectory();
+
+        juce::String candidate = safeBase + spec.extension;
+        int suffix = 2;
+        while (usedNamesLower.count(candidate.toLowerCase()) > 0
+               || dir.getChildFile(candidate).exists())
+            candidate = safeBase + " (" + juce::String(suffix++) + ")" + spec.extension;
+
+        usedNamesLower.insert(candidate.toLowerCase());
         return dir.getChildFile(candidate);
     }
 
@@ -159,7 +160,8 @@ namespace OfflineRender
 
         juce::String candidate = safeBase + spec.extension;
         int suffix = 2;
-        while (usedNamesLower.count(candidate.toLowerCase()) > 0)
+        while (usedNamesLower.count(candidate.toLowerCase()) > 0
+               || dir.getChildFile(candidate).exists())
             candidate = safeBase + "_" + juce::String(suffix++) + spec.extension;
 
         usedNamesLower.insert(candidate.toLowerCase());

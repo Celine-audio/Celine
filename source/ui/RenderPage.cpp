@@ -2942,12 +2942,10 @@ namespace Celine
     {
         const int idx = processorRef.renderState.selectedOutputIndex;
         if (idx >= 0 && idx < static_cast<int> (plannedEntries.size()))
-            if (const auto& r = plannedEntries[static_cast<size_t> (idx)].result; r != nullptr)
-                return r;
+            return plannedEntries[static_cast<size_t> (idx)].result;
 
-        for (const auto& entry : plannedEntries)
-            if (entry.result != nullptr && entry.result->ok())
-                return entry.result;
+        if (! plannedEntries.empty())
+            return nullptr;
 
         return processorRef.renderState.lastResult;
     }
@@ -3465,6 +3463,8 @@ namespace Celine
         std::set<juce::String> usedNames;
         if (directory == source->file.getParentDirectory())
             usedNames.insert (source->file.getFileName().toLowerCase());
+        for (const auto& existing : directory.findChildFiles (juce::File::findFilesAndDirectories, false))
+            usedNames.insert (existing.getFileName().toLowerCase());
         for (const auto& entry : plannedEntries)
         {
             activeRunToRow.push_back (entry.sourceRowIndex);

@@ -53,7 +53,10 @@ public:
     /** The processor replaced the schematic (preset load or session restore). */
     void schematicChangedExternally();
 
-    /** Loads a .celsch through the processor. Every preset load goes through here. */
+    /** Loads a .celsch through the processor. Every preset load goes through here.
+        Returns false if the file was rejected or if the loaded schematic failed to build
+        (in the latter case the sheet is still opened so the user can inspect and fix it,
+        and the console displays the build failure diagnostics). */
     bool loadPresetFile (const juce::File& file);
 
     /** Where a circuit chosen in the save dialog is written: the name with ".celsch" added
@@ -190,13 +193,16 @@ private:
     juce::BorderSize<int> benchFraming() const;
 
     /** The circuit's controls changed: both strips, the band's and the amp head's. */
-    void refreshControls();
+    void refreshControls (bool forceAdoptFromSchematic = false);
 
     /** What the amp head's plate says: the preset's name and what it is. */
     void refreshPlayName();
 
-    void rebuildCircuit();
-    void applyBuildResult (const SchematicModel::BuildResult& result, const juce::String& successOverride = {});
+    void rebuildCircuit (bool forceAdoptFromSchematic = false);
+    void applyBuildResult (const SchematicModel::BuildResult& result,
+                           const juce::String& successOverride = {},
+                           bool forceAdoptFromSchematic = false);
+    void applyLoadedDocumentStatus (const juce::String& fileName);
     void applyConsoleWorkflowVisibility();
     void markPending();
     /** A strip control moved: update the parts it works, and redraw. */

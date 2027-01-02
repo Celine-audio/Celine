@@ -1,13 +1,19 @@
 #include "helpers/test_helpers.h"
 
+#include <PluginEditor.h>
 #include <PluginProcessor.h>
 #include <Schematic/ExampleSchematics.h>
+#include <ui/EditorPanels.h>
+#include <ui/PlayPage.h>
+#include <ui/WorkflowTabs.h>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <juce_audio_formats/juce_audio_formats.h>
 
 #include <atomic>
 #include <cmath>
+#include <functional>
+#include <numbers>
 #include <thread>
 
 namespace
@@ -421,4 +427,307 @@ TEST_CASE ("PartitionedConvolver mid-frame discardHistory clears pending history
     silence.clear();
     convolver.process (silence);
     CHECK (silence.getMagnitude (0, 256) == 0.0f);
+}
+
+TEST_CASE ("Replacing a loaded cabinet at the same path with invalid data clears the old IR and reports an error", "[cab]")
+{
+    const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                            .getChildFile ("celine-cab-samepath-" + juce::Uuid().toString());
+    REQUIRE (folder.createDirectory());
+
+    const auto ir = writeImpulse (folder, "cab.wav", 2048);
+    const auto origSize = ir.getSize();
+    REQUIRE (origSize > 0);
+
+    PluginProcessor plugin;
+    plugin.prepareToPlay (48000.0, 512);
+
+    auto* output = findOutput (plugin.getSchematic());
+    REQUIRE (output != nullptr);
+
+    output->cabEnabled = true;
+    output->cabFile = ir.getFullPathName();
+    REQUIRE (plugin.refreshCabinet().isEmpty());
+    REQUIRE (plugin.getCabinetLength() == 2048);
+
+    // Overwrite the exact same file path with invalid data of the exact same byte length.
+    juce::MemoryBlock garbage (static_cast<size_t> (origSize), true);
+    std::memset (garbage.getData(), 'X', garbage.getSize());
+    REQUIRE (ir.replaceWithData (garbage.getData(), garbage.getSize()));
+
+    const auto problem = plugin.refreshCabinet();
+    CHECK (problem.isNotEmpty());
+    CHECK (plugin.getCabinetLength() == 0);
+
+    folder.deleteRecursively();
+}
+
+TEST_CASE ("Invalid cabinet selected through PLAY surfaces an error in the console and on return to DESIGN", "[cab][ui][plugin]")
+{
+    const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                            .getChildFile ("celine-cab-play-err-" + juce::Uuid().toString());
+    REQUIRE (folder.createDirectory());
+    const auto badIr = folder.getChildFile ("corrupt.wav");
+    REQUIRE (badIr.replaceWithText ("definitely not a wav file"));
+
+    runWithinPluginEditor ([&] (PluginProcessor& plugin)
+    {
+        auto* editor = plugin.getActiveEditor();
+        REQUIRE (editor != nullptr);
+        editor->setSize (1280, 840);
+
+        Celine::WorkflowTabs* tabs = nullptr;
+        Celine::PlayPage* playPage = nullptr;
+        Celine::MessageConsole* console = nullptr;
+        std::function<void (juce::Component&)> walk = [&] (juce::Component& c)
+        {
+            if (auto* t = dynamic_cast<Celine::WorkflowTabs*> (&c)) tabs = t;
+            if (auto* p = dynamic_cast<Celine::PlayPage*> (&c)) playPage = p;
+            if (auto* cn = dynamic_cast<Celine::MessageConsole*> (&c)) console = cn;
+            for (auto* child : c.getChildren()) walk (*child);
+        };
+        walk (*editor);
+
+        REQUIRE (tabs != nullptr);
+        REQUIRE (playPage != nullptr);
+        REQUIRE (console != nullptr);
+
+        tabs->setWorkflow (Celine::Workflow::play, juce::sendNotificationSync);
+        REQUIRE (playPage->isVisible());
+
+        auto* output = findOutput (plugin.getSchematic());
+        REQUIRE (output != nullptr);
+        output->cabFile = badIr.getFullPathName();
+        output->cabEnabled = true;
+
+        REQUIRE (playPage->onCabinetChanged != nullptr);
+        playPage->onCabinetChanged();
+
+        CHECK (console->hasProblems());
+
+        // Returning to DESIGN must show the error console instead of leaving it hidden.
+        tabs->setWorkflow (Celine::Workflow::design, juce::sendNotificationSync);
+        CHECK (console->isVisible());
+        CHECK (console->hasProblems());
+    });
+
+    folder.deleteRecursively();
+}
+
+TEST_CASE ("Toggling the PLAY cabinet on and off crossfades cleanly without clicks", "[cab]")
+{
+    const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                            .getChildFile ("celine-cab-click-" + juce::Uuid().toString());
+    REQUIRE (folder.createDirectory());
+
+    // Build an inverting unity-gain delta IR (-1.0 at sample 0) so dry and wet have identical
+    // steady-state amplitude & slope, while an uncrossfaded switch between +s and -s would
+    // jump by 2*s (>50x normal 100 Hz step) without a fade.
+    const auto irFile = folder.getChildFile ("invert.wav");
+    {
+        juce::AudioBuffer<float> ir (1, 1024);
+        ir.clear();
+        ir.setSample (0, 0, -1.0f);
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> stream (irFile.createOutputStream());
+        REQUIRE (stream != nullptr);
+        auto writer = wav.createWriterFor (stream,
+                                           juce::AudioFormatWriterOptions{}
+                                               .withSampleRate (48000.0)
+                                               .withNumChannels (1)
+                                               .withBitsPerSample (32)
+                                               .withSampleFormat (juce::AudioFormatWriterOptions::SampleFormat::floatingPoint));
+        REQUIRE (writer != nullptr);
+        REQUIRE (writer->writeFromAudioSampleBuffer (ir, 0, ir.getNumSamples()));
+    }
+
+    PluginProcessor plugin;
+    constexpr double rate = 48000.0;
+    constexpr int blockSize = 512;
+    plugin.prepareToPlay (rate, blockSize);
+
+    auto* output = findOutput (plugin.getSchematic());
+    REQUIRE (output != nullptr);
+    output->cabFile = irFile.getFullPathName();
+    output->cabEnabled = true;
+    REQUIRE (plugin.refreshCabinet().isEmpty());
+
+    juce::MidiBuffer midi;
+    int phase = 0;
+    auto runSineBlock = [&] ()
+    {
+        juce::AudioBuffer<float> buf (2, blockSize);
+        for (int i = 0; i < blockSize; ++i)
+        {
+            const float s = 0.25f * std::sin (2.0f * std::numbers::pi_v<float> * 100.0f
+                                              * static_cast<float> (phase++) / static_cast<float> (rate));
+            buf.setSample (0, i, s);
+            buf.setSample (1, i, s);
+        }
+        plugin.processBlock (buf, midi);
+        return buf;
+    };
+
+    // Prime steady state with cabinet OFF first to measure the full-scale dry step,
+    // since CabinetIrLoader RMS-normalises a delta IR to 0.125x gain.
+    output->cabEnabled = false;
+    REQUIRE (plugin.refreshCabinet().isEmpty());
+    juce::AudioBuffer<float> steadyDry;
+    for (int b = 0; b < 4; ++b)
+        steadyDry = runSineBlock();
+
+    float dryMaxStep = 0.0f;
+    for (int i = 1; i < blockSize; ++i)
+        dryMaxStep = juce::jmax (dryMaxStep, std::abs (steadyDry.getSample (0, i) - steadyDry.getSample (0, i - 1)));
+    REQUIRE (dryMaxStep > 1.0e-4f);
+
+    // Engage cabinet and prime steady state with cabinet ON.
+    output->cabEnabled = true;
+    REQUIRE (plugin.refreshCabinet().isEmpty());
+    juce::AudioBuffer<float> steady;
+    for (int b = 0; b < 4; ++b)
+        steady = runSineBlock();
+
+    float wetMaxStep = 0.0f;
+    for (int i = 1; i < blockSize; ++i)
+        wetMaxStep = juce::jmax (wetMaxStep, std::abs (steady.getSample (0, i) - steady.getSample (0, i - 1)));
+    const float baselineMaxStep = juce::jmax (dryMaxStep, wetMaxStep);
+
+    // Disengage cabinet mid-stream and check transition smoothness.
+    float prev = steady.getSample (0, blockSize - 1);
+    output->cabEnabled = false;
+    REQUIRE (plugin.refreshCabinet().isEmpty());
+
+    float offMaxStep = 0.0f;
+    for (int b = 0; b < 2; ++b)
+    {
+        const auto blk = runSineBlock();
+        for (int i = 0; i < blockSize; ++i)
+        {
+            const float cur = blk.getSample (0, i);
+            offMaxStep = juce::jmax (offMaxStep, std::abs (cur - prev));
+            prev = cur;
+        }
+    }
+    CHECK (offMaxStep < baselineMaxStep * 2.0f);
+
+    // Re-engage cabinet mid-stream and check transition smoothness.
+    output->cabEnabled = true;
+    REQUIRE (plugin.refreshCabinet().isEmpty());
+
+    float onMaxStep = 0.0f;
+    for (int b = 0; b < 2; ++b)
+    {
+        const auto blk = runSineBlock();
+        for (int i = 0; i < blockSize; ++i)
+        {
+            const float cur = blk.getSample (0, i);
+            onMaxStep = juce::jmax (onMaxStep, std::abs (cur - prev));
+            prev = cur;
+        }
+    }
+    CHECK (onMaxStep < baselineMaxStep * 2.0f);
+
+    folder.deleteRecursively();
+}
+
+TEST_CASE ("Narrow-band IR smoothing preserves low-frequency energy below one FFT bin width", "[cab][ui]")
+{
+    constexpr double rate = 48000.0;
+    constexpr int numSamples = 4096;
+    std::vector<float> tone (numSamples, 0.0f);
+
+    // 50 Hz sine tone: at 50 Hz a 1/12-octave band is ~2.9 Hz wide, narrower than the ~5.86 Hz
+    // FFT bin spacing of an 8192-point FFT. Fractional-bin integration must preserve the tone's
+    // energy instead of collapsing to -300+ dB.
+    for (int i = 0; i < numSamples; ++i)
+        tone[static_cast<size_t> (i)] = std::sin (2.0f * std::numbers::pi_v<float> * 50.0f
+                                                  * static_cast<float> (i) / static_cast<float> (rate));
+
+    const auto analysis = Celine::PlayPage::analyseImpulseResponse (tone.data(), numSamples, rate);
+    REQUIRE_FALSE (analysis.silent);
+    REQUIRE (analysis.frequencies.size() == analysis.levelsDb.size());
+    REQUIRE (! analysis.frequencies.empty());
+
+    // Find the display point closest to 50 Hz.
+    size_t nearest = 0;
+    float bestDiff = std::abs (analysis.frequencies[0] - 50.0f);
+    for (size_t i = 1; i < analysis.frequencies.size(); ++i)
+    {
+        const float d = std::abs (analysis.frequencies[i] - 50.0f);
+        if (d < bestDiff)
+        {
+            bestDiff = d;
+            nearest = i;
+        }
+    }
+
+    CHECK (analysis.levelsDb[nearest] > -6.0f);
+    CHECK (analysis.peakHz == Catch::Approx (50.0f).margin (8.0f));
+}
+
+TEST_CASE ("PLAY IR analysis handles FLT_MAX and DC-only impulses safely and tracks same-path revision", "[cab][ui]")
+{
+    // 1. FLT_MAX / non-finite samples in a 32-bit float IR must never overflow FFT to Inf/NaN.
+    {
+        std::vector<float> extreme (2048, 0.0f);
+        extreme[0] = std::numeric_limits<float>::max();
+        extreme[1] = std::numeric_limits<float>::quiet_NaN();
+        extreme[2] = std::numeric_limits<float>::infinity();
+        extreme[3] = -std::numeric_limits<float>::max() * 0.5f;
+
+        const auto analysis = Celine::PlayPage::analyseImpulseResponse (extreme.data(), static_cast<int> (extreme.size()), 48000.0);
+        CHECK_FALSE (analysis.silent);
+        REQUIRE_FALSE (analysis.levelsDb.empty());
+        for (const float db : analysis.levelsDb)
+            REQUIRE (std::isfinite (db));
+    }
+
+    // 2. A pure DC IR spanning the full FFT window has zero AC energy in 20 Hz - 20 kHz and
+    //    must be marked silent instead of normalising -240 dB to a flat 0 dB curve.
+    {
+        std::vector<float> dc (32768, 0.5f);
+        const auto analysis = Celine::PlayPage::analyseImpulseResponse (dc.data(), static_cast<int> (dc.size()), 48000.0);
+        CHECK (analysis.silent);
+        CHECK (analysis.levelsDb.empty());
+    }
+
+    // 3. Replacing a valid IR at the same path increments getCabinetRevision() even at identical size.
+    {
+        const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                .getChildFile ("celine-cab-rev-" + juce::Uuid().toString());
+        REQUIRE (folder.createDirectory());
+
+        const auto ir = writeImpulse (folder, "same.wav", 1024);
+        PluginProcessor plugin;
+        plugin.prepareToPlay (48000.0, 512);
+        auto* output = findOutput (plugin.getSchematic());
+        REQUIRE (output != nullptr);
+        output->cabEnabled = true;
+        output->cabFile = ir.getFullPathName();
+        REQUIRE (plugin.refreshCabinet().isEmpty());
+        const auto rev1 = plugin.getCabinetRevision();
+
+        // Overwrite with a different valid IR of the exact same length (1024 samples).
+        juce::AudioBuffer<float> alt (1, 1024);
+        alt.clear();
+        alt.setSample (0, 0, 1.0f);
+        alt.setSample (0, 16, -0.5f);
+        {
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> stream (ir.createOutputStream());
+            REQUIRE (stream != nullptr);
+            auto writer = wav.createWriterFor (stream,
+                                               juce::AudioFormatWriterOptions{}
+                                                   .withSampleRate (48000.0)
+                                                   .withNumChannels (1)
+                                                   .withBitsPerSample (24));
+            REQUIRE (writer != nullptr);
+            REQUIRE (writer->writeFromAudioSampleBuffer (alt, 0, alt.getNumSamples()));
+        }
+
+        REQUIRE (plugin.refreshCabinet().isEmpty());
+        CHECK (plugin.getCabinetRevision() > rev1);
+        folder.deleteRecursively();
+    }
 }

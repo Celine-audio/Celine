@@ -76,9 +76,17 @@ namespace SchematicModel
         const SpiceParameter* findInvalidValue() const { return findInvalidSpiceValue(type, parameters); }
 
         /** Deterministic 16-char hex hash of the model's simulation identity (`type`, `kind`,
-            and parameters). Used to detect when a sheet's embedded copy differs from the
-            library's version of the same id. */
+            and exact IEEE-754 parameter bits). Used to detect when a sheet's embedded copy
+            differs from the library's version of the same id. */
         juce::String contentHash() const;
+
+        /** Legacy 15-digit decimal hash used by sheets saved before exact IEEE-754 hashing.
+            Retained solely so older `.celsch` files still match their embedded `modelHash`. */
+        juce::String legacyContentHash() const;
+
+        /** Exact simulation identity match (`type`, `kind`, and all canonical parameter values,
+            normalising `-0.0` to `+0.0` and filling omitted known parameters with defaults). */
+        bool sameSimulationAs(const UserModel& other) const;
 
         /** Everything but the id the same. */
         bool sameAs(const UserModel& other) const;

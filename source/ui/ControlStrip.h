@@ -90,8 +90,11 @@ namespace Celine
 
         explicit ControlStrip(PluginProcessor& processor, Style style = Style::band);
 
-        /** Rebuilds from the processor's current live controls. */
-        void refresh();
+        /** Rebuilds from the processor's current live controls. When `forceAdoptFromSchematic`
+            is true (for a newly loaded factory preset or blank sheet), every control's parameter
+            adopts the newly drawn part's position even if the new sheet happens to reuse the same
+            element ids as the previous one. */
+        void refresh(bool forceAdoptFromSchematic = false);
 
         /** Pushes a part's position to the control that works it. */
         void pushPositionFor(int elementId);

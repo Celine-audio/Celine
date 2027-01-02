@@ -745,3 +745,55 @@ TEST_CASE("SExpr::parse rejects excessive nesting and leading top-level atoms", 
     CHECK(mixed->numberAt(1, -7.5) == Catch::Approx(-7.5));
     CHECK(mixed->numberAt(2, -7.5) == Catch::Approx(42.5));
 }
+
+TEST_CASE("writeKiCadProject rejects invalid names without overwriting fallback files and rolls back on failure", "[kicad]")
+{
+    const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                            .getChildFile("celine-kicad-safe-" + juce::Uuid().toString());
+    REQUIRE(folder.createDirectory());
+
+    Schematic sheet;
+    Examples::load(sheet, 0);
+
+    // 1. Invalid / unsanitisable project names must fail instead of falling back to "schematic".
+    const auto sentinel = folder.getChildFile("schematic.kicad_sch");
+    REQUIRE(sentinel.replaceWithText("DO_NOT_OVERWRITE"));
+
+    for (const auto* badName : {"", "   ", "...", "..", ".", "a/b", "a:b", " leading"})
+    {
+        INFO("badName: " << badName);
+        juce::StringArray warnings;
+        const auto res = Interchange::writeKiCadProject(sheet, folder, badName, warnings);
+        CHECK(res.failed());
+        CHECK(sentinel.loadFileAsString() == "DO_NOT_OVERWRITE");
+    }
+
+    // 2. If writing the .kicad_pro file is blocked (e.g., destination is a directory),
+    //    existing .kicad_sch must remain untouched and no partial project may be created.
+    const auto existingSch = folder.getChildFile("demo.kicad_sch");
+    REQUIRE(existingSch.replaceWithText("OLD_SCHEMATIC"));
+    const auto blockedPro = folder.getChildFile("demo.kicad_pro");
+    REQUIRE(blockedPro.createDirectory());
+
+    {
+        juce::StringArray warnings;
+        const auto res = Interchange::writeKiCadProject(sheet, folder, "demo", warnings);
+        CHECK(res.failed());
+        CHECK(existingSch.loadFileAsString() == "OLD_SCHEMATIC");
+        CHECK_FALSE(folder.getChildFile("fp-lib-table").exists());
+    }
+
+    // 3. If a brand-new export fails because Celine.pretty is blocked by a regular file,
+    //    neither fresh.kicad_sch nor fresh.kicad_pro may be left behind.
+    const auto prettyBlocker = folder.getChildFile(juce::String(Interchange::celineFootprintLibrary) + ".pretty");
+    REQUIRE(prettyBlocker.replaceWithText("NOT_A_DIRECTORY"));
+    {
+        juce::StringArray warnings;
+        const auto res = Interchange::writeKiCadProject(sheet, folder, "fresh", warnings);
+        CHECK(res.failed());
+        CHECK_FALSE(folder.getChildFile("fresh.kicad_sch").exists());
+        CHECK_FALSE(folder.getChildFile("fresh.kicad_pro").exists());
+    }
+
+    folder.deleteRecursively();
+}

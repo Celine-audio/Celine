@@ -2587,39 +2587,166 @@ namespace Interchange
     juce::Result writeKiCadProject(const Schematic& sheet, const juce::File& folder, const juce::String& name,
                                    juce::StringArray& warnings)
     {
-        if (! folder.createDirectory())
+        // Reject names that would require sanitisation or fallback to a different basename:
+        // silently writing "schematic.kicad_sch" bypasses the user's overwrite choice and
+        // can clobber an unrelated project in the same folder.
+        const auto trimmed = name.trim();
+        bool hasControlChar = false;
+        for (int i = 0; i < name.length(); ++i)
+            if (name[i] < 0x20)
+                hasControlChar = true;
+
+        if (trimmed.isEmpty() || name != trimmed || hasControlChar
+            || juce::File::createLegalFileName(trimmed) != trimmed
+            || trimmed.containsOnly("."))
+        {
+            return juce::Result::fail("Invalid KiCad project name \"" + name + "\". Choose a valid filename.");
+        }
+
+        if (folder == juce::File{} || folder.existsAsFile())
             return juce::Result::fail("Could not create " + folder.getFullPathName());
 
-        const auto legal = juce::File::createLegalFileName(name).trim();
-        const bool onlyDots = legal.containsOnly(".");
-        const auto safeName = (legal.isNotEmpty() && ! onlyDots) ? legal : juce::String("schematic");
-
-        const auto project = toKiCadProject(sheet, safeName);
+        const auto project = toKiCadProject(sheet, trimmed);
         warnings = project.warnings;
 
-        if (! folder.getChildFile(safeName + ".kicad_sch").replaceWithText(project.schematic, false, false, "\n"))
-            return juce::Result::fail("Could not write " + safeName + ".kicad_sch");
+        struct PendingWrite
+        {
+            juce::File target;
+            juce::String content;
+            std::unique_ptr<juce::TemporaryFile> staged;
+            juce::File backup;
+            bool existedBefore = false;
+            bool committed = false;
+        };
 
-        if (! folder.getChildFile(safeName + ".kicad_pro").replaceWithText(project.project, false, false, "\n"))
-            return juce::Result::fail("Could not write " + safeName + ".kicad_pro");
+        std::vector<PendingWrite> writes;
+        writes.push_back({ folder.getChildFile(trimmed + ".kicad_sch"), project.schematic, {}, {}, false, false });
+        writes.push_back({ folder.getChildFile(trimmed + ".kicad_pro"), project.project, {}, {}, false, false });
 
-        // Céline's own footprints, in a library beside the project that the project's own
-        // footprint table names, so KiCad finds them wherever the folder is moved.
+        const auto library = folder.getChildFile(celineFootprintLibrary + ".pretty");
         if (! project.footprints.empty())
         {
-            const auto library = folder.getChildFile(celineFootprintLibrary + ".pretty");
-
-            if (! library.createDirectory())
+            if (library.existsAsFile())
                 return juce::Result::fail("Could not create " + library.getFullPathName());
 
             for (const auto& [file, text] : project.footprints)
-                if (! library.getChildFile(file).replaceWithText(text, false, false, "\n"))
-                    return juce::Result::fail("Could not write " + file);
+                writes.push_back({ library.getChildFile(file), text, {}, {}, false, false });
 
-            if (! folder.getChildFile("fp-lib-table").replaceWithText(project.footprintTable, false, false, "\n"))
-                return juce::Result::fail("Could not write fp-lib-table");
+            writes.push_back({ folder.getChildFile("fp-lib-table"), project.footprintTable, {}, {}, false, false });
         }
 
+        // Pre-flight check: refuse before creating directories or modifying any file if a
+        // destination path is blocked by a directory.
+        for (const auto& w : writes)
+            if (w.target.isDirectory())
+                return juce::Result::fail("Could not write " + w.target.getFileName());
+
+        const bool folderExistedBefore = folder.exists();
+        const bool libraryExistedBefore = ! project.footprints.empty() && library.exists();
+
+        auto cleanupEmptyCreatedDirs = [&]
+        {
+            if (! project.footprints.empty() && ! libraryExistedBefore && library.isDirectory()
+                && library.findChildFiles(juce::File::findFilesAndDirectories, false).isEmpty())
+                library.deleteFile();
+
+            if (! folderExistedBefore && folder.isDirectory()
+                && folder.findChildFiles(juce::File::findFilesAndDirectories, false).isEmpty())
+                folder.deleteFile();
+        };
+
+        if (! folder.createDirectory())
+            return juce::Result::fail("Could not create " + folder.getFullPathName());
+
+        if (! project.footprints.empty() && ! library.createDirectory())
+        {
+            cleanupEmptyCreatedDirs();
+            return juce::Result::fail("Could not create " + library.getFullPathName());
+        }
+
+        // Phase 1: Stage every file completely into sibling temporaries before touching any
+        // real destination file so an early write failure leaves the folder untouched.
+        for (auto& w : writes)
+        {
+            w.staged = std::make_unique<juce::TemporaryFile>(w.target);
+            std::unique_ptr<juce::FileOutputStream> stream(w.staged->getFile().createOutputStream());
+            if (stream == nullptr || ! stream->writeText(w.content, false, false, "\n"))
+            {
+                stream.reset();
+                writes.clear();
+                cleanupEmptyCreatedDirs();
+                return juce::Result::fail("Could not write " + w.target.getFileName());
+            }
+            stream->flush();
+            if (stream->getStatus().failed())
+            {
+                stream.reset();
+                writes.clear();
+                cleanupEmptyCreatedDirs();
+                return juce::Result::fail("Could not write " + w.target.getFileName());
+            }
+        }
+
+        // Phase 2: Snapshot any pre-existing destination files so Phase 3 can roll back
+        // atomically if any individual replacement fails (e.g. locked file or permissions).
+        auto deleteAllBackups = [&]
+        {
+            for (auto& w : writes)
+                if (w.backup != juce::File{} && w.backup.existsAsFile())
+                    w.backup.deleteFile();
+        };
+
+        for (auto& w : writes)
+        {
+            if (! w.target.existsAsFile())
+                continue;
+
+            w.existedBefore = true;
+            w.backup = w.target.getParentDirectory().getChildFile(
+                ".celine-kicad-bak-" + juce::Uuid().toString());
+            if (! w.target.copyFileTo(w.backup))
+            {
+                deleteAllBackups();
+                writes.clear();
+                cleanupEmptyCreatedDirs();
+                return juce::Result::fail("Could not write " + w.target.getFileName());
+            }
+        }
+
+        // Phase 3: Commit all staged files; on any failure, restore pre-existing files from
+        // backups and remove any newly created files so no partial project is left behind.
+        for (auto& w : writes)
+        {
+            if (! w.staged->overwriteTargetFileWithTemporary())
+            {
+                const auto failedName = w.target.getFileName();
+                for (auto& done : writes)
+                {
+                    if (! done.committed)
+                        continue;
+
+                    if (done.existedBefore && done.backup.existsAsFile())
+                    {
+                        if (! done.backup.moveFileTo(done.target))
+                            done.backup.copyFileTo(done.target);
+                    }
+                    else if (! done.existedBefore && done.target.existsAsFile())
+                    {
+                        done.target.deleteFile();
+                    }
+                }
+
+                deleteAllBackups();
+                writes.clear();
+                cleanupEmptyCreatedDirs();
+                return juce::Result::fail("Could not write " + failedName);
+            }
+
+            w.committed = true;
+        }
+
+        // Phase 4: All files committed cleanly; remove backups.
+        deleteAllBackups();
         return juce::Result::ok();
     }
 } // namespace Interchange

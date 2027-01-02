@@ -2,6 +2,7 @@
 
 #include "Lean.h"
 #include "PluginLookAndFeel.h"
+#include <CelineEngine/Components/Finite.h>
 #include <CelineUI/Theme.h>
 #include <juce_dsp/juce_dsp.h>
 
@@ -43,34 +44,31 @@ namespace Celine
             return juce::String(juce::roundToInt(hz)) + " Hz";
         }
 
-        /** Fractional-bin power average over [bLo, bHi] so low frequencies stay smooth
-            without polygonal stair-stepping while high frequencies stay O(1) via prefix sums. */
+        /** Exact fractional-bin power average over [bLo, bHi] with each DFT bin k spanning
+            [k - 0.5, k + 0.5), so narrow low-frequency bands never erase bin energy while
+            wide high-frequency bands stay O(1) via prefix sums. */
         double averageBandPower(const std::vector<double>& power, const std::vector<double>& prefix,
                                 double bLo, double bHi) noexcept
         {
-            const int maxBin = static_cast<int>(power.size()) - 1;
-            bLo = juce::jlimit(0.0, static_cast<double>(maxBin), bLo);
-            bHi = juce::jlimit(bLo, static_cast<double>(maxBin), bHi);
-            const double span = bHi - bLo;
+            const int bins = static_cast<int>(power.size());
+            if (bins <= 0)
+                return 0.0;
 
-            if (span <= 1.0)
-            {
-                const double mid = 0.5 * (bLo + bHi);
-                const int i0 = juce::jlimit(0, maxBin, static_cast<int>(std::floor(mid)));
-                const int i1 = juce::jmin(maxBin, i0 + 1);
-                const double frac = mid - static_cast<double>(i0);
-                return power[static_cast<size_t>(i0)] * (1.0 - frac) + power[static_cast<size_t>(i1)] * frac;
-            }
+            const double uLo = juce::jlimit(0.0, static_cast<double>(bins), bLo + 0.5);
+            const double uHi = juce::jlimit(uLo, static_cast<double>(bins), bHi + 0.5);
+            const double span = uHi - uLo;
 
-            const int iLo = juce::jlimit(0, maxBin, static_cast<int>(std::floor(bLo)));
-            const int iHi = juce::jlimit(iLo, maxBin, static_cast<int>(std::floor(bHi)));
+            const int iLo = juce::jlimit(0, bins - 1, static_cast<int>(std::floor(uLo)));
+            const int iHi = juce::jlimit(iLo, bins - 1, static_cast<int>(std::floor(uHi)));
 
-            if (iLo == iHi)
+            if (iLo == iHi || span <= 1.0e-12)
                 return power[static_cast<size_t>(iLo)];
 
-            const double leftPart = (static_cast<double>(iLo + 1) - bLo) * power[static_cast<size_t>(iLo)];
-            const double rightPart = (bHi - static_cast<double>(iHi)) * power[static_cast<size_t>(iHi)];
-            const double middle = iHi > iLo + 1 ? (prefix[static_cast<size_t>(iHi)] - prefix[static_cast<size_t>(iLo + 1)]) : 0.0;
+            const double leftPart = (static_cast<double>(iLo + 1) - uLo) * power[static_cast<size_t>(iLo)];
+            const double rightPart = (uHi - static_cast<double>(iHi)) * power[static_cast<size_t>(iHi)];
+            const double middle = iHi > iLo + 1
+                                      ? (prefix[static_cast<size_t>(iHi)] - prefix[static_cast<size_t>(iLo + 1)])
+                                      : 0.0;
             return (leftPart + middle + rightPart) / span;
         }
     } // namespace
@@ -93,18 +91,25 @@ namespace Celine
         constexpr int size = 1 << order;
         const int length = juce::jmin(numSamples, size);
 
-        float peak = 0.0f;
+        // Scan finite samples only and normalise before the FFT so extreme IEEE-float values
+        // (e.g. FLT_MAX) never overflow into Inf/NaN inside the FFT or power spectrum.
+        double peak = 0.0;
         for (int i = 0; i < length; ++i)
-            peak = juce::jmax(peak, std::abs(samples[i]));
+            if (CircuitComponents::Finite::isFinite(samples[i]))
+                peak = juce::jmax(peak, std::abs(static_cast<double>(samples[i])));
 
-        if (peak <= 1.0e-12f)
+        if (! CircuitComponents::Finite::isFinite(peak) || peak <= 1.0e-12)
         {
             result.silent = true;
             return result;
         }
 
+        const double invPeak = 1.0 / peak;
         std::vector<float> data(static_cast<size_t>(2 * size), 0.0f);
-        std::copy(samples, samples + length, data.begin());
+        for (int i = 0; i < length; ++i)
+            if (CircuitComponents::Finite::isFinite(samples[i]))
+                data[static_cast<size_t>(i)] = static_cast<float>(static_cast<double>(samples[i]) * invPeak);
+
         juce::dsp::FFT(order).performFrequencyOnlyForwardTransform(data.data(), true);
 
         constexpr int bins = size / 2 + 1;
@@ -113,7 +118,9 @@ namespace Celine
 
         for (int k = 0; k < bins; ++k)
         {
-            const double mag = static_cast<double>(data[static_cast<size_t>(k)]);
+            const double mag = CircuitComponents::Finite::isFinite(data[static_cast<size_t>(k)])
+                                   ? static_cast<double>(data[static_cast<size_t>(k)])
+                                   : 0.0;
             power[static_cast<size_t>(k)] = mag * mag;
             prefix[static_cast<size_t>(k + 1)] = prefix[static_cast<size_t>(k)] + power[static_cast<size_t>(k)];
         }
@@ -131,7 +138,8 @@ namespace Celine
         {
             const double hz = static_cast<double>(result.frequencies[i]);
             const double avgPower = averageBandPower(power, prefix, hz / halfBand / binHz, hz * halfBand / binHz);
-            const float db = static_cast<float>(10.0 * std::log10(juce::jmax(1.0e-24, avgPower)));
+            const double safePower = CircuitComponents::Finite::isFinite(avgPower) ? juce::jmax(1.0e-24, avgPower) : 1.0e-24;
+            const float db = static_cast<float>(10.0 * std::log10(safePower));
             result.levelsDb[i] = db;
 
             if (db > loudest)
@@ -141,8 +149,19 @@ namespace Celine
             }
         }
 
+        // If the entire 20 Hz - 20 kHz band sits at the noise floor (e.g. a pure DC-only IR
+        // with energy strictly in bin 0), report it as silent rather than normalising -240 dB
+        // up to a misleading flat 0 dB line.
+        if (! CircuitComponents::Finite::isFinite(loudest) || loudest <= -180.0f)
+        {
+            result.frequencies.clear();
+            result.levelsDb.clear();
+            result.silent = true;
+            return result;
+        }
+
         for (auto& db : result.levelsDb)
-            db -= loudest;
+            db = CircuitComponents::Finite::isFinite(db) ? (db - loudest) : -240.0f;
 
         result.peakHz = peakHz;
         return result;
@@ -239,6 +258,16 @@ namespace Celine
         g.setColour(Theme::phRule());
         g.drawRect(area, 1.0f);
 
+        if (errorMessage.isNotEmpty())
+        {
+            const auto box = area.reduced(16.0f, 0.0f);
+            Ui::text(g, "IMPULSE RESPONSE ERROR", box.withTrimmedBottom(20.0f),
+                     Ui::spaced(Ui::heavy(8.0f), 1.4f), Theme::danger(), juce::Justification::centred);
+            Ui::text(g, errorMessage, box.withTrimmedTop(20.0f),
+                     Ui::mono(7.4f), Theme::phLabel(), juce::Justification::centred);
+            return;
+        }
+
         if (analysis.levelsDb.empty())
         {
             const juce::String msg = hasFile && analysis.silent ? "EMPTY IMPULSE RESPONSE" : "NO IMPULSE RESPONSE LOADED";
@@ -250,7 +279,10 @@ namespace Celine
         juce::Path fillPath;
         for (size_t i = 0; i < analysis.levelsDb.size(); ++i)
         {
-            const float clamped = juce::jlimit(plotFloorDb - 4.0f, plotTopDb + 2.0f, analysis.levelsDb[i]);
+            const float level = CircuitComponents::Finite::isFinite(analysis.levelsDb[i])
+                                    ? analysis.levelsDb[i]
+                                    : (plotFloorDb - 4.0f);
+            const float clamped = juce::jlimit(plotFloorDb - 4.0f, plotTopDb + 2.0f, level);
             const juce::Point<float> p { x(analysis.frequencies[i]), y(clamped) };
             if (i == 0)
             {
@@ -401,7 +433,10 @@ namespace Celine
             {
                 output->cabEnabled = cabinetOn.getToggleState();
                 if (onCabinetChanged)
+                {
                     onCabinetChanged();
+                    return;
+                }
             }
 
             refreshCabinet();
@@ -452,9 +487,9 @@ namespace Celine
         }
     }
 
-    void PlayPage::refreshControls()
+    void PlayPage::refreshControls(bool forceAdoptFromSchematic)
     {
-        strip.refresh();
+        strip.refresh(forceAdoptFromSchematic);
         resized();
         repaint();
     }
@@ -497,7 +532,7 @@ namespace Celine
         return {};
     }
 
-    void PlayPage::refreshCabinet()
+    void PlayPage::refreshCabinet(const juce::String& errorMessage)
     {
         const auto* output = outputTerminal();
         const auto file = cabinetFile();
@@ -505,6 +540,7 @@ namespace Celine
         cabinetOn.setEnabled(output != nullptr);
         cabinetOn.setToggleState(output != nullptr && output->cabEnabled, juce::dontSendNotification);
         response.bypassed = output == nullptr || ! output->cabEnabled;
+        response.errorMessage = errorMessage;
 
         irName.setButtonText(file.existsAsFile() ? file.getFileNameWithoutExtension()
                              : output == nullptr  ? juce::String("No Output terminal on the sheet")
@@ -514,10 +550,9 @@ namespace Celine
         for (auto* button : { &previousIr, &nextIr, &irName, &loadIr })
             button->setEnabled(output != nullptr);
 
-        // The response: the file's magnitude, smoothed to a sixth of an octave, 0 dB its
-        // average across the middle of the band. Deferred while PlayPage is hidden so preset
-        // loads and undo/redo on DESIGN do not block the UI thread reading WAVs and running a
-        // 32k FFT until PLAY is actually opened.
+        // The response: the file's magnitude, smoothed to a twelfth of an octave, 0 dB its
+        // peak across 20 Hz to 20 kHz. Deferred while PlayPage is hidden so preset loads and
+        // undo/redo on DESIGN do not block the UI thread reading WAVs until PLAY is opened.
         cabinetPlotDirty = true;
         if (isVisible())
             analyseCabinetPlotIfNeeded();
@@ -538,16 +573,21 @@ namespace Celine
         const auto file = cabinetFile();
         const bool exists = file.existsAsFile();
         const auto stamp = exists ? file.getLastModificationTime() : juce::Time{};
+        const auto size = exists ? file.getSize() : -1;
+        const auto revision = processorRef.getCabinetRevision();
 
-        if (file != analysedCabinetFile || stamp != analysedCabinetStamp)
+        if (file != analysedCabinetFile || stamp != analysedCabinetStamp || size != analysedCabinetSize
+            || revision != analysedCabinetRevision || response.errorMessage.isNotEmpty())
         {
-            analysedCabinetFile = file;
+            analysedCabinetFile = response.errorMessage.isEmpty() ? file : juce::File{};
             analysedCabinetStamp = stamp;
+            analysedCabinetSize = size;
+            analysedCabinetRevision = revision;
             response.analysis = {};
             response.hasFile = exists;
             response.hoveredIndex = -1;
 
-            if (exists)
+            if (exists && response.errorMessage.isEmpty())
             {
                 juce::AudioFormatManager formats;
                 formats.registerBasicFormats();
@@ -596,8 +636,8 @@ namespace Celine
 
         if (onCabinetChanged)
             onCabinetChanged();
-
-        refreshCabinet();
+        else
+            refreshCabinet();
     }
 
     void PlayPage::chooseCabinet()
@@ -623,7 +663,10 @@ namespace Celine
                 output->cabEnabled = true;
 
                 if (safe->onCabinetChanged)
+                {
                     safe->onCabinetChanged();
+                    return;
+                }
             }
 
             safe->refreshCabinet();

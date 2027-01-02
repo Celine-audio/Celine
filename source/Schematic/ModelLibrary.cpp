@@ -64,6 +64,28 @@ namespace SchematicModel
                 && model.findInvalidValue() == nullptr;
         }
 
+        juce::InterProcessLock& libraryProcessLock()
+        {
+            static juce::InterProcessLock processLock("CelineModelLibraryLock");
+            return processLock;
+        }
+
+        struct ScopedLibraryFileLock
+        {
+            bool locked = false;
+
+            explicit ScopedLibraryFileLock(int timeoutMs = 5000)
+                : locked(libraryProcessLock().enter(timeoutMs))
+            {
+            }
+
+            ~ScopedLibraryFileLock()
+            {
+                if (locked)
+                    libraryProcessLock().exit();
+            }
+        };
+
         /** Parses a library XML file and extracts its deduplicated (first-wins) models. */
         bool parseLibraryFile(const juce::File& file, juce::String& authorOut,
                               std::vector<UserModel>& modelsOut, juce::StringArray& keysOut)
@@ -95,6 +117,28 @@ namespace SchematicModel
             }
 
             return true;
+        }
+
+        /** Formats a finite IEEE-754 double at full 17-significant-digit round-trip precision
+            so XML serialisation recovers the exact bit pattern via C-locale `strtod`. */
+        juce::String formatExactDouble(double v)
+        {
+            if (juce::exactlyEqual(v, 0.0))
+                v = 0.0; // normalise -0.0 to +0.0
+
+            char buf[40] = {};
+            std::snprintf(buf, sizeof(buf), "%.17g", v);
+
+            for (char* p = buf; *p != '\0'; ++p)
+                if (*p == ',')
+                    *p = '.';
+
+            return juce::String(buf);
+        }
+
+        double canonicalZero(double v) noexcept
+        {
+            return juce::exactlyEqual(v, 0.0) ? 0.0 : v;
         }
 
         /** A number from a tree: a double in memory, its text once it has been through XML.
@@ -208,10 +252,9 @@ namespace SchematicModel
 
     juce::String UserModel::contentHash() const
     {
-        // FNV-1a 64-bit over canonical type, kind, and sorted parameters.
-        // Defaults are filled for omitted known parameters, -0.0 is normalised to +0.0,
-        // and values are formatted to 15 significant digits (%.14e) so 13-digit differences
-        // stay distinct while JUCE's 16-digit XML serialisation round-trips with zero drift.
+        // FNV-1a 64-bit over canonical type, kind, and exact IEEE-754 64-bit parameter bits.
+        // Defaults are filled for omitted known parameters and -0.0 is normalised to +0.0 so
+        // adjacent distinct IEEE-754 doubles never collide while XML round-trips bit-exact.
         juce::uint64 h = 14695981039346656037ULL;
         const auto mixBytes = [&h] (const void* data, size_t size)
         {
@@ -233,20 +276,20 @@ namespace SchematicModel
             mixBytes(utf8, std::strlen(utf8));
             mixSep();
         };
-        const auto mixVal = [&mixStr] (double v)
+        const auto mixVal = [&mixBytes, &mixSep] (double v)
         {
-            if (v == 0.0)
-                v = 0.0; // normalise -0.0 to +0.0
+            v = canonicalZero(v);
+            juce::uint64 bits = 0;
+            static_assert(sizeof(bits) == sizeof(v));
+            std::memcpy(&bits, &v, sizeof(bits));
 
-            char buf[32] = {};
-            std::snprintf(buf, sizeof(buf), "%.14e", v);
+            // Canonical little-endian byte order for cross-platform determinism.
+            unsigned char bytes[8];
+            for (int b = 0; b < 8; ++b)
+                bytes[b] = static_cast<unsigned char>((bits >> (b * 8)) & 0xffu);
 
-            // Normalise decimal separator in case a host altered LC_NUMERIC.
-            for (char* p = buf; *p != '\0'; ++p)
-                if (*p == ',')
-                    *p = '.';
-
-            mixStr(juce::String(buf));
+            mixBytes(bytes, sizeof(bytes));
+            mixSep();
         };
 
         mixStr(juce::String(static_cast<int>(type)));
@@ -275,10 +318,112 @@ namespace SchematicModel
         return juce::String::toHexString(static_cast<juce::int64>(h)).paddedLeft('0', 16);
     }
 
+    juce::String UserModel::legacyContentHash() const
+    {
+        juce::uint64 h = 14695981039346656037ULL;
+        const auto mixBytes = [&h] (const void* data, size_t size)
+        {
+            const auto* bytes = static_cast<const unsigned char*> (data);
+            for (size_t i = 0; i < size; ++i)
+            {
+                h ^= bytes[i];
+                h *= 1099511628211ULL;
+            }
+        };
+        const auto mixSep = [&mixBytes] ()
+        {
+            const unsigned char sep = 0x1f;
+            mixBytes(&sep, 1);
+        };
+        const auto mixStr = [&mixBytes, &mixSep] (const juce::String& s)
+        {
+            const auto utf8 = s.toRawUTF8();
+            mixBytes(utf8, std::strlen(utf8));
+            mixSep();
+        };
+        const auto mixVal = [&mixStr] (double v)
+        {
+            v = canonicalZero(v);
+            char buf[32] = {};
+            std::snprintf(buf, sizeof(buf), "%.14e", v);
+            for (char* p = buf; *p != '\0'; ++p)
+                if (*p == ',')
+                    *p = '.';
+            mixStr(juce::String(buf));
+        };
+
+        mixStr(juce::String(static_cast<int>(type)));
+        mixStr(kind);
+
+        juce::StringArray seen;
+        for (const auto& parameter : getSpiceParameters(type))
+        {
+            const juce::String paramName(parameter.name);
+            seen.add(paramName);
+            const auto found = parameters.find(paramName);
+            mixStr(paramName);
+            mixVal(found != parameters.end() ? found->second : parameter.defaultValue);
+        }
+
+        for (const auto& [key, val] : parameters)
+        {
+            if (seen.contains(key))
+                continue;
+            mixStr(key);
+            mixVal(val);
+        }
+
+        return juce::String::toHexString(static_cast<juce::int64>(h)).paddedLeft('0', 16);
+    }
+
+    bool UserModel::sameSimulationAs(const UserModel& other) const
+    {
+        if (type != other.type || kind != other.kind)
+            return false;
+
+        juce::StringArray seen;
+        for (const auto& parameter : getSpiceParameters(type))
+        {
+            const juce::String paramName(parameter.name);
+            seen.add(paramName);
+            const auto aIt = parameters.find(paramName);
+            const auto bIt = other.parameters.find(paramName);
+            const double aVal = canonicalZero(aIt != parameters.end() ? aIt->second : parameter.defaultValue);
+            const double bVal = canonicalZero(bIt != other.parameters.end() ? bIt->second : parameter.defaultValue);
+            if (! juce::exactlyEqual(aVal, bVal))
+                return false;
+        }
+
+        // Compare any extra/unknown parameters saved by newer builds.
+        auto extraCount = [&seen] (const SpiceValues& values)
+        {
+            size_t count = 0;
+            for (const auto& [key, _] : values)
+                if (! seen.contains(key))
+                    ++count;
+            return count;
+        };
+
+        if (extraCount(parameters) != extraCount(other.parameters))
+            return false;
+
+        for (const auto& [key, val] : parameters)
+        {
+            if (seen.contains(key))
+                continue;
+            const auto bIt = other.parameters.find(key);
+            if (bIt == other.parameters.end()
+                || ! juce::exactlyEqual(canonicalZero(val), canonicalZero(bIt->second)))
+                return false;
+        }
+
+        return true;
+    }
+
     bool UserModel::sameAs(const UserModel& other) const
     {
         return type == other.type && name == other.name && description == other.description
-            && author == other.author && kind == other.kind && contentHash() == other.contentHash();
+            && author == other.author && kind == other.kind && sameSimulationAs(other);
     }
 
     juce::ValueTree UserModel::toValueTree() const
@@ -294,12 +439,12 @@ namespace SchematicModel
         tree.setProperty("author", author, nullptr);
         tree.setProperty("kind", kind, nullptr);
 
-        // One property per value, under its SPICE name. Every name held is written, those this
-        // build does not know included.
+        // One property per value, under its SPICE name. Stored at full 17-digit IEEE-754
+        // round-trip precision so XML save/reload never collapses adjacent doubles.
         juce::ValueTree card(cardTag);
 
         for (const auto& [parameter, value] : parameters)
-            card.setProperty(juce::Identifier(parameter), value, nullptr);
+            card.setProperty(juce::Identifier(parameter), formatExactDouble(value), nullptr);
 
         tree.appendChild(card, nullptr);
         return tree;
@@ -429,11 +574,10 @@ namespace SchematicModel
 
     bool ModelLibrary::promoteMatchingSheetLocked(const UserModel& model)
     {
-        const auto hash = model.contentHash();
         for (auto& slot : slots[static_cast<size_t>(model.type)])
         {
             if (slot.origin == Origin::sheet && slot.model.id == model.id
-                && slot.model.contentHash() == hash)
+                && slot.model.sameSimulationAs(model))
             {
                 slot.model = model;
                 slot.origin = Origin::library;
@@ -470,6 +614,10 @@ namespace SchematicModel
     bool ModelLibrary::readLocked()
     {
         if (file == juce::File{} || ! file.existsAsFile())
+            return false;
+
+        const ScopedLibraryFileLock fileGuard;
+        if (! fileGuard.locked)
             return false;
 
         juce::String diskAuthor;
@@ -532,6 +680,10 @@ namespace SchematicModel
     bool ModelLibrary::saveLocked(const juce::String& rejectDiskKey)
     {
         if (file == juce::File{})
+            return false;
+
+        const ScopedLibraryFileLock fileGuard;
+        if (! fileGuard.locked)
             return false;
 
         // 3-way merge-on-save: read disk first when present, refuse to overwrite an
@@ -770,11 +922,9 @@ namespace SchematicModel
         if (target.origin != Origin::sheet)
             return false;
 
-        const auto targetHash = target.model.contentHash();
-
         for (const auto& candidate : typeSlots)
             if (candidate.origin == Origin::library && candidate.model.id == target.model.id)
-                return candidate.model.contentHash() != targetHash;
+                return ! candidate.model.sameSimulationAs(target.model);
 
         return false;
     }
@@ -983,24 +1133,23 @@ namespace SchematicModel
         if (! supportsLibraryModels(model.type) || model.name.trim().isEmpty() || ! isValidUserModelId(model.id))
             return -1;
 
-        const auto hash = model.contentHash();
         int slot = -1;
         {
             const juce::ScopedLock guard(lock);
             auto& typeSlots = slots[static_cast<size_t>(model.type)];
 
-            // 1. Exact id + contentHash match with the library wins.
+            // 1. Exact id + exact simulation values match with the library wins.
             for (size_t i = 0; i < typeSlots.size(); ++i)
                 if (typeSlots[i].origin == Origin::library
                     && typeSlots[i].model.id == model.id
-                    && typeSlots[i].model.contentHash() == hash)
+                    && typeSlots[i].model.sameSimulationAs(model))
                     return static_cast<int>(i);
 
             // 2. Reuse an existing identical sheet snapshot if already loaded.
             for (size_t i = 0; i < typeSlots.size(); ++i)
                 if (typeSlots[i].origin == Origin::sheet
                     && typeSlots[i].model.id == model.id
-                    && typeSlots[i].model.contentHash() == hash)
+                    && typeSlots[i].model.sameSimulationAs(model))
                     return static_cast<int>(i);
 
             // 3. Otherwise keep the sheet's own snapshot so opening an old sheet never silently

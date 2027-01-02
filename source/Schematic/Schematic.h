@@ -171,6 +171,11 @@ namespace SchematicModel
             return taken;
         }
 
+        /** Returns true if `tree` is a `SCHEMATIC` containing at least one `ELEMENT` node
+            and every single one has an unrecognised/malformed `type`, so restoring it would
+            wipe the current sheet into an empty drawing. */
+        static bool hasOnlyUnknownElements(const juce::ValueTree& tree);
+
         /** Restores a drawing. The library models it carries (its MODELS child) are handed
             to ModelLibrary first, so its parts find them; when this machine's library holds
             the same id with different simulation values, the sheet plays from its own snapshot. */

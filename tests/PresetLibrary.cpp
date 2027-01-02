@@ -4,6 +4,10 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <atomic>
+#include <thread>
+#include <vector>
+
 namespace
 {
     /** A scratch folder that deletes itself. Tests write real files. */
@@ -293,4 +297,55 @@ TEST_CASE ("The first-run prompt's Choose button is button 1, not button 0", "[p
     // The two facts the editor's callback depends on.
     CHECK (choose->getCommandID() == 1);
     CHECK (notNow->getCommandID() == 0);
+}
+
+TEST_CASE ("Concurrent settings writers preserve every key without losing updates", "[presets]")
+{
+    TempFolder scratch;
+    const auto settings = settingsIn (scratch.folder);
+    const auto presetDir = scratch.folder.getChildFile ("MyPresets");
+    REQUIRE (presetDir.createDirectory());
+
+    // Run concurrent writes to distinct keys on the same settings file across four threads
+    // repeatedly so an unlocked read-modify-write would drop sibling updates.
+    for (int round = 0; round < 10; ++round)
+    {
+        settings.deleteFile();
+        std::atomic<bool> start { false };
+        std::vector<std::thread> threads;
+
+        threads.emplace_back ([&]
+        {
+            while (! start.load (std::memory_order_acquire)) {}
+            PresetLibrary lib (settings);
+            CHECK (lib.setDirectory (presetDir));
+        });
+        threads.emplace_back ([&]
+        {
+            while (! start.load (std::memory_order_acquire)) {}
+            PresetLibrary lib (settings);
+            lib.markOffered();
+        });
+        threads.emplace_back ([&]
+        {
+            while (! start.load (std::memory_order_acquire)) {}
+            PresetLibrary lib (settings);
+            lib.markBenchDisclaimerShown();
+        });
+        threads.emplace_back ([&]
+        {
+            while (! start.load (std::memory_order_acquire)) {}
+            CHECK (PresetLibrary::writeBoolSetting (settings, "levelsInDbu", true));
+        });
+
+        start.store (true, std::memory_order_release);
+        for (auto& t : threads)
+            t.join();
+
+        PresetLibrary verify (settings);
+        REQUIRE (verify.getDirectory() == presetDir);
+        REQUIRE (verify.hasBeenOffered());
+        REQUIRE (verify.hasSeenBenchDisclaimer());
+        REQUIRE (PresetLibrary::readBoolSetting (settings, "levelsInDbu", false));
+    }
 }

@@ -419,6 +419,9 @@ SchematicModel::BuildResult PluginProcessor::rebuildAtLocked (int factor, Prepar
     }
 
     lastBuildFailed.store (! result.isValid(), std::memory_order_release);
+    lastBuildOutcome.failed = ! result.isValid();
+    lastBuildOutcome.error = result.error;
+    lastBuildOutcome.diagnostics = result.diagnostics;
 
     if (! result.isValid())
     {
@@ -744,7 +747,13 @@ void PluginProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 
         // prepare() reset the convolver: forget the file so refreshCabinet() reloads it.
         loadedCabinetFile = juce::File{};
+        loadedCabinetModTime = juce::Time{};
+        loadedCabinetFileSize = -1;
+        loadedCabinetHash = 0;
         cabinetLength.store (0);
+
+        cabinetDryScratch.setSize (juce::jmax (2, getTotalNumOutputChannels()), preparedBlockSize, false, true, false);
+        cabinetFadeSamples = juce::jmax (1, juce::roundToInt (sampleRate * BypassFade::fadeSeconds));
 
         // A file at another rate is resampled again in the background.
         inputFile.prepare (sampleRate);
@@ -769,6 +778,7 @@ void PluginProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
         bypassFade.prepare (juce::jmax (1, getTotalNumOutputChannels()), preparedBlockSize,
                             maximumOversamplingLatency, sampleRate);
         bypassFade.reset (bypassValue->load (std::memory_order_relaxed) > 0.5f);
+        cabinetMix = cabinetActive.load (std::memory_order_relaxed) ? 1.0f : 0.0f;
     }
 
     if (pendingLatency >= 0)
@@ -1052,6 +1062,46 @@ juce::String PluginProcessor::refreshCabinet()
 {
     const std::scoped_lock docLock (documentLock);
 
+    const auto clearLoadedCabinet = [&]
+    {
+        loadedCabinetFile = juce::File{};
+        loadedCabinetModTime = juce::Time{};
+        loadedCabinetFileSize = -1;
+        loadedCabinetHash = 0;
+        cabinetLength.store (0, std::memory_order_relaxed);
+        cabinetRevision.fetch_add (1, std::memory_order_release);
+    };
+
+    // Fast streaming FNV-1a content fingerprint (capped at 4 MiB, well past the IR loader's
+    // 65536-frame read cap) so replacing a file at the same path within the filesystem's
+    // timestamp granularity triggers reload without loading huge accidental WAVs into RAM.
+    const auto fileFingerprint = [] (const juce::File& f) -> uint64_t
+    {
+        std::unique_ptr<juce::FileInputStream> stream (f.createInputStream());
+        if (stream == nullptr || ! stream->openedOk())
+            return 0;
+
+        uint64_t hash = 14695981039346656037ULL;
+        uint8_t chunk[16384];
+        size_t remaining = 4u * 1024u * 1024u;
+
+        while (remaining > 0)
+        {
+            const int toRead = static_cast<int> (std::min<size_t> (sizeof (chunk), remaining));
+            const int got = stream->read (chunk, toRead);
+            if (got <= 0)
+                break;
+
+            for (int i = 0; i < got; ++i)
+            {
+                hash ^= static_cast<uint64_t> (chunk[i]);
+                hash *= 1099511628211ULL;
+            }
+            remaining -= static_cast<size_t> (got);
+        }
+        return hash;
+    };
+
     // The first Output terminal with something set; it owns the cabinet.
     const SchematicModel::Element* output = nullptr;
 
@@ -1068,18 +1118,14 @@ juce::String PluginProcessor::refreshCabinet()
     {
         cabinetActive.store (false, std::memory_order_release);
         if (output == nullptr || output->cabFile.isEmpty())
-        {
-            loadedCabinetFile = juce::File{};
-            cabinetLength.store (0, std::memory_order_relaxed);
-        }
+            clearLoadedCabinet();
         return {};
     }
 
     if (! juce::File::isAbsolutePath (output->cabFile))
     {
         cabinetActive.store (false, std::memory_order_release);
-        loadedCabinetFile = juce::File{};
-        cabinetLength.store (0, std::memory_order_relaxed);
+        clearLoadedCabinet();
         return "Cab impulse response not found: " + output->cabFile
              + " -- the switch is still on, and audio passes through without it.";
     }
@@ -1089,8 +1135,7 @@ juce::String PluginProcessor::refreshCabinet()
     if (! file.existsAsFile())
     {
         cabinetActive.store (false, std::memory_order_release);
-        loadedCabinetFile = juce::File{};
-        cabinetLength.store (0, std::memory_order_relaxed);
+        clearLoadedCabinet();
 
         // The setting stays on, so the cabinet is used again if the file returns.
         return "Cab impulse response not found: " + file.getFullPathName()
@@ -1098,8 +1143,12 @@ juce::String PluginProcessor::refreshCabinet()
     }
 
     const bool wasActive = cabinetActive.load (std::memory_order_relaxed);
+    const auto modTime = file.getLastModificationTime();
+    const auto fileSize = file.getSize();
+    const auto contentHash = fileFingerprint (file);
 
-    if (file == loadedCabinetFile)
+    if (file == loadedCabinetFile && modTime == loadedCabinetModTime
+        && fileSize == loadedCabinetFileSize && contentHash == loadedCabinetHash)
     {
         if (! wasActive)
             cabinet.requestClearHistory();
@@ -1112,8 +1161,7 @@ juce::String PluginProcessor::refreshCabinet()
     if (! loaded.ok())
     {
         cabinetActive.store (false, std::memory_order_release);
-        loadedCabinetFile = juce::File{};
-        cabinetLength.store (0, std::memory_order_relaxed);
+        clearLoadedCabinet();
         return loaded.error;
     }
 
@@ -1121,6 +1169,10 @@ juce::String PluginProcessor::refreshCabinet()
     cabinetLength.store (loaded.impulse.getNumSamples(), std::memory_order_relaxed);
 
     loadedCabinetFile = file;
+    loadedCabinetModTime = modTime;
+    loadedCabinetFileSize = fileSize;
+    loadedCabinetHash = contentHash;
+    cabinetRevision.fetch_add (1, std::memory_order_release);
     cabinetActive.store (true, std::memory_order_release);
     return {};
 }
@@ -1409,7 +1461,8 @@ void PluginProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     // The latency the host compensates for, matched by the bypass dry path.
     const auto latency = currentLatency.load (std::memory_order_relaxed);
 
-    const int maxSafeBlock = juce::jmax (1, juce::jmin (preparedBlockSize, bypassFade.getMaxBlockSize()));
+    const int cabCap = cabinetDryScratch.getNumSamples() > 0 ? cabinetDryScratch.getNumSamples() : preparedBlockSize;
+    const int maxSafeBlock = juce::jmax (1, juce::jmin (juce::jmin (preparedBlockSize, bypassFade.getMaxBlockSize()), cabCap));
 
     for (int start = 0, count = 0; start < numSamples; start += count)
     {
@@ -1433,6 +1486,16 @@ void PluginProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                                activeChannels > 1 ? piece.getChannelPointer (1) : nullptr };
 
         juce::AudioBuffer<float> view (channels, (int) activeChannels, count);
+
+        // Sanitise non-finite host input before the dry delay line and IIR oversampler so a
+        // single NaN or Inf sample can never poison halfband filter state.
+        for (int ch = 0; ch < view.getNumChannels(); ++ch)
+        {
+            auto* data = view.getWritePointer (ch);
+            for (int i = 0; i < count; ++i)
+                if (! CircuitComponents::Finite::isFinite (data[i]))
+                    data[i] = 0.0f;
+        }
 
         // Taken before processing: the delayed input is what bypass returns.
         const bool needDry = ! circuitReady || bypassFade.needsDryCopy (state.bypassed);
@@ -1482,10 +1545,41 @@ void PluginProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         if (outgoing || fadeInRemaining > 0)
             applyRebuildFade (view, outgoing);
 
-        // The cabinet last, at the host rate. Runs even when bypassed, so it never replays
-        // stale input when re-engaged.
-        if (cabinetActive.load (std::memory_order_acquire))
+        // The cabinet last, at the host rate, with a short wet/dry crossfade on engage and
+        // disengage so toggling the cabinet during playback never clicks.
+        const bool wantCab = cabinetActive.load (std::memory_order_acquire);
+
+        if (wantCab && cabinetMix >= 1.0f)
+        {
             cabinet.process (view);
+        }
+        else if (wantCab || cabinetMix > 0.0f)
+        {
+            const int chCount = juce::jmin (view.getNumChannels(), cabinetDryScratch.getNumChannels());
+            for (int ch = 0; ch < chCount; ++ch)
+                cabinetDryScratch.copyFrom (ch, 0, view, ch, 0, count);
+
+            cabinet.process (view);
+
+            const float step = 1.0f / static_cast<float> (juce::jmax (1, cabinetFadeSamples));
+            const float target = wantCab ? 1.0f : 0.0f;
+            float mix = cabinetMix;
+
+            for (int i = 0; i < count; ++i)
+            {
+                if (wantCab)
+                    mix = juce::jmin (target, mix + step);
+                else
+                    mix = juce::jmax (target, mix - step);
+
+                const float dryGain = 1.0f - mix;
+                for (int ch = 0; ch < chCount; ++ch)
+                    view.setSample (ch, i, cabinetDryScratch.getSample (ch, i) * dryGain
+                                         + view.getSample (ch, i) * mix);
+            }
+
+            cabinetMix = mix;
+        }
 
         // Crossfade to the dry signal (cabinet included in what is bypassed).
         bypassFade.mix (view, state.bypassed);
@@ -1522,8 +1616,22 @@ juce::ValueTree PluginProcessor::createDocument()
     return document;
 }
 
+PluginProcessor::LastBuildOutcome PluginProcessor::getLastBuildOutcome() const
+{
+    const std::scoped_lock docLock (documentLock);
+    return lastBuildOutcome;
+}
+
+juce::String PluginProcessor::getLastRestoreError() const
+{
+    const std::scoped_lock docLock (documentLock);
+    return lastRestoreError;
+}
+
 bool PluginProcessor::restoreDocumentLocked (const juce::ValueTree& document, int& latencyOut)
 {
+    lastRestoreError.clear();
+
     // Every load route goes through here; anything that isn't ours is refused.
     if (! document.hasType (documentType))
         return false;
@@ -1532,6 +1640,14 @@ bool PluginProcessor::restoreDocumentLocked (const juce::ValueTree& document, in
 
     if (! drawing.isValid())
         return false;
+
+    // A sheet whose every element is an unrecognised/malformed type would wipe the current
+    // drawing into an empty sheet; refuse it before modifying any live state or ModelLibrary.
+    if (SchematicModel::Schematic::hasOnlyUnknownElements (drawing))
+    {
+        lastRestoreError = "contains only unknown parts (saved by a newer version?) and could not be loaded.";
+        return false;
+    }
 
     // Older sheets may carry removed options (capacitance, Early effect, Newton
     // prediction, fastMath switches); they are ignored.
@@ -1557,6 +1673,36 @@ bool PluginProcessor::restoreDocumentLocked (const juce::ValueTree& document, in
 
     // Through the rebuild fade, so restoring while playing doesn't pop.
     const auto built = rebuildAtLocked (documentFactor, &documentFilters, latencyOut);
+
+    // Include load warnings and notes in lastBuildOutcome so an open editor surfaces them
+    // immediately on document load, while keeping them queued on `schematic` for headless
+    // callers that call rebuild() afterwards.
+    if (! pending.isEmpty() || ! pendingNotes.isEmpty())
+    {
+        std::vector<SchematicModel::Diagnostic> combined;
+        combined.reserve (static_cast<size_t> (pending.size() + pendingNotes.size()) + lastBuildOutcome.diagnostics.size());
+
+        for (const auto& warning : pending)
+        {
+            SchematicModel::Diagnostic d;
+            d.severity = SchematicModel::Diagnostic::Severity::Warning;
+            d.text = warning;
+            combined.push_back (std::move (d));
+        }
+
+        for (const auto& note : pendingNotes)
+        {
+            SchematicModel::Diagnostic d;
+            d.severity = SchematicModel::Diagnostic::Severity::Info;
+            d.text = note;
+            combined.push_back (std::move (d));
+        }
+
+        for (auto& existing : lastBuildOutcome.diagnostics)
+            combined.push_back (std::move (existing));
+
+        lastBuildOutcome.diagnostics = std::move (combined);
+    }
 
     for (const auto& warning : pending)
         schematic.addLoadWarning (warning);

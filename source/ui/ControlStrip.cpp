@@ -57,7 +57,7 @@ namespace Celine
         addAndMakeVisible(viewport);
     }
 
-    void ControlStrip::refresh()
+    void ControlStrip::refresh(bool forceAdoptFromSchematic)
     {
         // Which parts each slot worked before this refresh. A slot that keeps its part keeps
         // its position; one that changes hands takes its new part's position.
@@ -184,7 +184,7 @@ namespace Celine
                                && previousIds[static_cast<size_t>(i)]
                                       == widgets[static_cast<size_t>(i)].elementIds;
 
-            if (! samePart || switchDisagrees(widgets[static_cast<size_t>(i)]))
+            if (forceAdoptFromSchematic || ! samePart || switchDisagrees(widgets[static_cast<size_t>(i)]))
                 pushPositionFor(controls[static_cast<size_t>(i)].primaryElementId());
         }
 

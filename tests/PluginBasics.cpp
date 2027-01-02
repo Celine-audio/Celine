@@ -7593,3 +7593,223 @@ TEST_CASE ("Audio engine toggle silences processing, zeroes latency, persists in
     REQUIRE (processor.rebuild().isValid());
     CHECK (runSignal() > 1.0e-3f);
 }
+
+TEST_CASE ("Oversampled non-finite host input recovers cleanly to normal audio", "[plugin]")
+{
+    for (const int os : { 2, 4, 8, 16 })
+    {
+        INFO ("oversampling factor: " << os);
+        PluginProcessor plugin;
+        plugin.prepareToPlay (48000.0, 256);
+        SchematicModel::Examples::load (plugin.getSchematic(), 0);
+        REQUIRE (plugin.setOversamplingFactor (os).isValid());
+
+        juce::MidiBuffer midi;
+        juce::AudioBuffer<float> poison (2, 256);
+        poison.clear();
+        poison.setSample (0, 10, std::numeric_limits<float>::quiet_NaN());
+        poison.setSample (0, 20, std::numeric_limits<float>::infinity());
+        poison.setSample (1, 15, -std::numeric_limits<float>::infinity());
+        plugin.processBlock (poison, midi);
+
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < 256; ++i)
+                REQUIRE (std::isfinite (poison.getSample (ch, i)));
+
+        // Feed ordinary 440 Hz audio afterwards: oversampler and circuit must stay healthy.
+        float peak = 0.0f;
+        int phase = 0;
+        for (int b = 0; b < 8; ++b)
+        {
+            juce::AudioBuffer<float> buf (2, 256);
+            for (int i = 0; i < 256; ++i)
+            {
+                const float s = 0.25f * std::sin (2.0f * juce::MathConstants<float>::pi * 440.0f
+                                                  * static_cast<float> (phase++) / 48000.0f);
+                buf.setSample (0, i, s);
+                buf.setSample (1, i, s);
+            }
+            plugin.processBlock (buf, midi);
+            for (int ch = 0; ch < 2; ++ch)
+                for (int i = 0; i < 256; ++i)
+                {
+                    REQUIRE (std::isfinite (buf.getSample (ch, i)));
+                    peak = juce::jmax (peak, std::abs (buf.getSample (ch, i)));
+                }
+        }
+
+        CHECK (peak > 1.0e-2f);
+    }
+
+    // Also verify bypass path sanitises NaN/Inf host input and recovers immediately.
+    {
+        PluginProcessor plugin;
+        plugin.prepareToPlay (48000.0, 256);
+        SchematicModel::Examples::load (plugin.getSchematic(), 0);
+        REQUIRE (plugin.setOversamplingFactor (4).isValid());
+        plugin.getBypassParameter()->setValueNotifyingHost (1.0f);
+
+        juce::MidiBuffer midi;
+        juce::AudioBuffer<float> poison (2, 256);
+        poison.clear();
+        poison.setSample (0, 5, std::numeric_limits<float>::quiet_NaN());
+        poison.setSample (1, 12, std::numeric_limits<float>::infinity());
+        plugin.processBlock (poison, midi);
+
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < 256; ++i)
+                REQUIRE (std::isfinite (poison.getSample (ch, i)));
+
+        juce::AudioBuffer<float> clean (2, 256);
+        for (int b = 0; b < 8; ++b)
+        {
+            for (int i = 0; i < 256; ++i)
+            {
+                const float s = 0.3f * std::sin (2.0f * juce::MathConstants<float>::pi * 440.0f
+                                                 * static_cast<float> (b * 256 + i) / 48000.0f);
+                clean.setSample (0, i, s);
+                clean.setSample (1, i, s);
+            }
+            plugin.processBlock (clean, midi);
+            for (int ch = 0; ch < 2; ++ch)
+                for (int i = 0; i < 256; ++i)
+                    REQUIRE (std::isfinite (clean.getSample (ch, i)));
+        }
+        CHECK (clean.getMagnitude (0, 256) == Catch::Approx (0.3f).margin (0.02f));
+    }
+}
+
+TEST_CASE ("Reloading the same factory preset resynchronises knob parameters with the drawing", "[plugin][ui][controls]")
+{
+    runWithinPluginEditor ([] (PluginProcessor& plugin)
+    {
+        auto* editor = dynamic_cast<PluginEditor*> (plugin.getActiveEditor());
+        REQUIRE (editor != nullptr);
+        editor->setSize (1280, 840);
+
+        editor->loadFactoryPreset (0);
+        const auto controls = plugin.getLiveControls();
+        REQUIRE (! controls.empty());
+
+        auto* param = plugin.apvts.getParameter (PluginProcessor::getControlParameterId (0));
+        REQUIRE (param != nullptr);
+        const int potId = controls[0].primaryElementId();
+        const float defaultPos = plugin.getSchematic().findElement (potId)->getControlPosition();
+        CHECK (param->getValue() == Catch::Approx (defaultPos).margin (1.0e-3f));
+
+        // Move the knob away from default.
+        param->setValueNotifyingHost (0.9f);
+        plugin.getSchematic().findElement (potId)->setControlPosition (0.9f);
+        REQUIRE (param->getValue() == Catch::Approx (0.9f).margin (1.0e-3f));
+
+        // Reload the EXACT same factory preset: both parameter and drawn pot must reset together.
+        editor->loadFactoryPreset (0);
+        const float reloadedDrawn = plugin.getSchematic().findElement (potId)->getControlPosition();
+        CHECK (reloadedDrawn == Catch::Approx (defaultPos).margin (1.0e-3f));
+        CHECK (param->getValue() == Catch::Approx (reloadedDrawn).margin (1.0e-3f));
+    });
+}
+
+TEST_CASE ("An unknown-type-only .celsch file is refused without wiping the current sheet", "[plugin][ui]")
+{
+    const auto tempFile = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                              .getChildFile ("celine-unknown-only-" + juce::Uuid().toString() + ".celsch");
+    REQUIRE (tempFile.replaceWithText (
+        "<CELINE_CIRCUIT version=\"99.0.0\">"
+        "  <SCHEMATIC>"
+        "    <ELEMENT id=\"1\" type=\"999\" x=\"0\" y=\"0\"/>"
+        "  </SCHEMATIC>"
+        "</CELINE_CIRCUIT>"));
+
+    runWithinPluginEditor ([&] (PluginProcessor& plugin)
+    {
+        auto* editor = dynamic_cast<PluginEditor*> (plugin.getActiveEditor());
+        REQUIRE (editor != nullptr);
+        editor->setSize (1280, 840);
+
+        SchematicModel::Examples::load (plugin.getSchematic(), 0);
+        REQUIRE (plugin.rebuild().isValid());
+        const size_t beforeCount = plugin.getSchematic().getElements().size();
+        REQUIRE (beforeCount > 0);
+
+        Celine::MessageConsole* console = nullptr;
+        std::function<void (juce::Component&)> walk = [&] (juce::Component& c)
+        {
+            if (auto* cn = dynamic_cast<Celine::MessageConsole*> (&c)) console = cn;
+            for (auto* child : c.getChildren()) walk (*child);
+        };
+        walk (*editor);
+        REQUIRE (console != nullptr);
+
+        CHECK_FALSE (editor->loadPresetFile (tempFile));
+        CHECK (plugin.getSchematic().getElements().size() == beforeCount);
+        CHECK (console->hasProblems());
+    });
+
+    tempFile.deleteFile();
+}
+
+TEST_CASE ("Malformed numeric fields produce load warnings instead of silent substitution", "[schematic][plugin][ui]")
+{
+    const auto tempFile = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                              .getChildFile ("celine-malformed-num-" + juce::Uuid().toString() + ".celsch");
+    {
+        PluginProcessor writer;
+        SchematicModel::Examples::load (writer.getSchematic(), 0);
+        const int noteId = writer.getSchematic().addElement (SchematicModel::ElementType::Text, 12, 14);
+        auto doc = writer.createDocument();
+        auto drawing = doc.getChildWithName ("SCHEMATIC");
+        bool mutated = false;
+        for (int i = 0; i < drawing.getNumChildren(); ++i)
+        {
+            auto child = drawing.getChild (i);
+            if (child.hasType ("ELEMENT") && static_cast<int> (child.getProperty ("id", 0)) == noteId)
+            {
+                child.setProperty ("x", "not-a-number", nullptr);
+                child.setProperty ("value", "1.2.3", nullptr);
+                mutated = true;
+                break;
+            }
+        }
+        REQUIRE (mutated);
+        const auto xml = doc.createXml();
+        REQUIRE (xml != nullptr);
+        REQUIRE (xml->writeTo (tempFile));
+    }
+
+    // Direct Schematic restore records a clear load warning naming the bad fields.
+    {
+        const auto xml = juce::XmlDocument::parse (tempFile);
+        REQUIRE (xml != nullptr);
+        const auto doc = juce::ValueTree::fromXml (*xml);
+        SchematicModel::Schematic sheet;
+        sheet.restoreFromValueTree (doc.getChildWithName ("SCHEMATIC"));
+        const auto warnings = sheet.getLoadWarnings();
+        REQUIRE_FALSE (warnings.isEmpty());
+        CHECK (warnings.joinIntoString (" ").containsIgnoreCase ("malformed"));
+    }
+
+    // Opening in the editor surfaces the warning in the console immediately.
+    runWithinPluginEditor ([&] (PluginProcessor& plugin)
+    {
+        auto* editor = dynamic_cast<PluginEditor*> (plugin.getActiveEditor());
+        REQUIRE (editor != nullptr);
+        editor->setSize (1280, 840);
+
+        Celine::MessageConsole* console = nullptr;
+        std::function<void (juce::Component&)> walk = [&] (juce::Component& c)
+        {
+            if (auto* cn = dynamic_cast<Celine::MessageConsole*> (&c)) console = cn;
+            for (auto* child : c.getChildren()) walk (*child);
+        };
+        walk (*editor);
+        REQUIRE (console != nullptr);
+
+        CHECK (editor->loadPresetFile (tempFile));
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (60);
+        CHECK (console->hasProblems());
+        CHECK (console->isVisible());
+    });
+
+    tempFile.deleteFile();
+}

@@ -279,6 +279,7 @@ void InputFilePlayer::prepare (double sampleRate)
     {
         const juce::ScopedLock lock (stateLock);
         wantedRate = sampleRate;
+        audioSampleRate.store (sampleRate, std::memory_order_relaxed);
 
         // Dropped now, while the audio thread is stopped, so it is never played at the wrong
         // pitch. Under the lock with the rate, so a worker can't install in between.
@@ -315,7 +316,9 @@ std::unique_ptr<juce::AudioBuffer<float>> InputFilePlayer::install (std::unique_
         position.store (0);
         length.store (samples);
         rewindPending.store (false);
+        stopRewindPending.store (false);
         playing.store (false);
+        transportGain = 0.0f;
     }
 
     return fresh;
@@ -508,13 +511,16 @@ void InputFilePlayer::play() noexcept
 void InputFilePlayer::stop() noexcept
 {
     playing.store (false);
-    rewindPending.store (true);
+    stopRewindPending.store (true, std::memory_order_release);
 }
 
 InputFilePlayer::Status InputFilePlayer::getStatus() const
 {
     Status status;
-    status.position = rewindPending.load (std::memory_order_acquire) ? 0 : position.load();
+    status.position = (rewindPending.load (std::memory_order_acquire)
+                       || stopRewindPending.load (std::memory_order_acquire))
+                          ? 0
+                          : position.load();
     status.length = length.load();
     status.playing = playing.load();
     status.fileMode = fileMode.load();
@@ -534,8 +540,64 @@ InputFilePlayer::Status InputFilePlayer::getStatus() const
 //==============================================================================
 bool InputFilePlayer::render (float* const* channels, int numChannels, int numSamples) noexcept
 {
+    const int fadeSamples = juce::jmax (1, juce::roundToInt (audioSampleRate.load (std::memory_order_relaxed) * transportFadeSeconds));
+    const float fadeStep = 1.0f / static_cast<float> (fadeSamples);
+
     if (! fileMode.load (std::memory_order_relaxed))
+    {
+        // If switching from active file playback back to live input, smoothly crossfade
+        // out the file and in the live buffer over transportFadeSeconds to avoid a click.
+        if (transportGain <= 0.0f)
+            return false;
+
+        const juce::SpinLock::ScopedTryLockType lock (bufferLock);
+        const bool haveFile = lock.isLocked() && current != nullptr && current->getNumSamples() > 0 && current->getNumChannels() > 0;
+        const auto total = haveFile ? (juce::int64) current->getNumSamples() : 0;
+        const int fileChannels = haveFile ? current->getNumChannels() : 0;
+        auto at = position.load (std::memory_order_relaxed);
+
+        for (int i = 0; i < numSamples && transportGain > 0.0f; ++i)
+        {
+            transportGain = juce::jmax (0.0f, transportGain - fadeStep);
+            const float fileMix = transportGain;
+            const float liveMix = 1.0f - fileMix;
+
+            for (int c = 0; c < numChannels; ++c)
+            {
+                if (channels[c] == nullptr)
+                    continue;
+
+                float fileSample = 0.0f;
+                if (haveFile && at < total)
+                {
+                    if (fileChannels == 1)
+                        fileSample = current->getSample (0, (int) at);
+                    else if (numChannels == 1)
+                        fileSample = 0.5f * (current->getSample (0, (int) at) + current->getSample (1, (int) at));
+                    else
+                        fileSample = current->getSample (juce::jmin (c, fileChannels - 1), (int) at);
+                }
+
+                channels[c][i] = channels[c][i] * liveMix + fileSample * fileMix;
+            }
+
+            if (haveFile && at < total)
+                ++at;
+        }
+
+        if (transportGain <= 0.0f)
+        {
+            stopRewindPending.store (false, std::memory_order_release);
+            rewindPending.store (false, std::memory_order_release);
+            position.store (0, std::memory_order_relaxed);
+        }
+        else if (haveFile)
+        {
+            position.store (at, std::memory_order_relaxed);
+        }
+
         return false;
+    }
 
     auto silenceFrom = [&] (int start)
     {
@@ -556,14 +618,14 @@ bool InputFilePlayer::render (float* const* channels, int numChannels, int numSa
     const bool isPlaying = playing.load();
     auto at = position.load (std::memory_order_relaxed);
 
-    if (rewindPending.exchange (false))
-        at = 0;
-
     const auto total = (juce::int64) current->getNumSamples();
     const auto fileChannels = current->getNumChannels();
 
     if (total <= 0 || fileChannels <= 0)
     {
+        rewindPending.store (false);
+        stopRewindPending.store (false);
+        transportGain = 0.0f;
         silenceFrom (0);
         position.store (0, std::memory_order_relaxed);
         return true;
@@ -571,18 +633,58 @@ bool InputFilePlayer::render (float* const* channels, int numChannels, int numSa
 
     int written = 0;
 
-    if (isPlaying)
+    while (written < numSamples)
     {
-        while (written < numSamples)
-        {
-            if (at >= total)
-            {
-                if (! looping.load (std::memory_order_relaxed))
-                    break;
+        // A pending Stop/restart rewind waits until any active signal has faded down to zero
+        // so jumping back to sample 0 never produces a step discontinuity.
+        const bool pendingStopRewind = stopRewindPending.load (std::memory_order_acquire);
+        const bool pendingPlayRewind = rewindPending.load (std::memory_order_acquire);
 
+        if (pendingStopRewind && transportGain <= 0.0f)
+        {
+            stopRewindPending.store (false, std::memory_order_release);
+            at = 0;
+            continue;
+        }
+
+        if (pendingPlayRewind && transportGain <= 0.0f)
+        {
+            rewindPending.store (false, std::memory_order_release);
+            at = 0;
+            continue;
+        }
+
+        const bool fadingDown = ! isPlaying || pendingStopRewind || pendingPlayRewind;
+
+        if (fadingDown && transportGain <= 0.0f)
+            break;
+
+        if (at >= total)
+        {
+            if (isPlaying && ! fadingDown && looping.load (std::memory_order_relaxed))
+            {
                 at = 0;
             }
+            else
+            {
+                // Reached end of file (either naturally or while fading out to stop).
+                transportGain = 0.0f;
+                if (pendingStopRewind)
+                {
+                    stopRewindPending.store (false, std::memory_order_release);
+                    at = 0;
+                }
+                break;
+            }
+        }
 
+        const float nextGain = fadingDown
+                                   ? juce::jmax (0.0f, transportGain - fadeStep)
+                                   : juce::jmin (1.0f, transportGain + fadeStep);
+
+        // Steady-state fast path when playing at full gain with no pending rewind.
+        if (! fadingDown && transportGain >= 1.0f)
+        {
             const auto count = (int) juce::jmin ((juce::int64) (numSamples - written), total - at);
 
             for (int c = 0; c < numChannels; ++c)
@@ -611,13 +713,39 @@ bool InputFilePlayer::render (float* const* channels, int numChannels, int numSa
 
             at += count;
             written += count;
+            continue;
         }
 
-        // Report the end on the block it happens, unless the message thread has already
-        // requested a restart via play().
-        if (at >= total && ! looping.load (std::memory_order_relaxed)
-            && ! rewindPending.load (std::memory_order_acquire))
-            playing.store (false);
+        // Smooth single-sample ramp during Play start or Stop fade-out.
+        for (int c = 0; c < numChannels; ++c)
+        {
+            if (channels[c] == nullptr)
+                continue;
+
+            float sample = 0.0f;
+            if (fileChannels == 1)
+                sample = current->getSample (0, (int) at);
+            else if (numChannels == 1)
+                sample = 0.5f * (current->getSample (0, (int) at) + current->getSample (1, (int) at));
+            else
+                sample = current->getSample (juce::jmin (c, fileChannels - 1), (int) at);
+
+            channels[c][written] = sample * nextGain;
+        }
+
+        transportGain = nextGain;
+        ++at;
+        ++written;
+    }
+
+    // Report the end on the block it happens, unless the message thread has already
+    // requested a restart via play().
+    if (isPlaying && at >= total && ! looping.load (std::memory_order_relaxed)
+        && ! rewindPending.load (std::memory_order_acquire)
+        && ! stopRewindPending.load (std::memory_order_acquire))
+    {
+        playing.store (false);
+        transportGain = 0.0f;
     }
 
     silenceFrom (written);

@@ -26,10 +26,10 @@ namespace Celine
         ~PlayPage() override;
 
         /** The circuit's controls changed (a rebuild, a preset): rebuild the knobs. */
-        void refreshControls();
+        void refreshControls(bool forceAdoptFromSchematic = false);
 
         /** Re-reads the cabinet from the sheet and redraws its response. */
-        void refreshCabinet();
+        void refreshCabinet(const juce::String& errorMessage = {});
 
         /** Syncs the oversampling selector and amp footer to the processor's current factor. */
         void syncOversampling();
@@ -87,6 +87,7 @@ namespace Celine
             CabinetAnalysis analysis;
             bool hasFile = false;
             bool bypassed = false;
+            juce::String errorMessage;
             int hoveredIndex = -1;
 
             juce::Rectangle<float> plotArea() const noexcept;
@@ -126,6 +127,8 @@ namespace Celine
         juce::String sheetName, sheetKind;
         juce::File analysedCabinetFile;
         juce::Time analysedCabinetStamp;
+        juce::int64 analysedCabinetSize = -1;
+        uint64_t analysedCabinetRevision = 0;
         bool cabinetPlotDirty = true;
 
         // Layout, worked out in resized() and drawn in paint().

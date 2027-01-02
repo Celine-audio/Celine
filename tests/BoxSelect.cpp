@@ -215,3 +215,55 @@ TEST_CASE ("Clicking one member of a selection narrows to it", "[canvas][gui]")
     CHECK (bench.count() == 1);
     CHECK (bench.selected (bench.b));
 }
+
+TEST_CASE ("Mixed part and wire selections survive Shift-click and single-part Delete tool", "[canvas][gui]")
+{
+    Bench bench;
+    bench.sheet.addWire ({ 10, 20 }, { 30, 20 });
+    REQUIRE (! bench.sheet.getWires().empty());
+    const int wireId = bench.sheet.getWires().back().id;
+    REQUIRE (wireId > 0);
+
+    SECTION ("Shift-clicking a selected part keeps selected wires intact")
+    {
+        bench.canvas.setSelection ({ bench.a, bench.c }, { wireId });
+        REQUIRE (bench.canvas.getSelection().size() == 2);
+        REQUIRE (bench.canvas.getSelectedWires() == std::vector<int> { wireId });
+
+        // Shift-click part A to deselect it: C and the wire must both remain selected.
+        const auto onA = bench.canvas.gridToPixel ({ 10, 10 });
+        bench.canvas.mouseDown (bench.event (onA, juce::ModifierKeys::shiftModifier));
+        bench.canvas.mouseUp (bench.event (onA, juce::ModifierKeys::shiftModifier));
+
+        CHECK (bench.canvas.getSelection() == std::vector<int> { bench.c });
+        CHECK (bench.canvas.getSelectedWires() == std::vector<int> { wireId });
+
+        // Shift-clicking part B adds B while STILL keeping the wire selected.
+        const auto onB = bench.canvas.gridToPixel ({ 20, 10 });
+        bench.canvas.mouseDown (bench.event (onB, juce::ModifierKeys::shiftModifier));
+        bench.canvas.mouseUp (bench.event (onB, juce::ModifierKeys::shiftModifier));
+
+        CHECK (bench.canvas.isSelected (bench.c));
+        CHECK (bench.canvas.isSelected (bench.b));
+        CHECK (bench.canvas.getSelectedWires() == std::vector<int> { wireId });
+    }
+
+    SECTION ("Delete tool on one selected part preserves remaining parts and wires in the selection")
+    {
+        bench.canvas.setSelection ({ bench.a, bench.c }, { wireId });
+        bench.canvas.setTool (SchematicCanvas::Tool::Delete);
+
+        const auto onA = bench.canvas.gridToPixel ({ 10, 10 });
+        bench.canvas.mouseDown (bench.event (onA, {}));
+        bench.canvas.mouseUp (bench.event (onA, {}));
+
+        CHECK (bench.sheet.findElement (bench.a) == nullptr);
+        CHECK (bench.canvas.getSelection() == std::vector<int> { bench.c });
+        CHECK (bench.canvas.getSelectedWires() == std::vector<int> { wireId });
+
+        // Deleting the remaining selection now takes both C and the wire.
+        bench.canvas.deleteSelection();
+        CHECK (bench.sheet.findElement (bench.c) == nullptr);
+        CHECK (bench.sheet.findWire (wireId) == nullptr);
+    }
+}

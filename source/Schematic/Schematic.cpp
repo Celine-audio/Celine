@@ -4,12 +4,23 @@
 #include <CelineEngine/Components/Finite.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <map>
 #include <numeric>
+#include <set>
 #include <tuple>
 #include <unordered_set>
+
+#if defined (_WIN32)
+ #include <locale.h>
+#elif defined (__APPLE__)
+ #include <xlocale.h>
+#else
+ #include <locale.h>
+#endif
 
 namespace SchematicModel
 {
@@ -69,6 +80,137 @@ namespace SchematicModel
         double finiteOr(double v, double fallback) noexcept
         {
             return CircuitComponents::Finite::isFinite(v) ? v : fallback;
+        }
+
+        /** Strictly parses an integer property from memory or XML text, rejecting partial
+            or non-numeric tokens such as "not-a-number", "1.2.3", or "10px". */
+        bool parseStrictInt(const juce::var& value, int& out) noexcept
+        {
+            if (value.isInt() || value.isInt64())
+            {
+                const juce::int64 raw = static_cast<juce::int64>(value);
+                if (raw < std::numeric_limits<int>::min() || raw > std::numeric_limits<int>::max())
+                    return false;
+                out = static_cast<int>(raw);
+                return true;
+            }
+
+            if (value.isDouble())
+            {
+                const double raw = static_cast<double>(value);
+                if (! CircuitComponents::Finite::isFinite(raw) || std::trunc(raw) != raw
+                    || raw < static_cast<double>(std::numeric_limits<int>::min())
+                    || raw > static_cast<double>(std::numeric_limits<int>::max()))
+                    return false;
+                out = static_cast<int>(raw);
+                return true;
+            }
+
+            if (! value.isString())
+                return false;
+
+            const auto text = value.toString().trim();
+            if (text.isEmpty())
+                return false;
+
+            int i = 0;
+            const int len = text.length();
+            if (i < len && (text[i] == '+' || text[i] == '-'))
+                ++i;
+            if (i >= len)
+                return false;
+            for (; i < len; ++i)
+                if (! juce::CharacterFunctions::isDigit(text[i]))
+                    return false;
+
+            const auto utf8 = text.toStdString();
+            char* end = nullptr;
+            errno = 0;
+            const long long parsed = std::strtoll(utf8.c_str(), &end, 10);
+            if (errno == ERANGE || end == utf8.c_str() || *end != '\0'
+                || parsed < std::numeric_limits<int>::min()
+                || parsed > std::numeric_limits<int>::max())
+                return false;
+
+            out = static_cast<int>(parsed);
+            return true;
+        }
+
+        /** Strictly parses a finite double property from memory or XML text, rejecting
+            partial or non-numeric tokens such as "not-a-number", "1.2.3", or "1e". */
+        bool parseStrictDouble(const juce::var& value, double& out) noexcept
+        {
+            if (value.isDouble() || value.isInt() || value.isInt64())
+            {
+                const double raw = static_cast<double>(value);
+                if (! CircuitComponents::Finite::isFinite(raw))
+                    return false;
+                out = raw;
+                return true;
+            }
+
+            if (! value.isString())
+                return false;
+
+            const auto text = value.toString().trim();
+            if (text.isEmpty())
+                return false;
+
+            int i = 0;
+            const int len = text.length();
+            if (i < len && (text[i] == '+' || text[i] == '-'))
+                ++i;
+            bool anyDigit = false;
+            while (i < len && juce::CharacterFunctions::isDigit(text[i]))
+            {
+                anyDigit = true;
+                ++i;
+            }
+            if (i < len && text[i] == '.')
+            {
+                ++i;
+                while (i < len && juce::CharacterFunctions::isDigit(text[i]))
+                {
+                    anyDigit = true;
+                    ++i;
+                }
+            }
+            if (! anyDigit)
+                return false;
+            if (i < len && (text[i] == 'e' || text[i] == 'E'))
+            {
+                ++i;
+                if (i < len && (text[i] == '+' || text[i] == '-'))
+                    ++i;
+                bool anyExp = false;
+                while (i < len && juce::CharacterFunctions::isDigit(text[i]))
+                {
+                    anyExp = true;
+                    ++i;
+                }
+                if (! anyExp)
+                    return false;
+            }
+            if (i != len)
+                return false;
+
+            const auto utf8 = text.toStdString();
+            char* end = nullptr;
+            errno = 0;
+           #if defined (_WIN32)
+            static const _locale_t cLocale = _create_locale(LC_NUMERIC, "C");
+            const double parsed = cLocale != nullptr ? _strtod_l(utf8.c_str(), &end, cLocale)
+                                                     : std::strtod(utf8.c_str(), &end);
+           #else
+            static const locale_t cLocale = newlocale(LC_NUMERIC_MASK, "C", static_cast<locale_t>(nullptr));
+            const double parsed = cLocale != nullptr ? strtod_l(utf8.c_str(), &end, cLocale)
+                                                     : std::strtod(utf8.c_str(), &end);
+           #endif
+            if (end == utf8.c_str() || *end != '\0' || ! CircuitComponents::Finite::isFinite(parsed))
+                return false;
+
+            out = parsed;
+            return true;
         }
 
         /** Union-find over connection points, rebuilt on every extraction. */
@@ -1022,6 +1164,30 @@ namespace SchematicModel
         return used;
     }
 
+    bool Schematic::hasOnlyUnknownElements(const juce::ValueTree& tree)
+    {
+        if (! tree.hasType("SCHEMATIC"))
+            return false;
+
+        int elementNodes = 0;
+        int knownElementNodes = 0;
+
+        for (int i = 0; i < tree.getNumChildren(); ++i)
+        {
+            const auto node = tree.getChild(i);
+            if (! node.hasType("ELEMENT"))
+                continue;
+
+            ++elementNodes;
+            int type = 0;
+            const bool validType = ! node.hasProperty("type") || parseStrictInt(node.getProperty("type"), type);
+            if (validType && type >= 0 && type < numElementTypes)
+                ++knownElementNodes;
+        }
+
+        return elementNodes > 0 && knownElementNodes == 0;
+    }
+
     void Schematic::restoreFromValueTree(const juce::ValueTree& tree)
     {
         if (! tree.hasType("SCHEMATIC"))
@@ -1033,10 +1199,48 @@ namespace SchematicModel
         constexpr int maxBoxSize = 10000;
         int elementsWithoutModelId = 0;
         int skippedUnknownTypes = 0;
+        int malformedNumericFields = 0;
+        juce::StringArray malformedFieldNames;
+
+        const auto recordMalformed = [&] (const char* fieldName)
+        {
+            ++malformedNumericFields;
+            if (malformedFieldNames.size() < 6)
+                malformedFieldNames.addIfNotAlreadyThere(fieldName);
+        };
+
+        const auto readIntAttr = [&] (const juce::ValueTree& node, const char* name, int fallback) -> int
+        {
+            const juce::Identifier key(name);
+            if (! node.hasProperty(key))
+                return fallback;
+
+            int parsed = fallback;
+            if (parseStrictInt(node.getProperty(key), parsed))
+                return parsed;
+
+            recordMalformed(name);
+            return fallback;
+        };
+
+        const auto readDoubleAttr = [&] (const juce::ValueTree& node, const char* name, double fallback) -> double
+        {
+            const juce::Identifier key(name);
+            if (! node.hasProperty(key))
+                return fallback;
+
+            double parsed = fallback;
+            if (parseStrictDouble(node.getProperty(key), parsed))
+                return parsed;
+
+            recordMalformed(name);
+            return fallback;
+        };
 
         // Key carried models by (type, id, contentHash) so a sheet mixing two versions of the
-        // same id keeps each part on its exact snapshot, with a fallback by (type, id) for
-        // older sheets that carry no `modelHash`.
+        // same id keeps each part on its exact snapshot, with a secondary exact-legacy-hash map
+        // for sheets saved before exact IEEE-754 hashing and a fallback by (type, id) for older
+        // sheets that carry no `modelHash`.
         struct CarriedEntry
         {
             int slot = -1;
@@ -1044,6 +1248,8 @@ namespace SchematicModel
             bool sheetOnly = false;
         };
         std::map<std::tuple<ElementType, juce::String, juce::String>, CarriedEntry> carriedSlotsByHash;
+        std::map<std::tuple<ElementType, juce::String, juce::String>, CarriedEntry> carriedSlotsByLegacyHash;
+        std::set<std::tuple<ElementType, juce::String, juce::String>> ambiguousLegacyHashes;
         std::map<std::pair<ElementType, juce::String>, CarriedEntry> carriedSlotsById;
 
         for (const auto& child : tree.getChildWithName("MODELS"))
@@ -1061,20 +1267,45 @@ namespace SchematicModel
                 const bool differs = library.differsFromLibrary(model.type, slot);
                 const bool sheetOnly = ! differs && library.getOrigin(model.type, slot) == ModelLibrary::Origin::sheet;
                 const CarriedEntry entry { slot, differs, sheetOnly };
-                carriedSlotsByHash[{model.type, model.id, model.contentHash()}] = entry;
+                const auto exactHash = model.contentHash();
+                carriedSlotsByHash[{model.type, model.id, exactHash}] = entry;
+
+                const auto legacyHash = model.legacyContentHash();
+                if (legacyHash != exactHash)
+                {
+                    const auto legacyKey = std::make_tuple(model.type, model.id, legacyHash);
+                    if (auto it = carriedSlotsByLegacyHash.find(legacyKey); it != carriedSlotsByLegacyHash.end())
+                    {
+                        if (it->second.slot != entry.slot)
+                            ambiguousLegacyHashes.insert(legacyKey);
+                    }
+                    else
+                    {
+                        carriedSlotsByLegacyHash[legacyKey] = entry;
+                    }
+                }
+
                 carriedSlotsById.try_emplace({model.type, model.id}, entry);
             }
         }
 
-        const auto findCarriedSlot = [&carriedSlotsByHash, &carriedSlotsById]
+        const auto findCarriedSlot = [&carriedSlotsByHash, &carriedSlotsByLegacyHash,
+                                      &ambiguousLegacyHashes, &carriedSlotsById]
                                      (ElementType type, const juce::String& id, const juce::String& hash) -> const CarriedEntry*
         {
             if (hash.isNotEmpty())
             {
                 // An explicit modelHash must match exactly; never fall back to a
                 // different snapshot sharing the same id.
-                const auto it = carriedSlotsByHash.find({type, id, hash});
-                return it != carriedSlotsByHash.end() ? &it->second : nullptr;
+                const auto key = std::make_tuple(type, id, hash);
+                if (const auto it = carriedSlotsByHash.find(key); it != carriedSlotsByHash.end())
+                    return &it->second;
+
+                if (ambiguousLegacyHashes.count(key) == 0)
+                    if (const auto it = carriedSlotsByLegacyHash.find(key); it != carriedSlotsByLegacyHash.end())
+                        return &it->second;
+
+                return nullptr;
             }
             const auto it = carriedSlotsById.find({type, id});
             return it != carriedSlotsById.end() ? &it->second : nullptr;
@@ -1090,8 +1321,15 @@ namespace SchematicModel
             if (node.hasType("ELEMENT"))
             {
                 Element element;
-                element.id = node.getProperty("id", 0);
-                const int type = node.getProperty("type", 0);
+                element.id = readIntAttr(node, "id", 0);
+
+                int type = 0;
+                if (node.hasProperty("type") && ! parseStrictInt(node.getProperty("type"), type))
+                {
+                    recordMalformed("type");
+                    ++skippedUnknownTypes;
+                    continue;
+                }
 
                 // A type from a later version: skip it and warn.
                 if (type < 0 || type >= numElementTypes)
@@ -1101,22 +1339,22 @@ namespace SchematicModel
                 }
 
                 element.type = static_cast<ElementType>(type);
-                element.x = juce::jlimit(-maxCoord, maxCoord, static_cast<int>(node.getProperty("x", 0)));
-                element.y = juce::jlimit(-maxCoord, maxCoord, static_cast<int>(node.getProperty("y", 0)));
-                element.orientation = static_cast<int>(node.getProperty("orientation", 0)) & 3;
+                element.x = juce::jlimit(-maxCoord, maxCoord, readIntAttr(node, "x", 0));
+                element.y = juce::jlimit(-maxCoord, maxCoord, readIntAttr(node, "y", 0));
+                element.orientation = readIntAttr(node, "orientation", 0) & 3;
                 element.mirrored = node.getProperty("mirrored", false);
-                element.value = finiteOr(static_cast<double>(node.getProperty("value", 0.0)), 0.0);
+                element.value = finiteOr(readDoubleAttr(node, "value", 0.0), 0.0);
 
                 // Defaults: 1 for older transformer sheets (ratio in `value`), 0 for a rail.
                 const double defaultB = element.isSecondValueRail() ? 0.0 : 1.0;
-                element.valueB = finiteOr(static_cast<double>(node.getProperty("valueB", defaultB)), defaultB);
+                element.valueB = finiteOr(readDoubleAttr(node, "valueB", defaultB), defaultB);
 
                 // Default to a new box's size, clamped to sane grid bounds.
                 element.width = juce::jlimit(minRectangleSize, maxBoxSize,
-                                             static_cast<int>(node.getProperty("width", element.width)));
+                                             readIntAttr(node, "width", element.width));
                 element.height = juce::jlimit(minRectangleSize, maxBoxSize,
-                                              static_cast<int>(node.getProperty("height", element.height)));
-                element.controlOrder = node.getProperty("controlOrder", 0);
+                                              readIntAttr(node, "height", element.height));
+                element.controlOrder = readIntAttr(node, "controlOrder", 0);
                 // Models are stored by id:
                 //   known id -> use it;
                 //   unknown id -> model 0, and report the id;
@@ -1165,35 +1403,36 @@ namespace SchematicModel
 
                 // Missing on older sheets: ON-ON, with `closed` giving the throw.
                 element.switchAction = static_cast<SwitchAction>(
-                    juce::jlimit(0, numSwitchActions - 1, static_cast<int>(node.getProperty("action", 0))));
+                    juce::jlimit(0, numSwitchActions - 1, readIntAttr(node, "action", 0)));
                 element.switchPosition = juce::jlimit(
                     0, element.getSwitchPositions() - 1,
-                    static_cast<int>(node.getProperty("switchPosition", element.closed ? element.getSwitchPositions() - 1 : 0)));
+                    readIntAttr(node, "switchPosition", element.closed ? element.getSwitchPositions() - 1 : 0));
 
                 if (element.type == ElementType::Spdt)
                     element.closed = element.switchPosition == element.getSwitchPositions() - 1;
 
                 // Centred when missing, clamped to [0, 1].
                 element.controlPosition = juce::jlimit(
-                    0.0, 1.0, finiteOr(static_cast<double>(node.getProperty("controlPosition", 0.5)), 0.5));
+                    0.0, 1.0, finiteOr(readDoubleAttr(node, "controlPosition", 0.5), 0.5));
 
                 // Missing means no cabinet.
                 element.cabEnabled = node.getProperty("cab", false);
                 element.cabFile = node.getProperty("cabFile", "").toString();
 
                 // "log" is the older boolean property.
-                const int taper = node.getProperty("taper", node.getProperty("log", false) ? 1 : 0);
+                const int taperDefault = node.getProperty("log", false) ? 1 : 0;
+                const int taper = readIntAttr(node, "taper", taperDefault);
                 element.taper = static_cast<Taper>(juce::jlimit(0, numTapers - 1, taper));
 
                 // Missing means auto-scale; clamp to safe finite float range.
                 element.scopeAutoScale = node.getProperty("scopeAuto", true);
-                element.scopeMin = juce::jlimit(-1.0e6, 1.0e6, finiteOr(static_cast<double>(node.getProperty("scopeMin", -5.0)), -5.0));
-                element.scopeMax = juce::jlimit(-1.0e6, 1.0e6, finiteOr(static_cast<double>(node.getProperty("scopeMax", 5.0)), 5.0));
+                element.scopeMin = juce::jlimit(-1.0e6, 1.0e6, finiteOr(readDoubleAttr(node, "scopeMin", -5.0), -5.0));
+                element.scopeMax = juce::jlimit(-1.0e6, 1.0e6, finiteOr(readDoubleAttr(node, "scopeMax", 5.0), 5.0));
 
                 // Clamped: the time base divides into the column count.
                 element.scopeSeconds = juce::jlimit(
                     Element::minScopeSeconds, Element::maxScopeSeconds,
-                    finiteOr(static_cast<double>(node.getProperty("scopeSeconds", 0.04)), 0.04));
+                    finiteOr(readDoubleAttr(node, "scopeSeconds", 0.04), 0.04));
 
                 elements.push_back(element);
             }
@@ -1201,11 +1440,11 @@ namespace SchematicModel
             {
                 Wire wire;
 
-                wire.id = node.getProperty("id", 0);
-                wire.a = {juce::jlimit(-maxCoord, maxCoord, static_cast<int>(node.getProperty("x1", 0))),
-                          juce::jlimit(-maxCoord, maxCoord, static_cast<int>(node.getProperty("y1", 0)))};
-                wire.b = {juce::jlimit(-maxCoord, maxCoord, static_cast<int>(node.getProperty("x2", 0))),
-                          juce::jlimit(-maxCoord, maxCoord, static_cast<int>(node.getProperty("y2", 0)))};
+                wire.id = readIntAttr(node, "id", 0);
+                wire.a = {juce::jlimit(-maxCoord, maxCoord, readIntAttr(node, "x1", 0)),
+                          juce::jlimit(-maxCoord, maxCoord, readIntAttr(node, "y1", 0))};
+                wire.b = {juce::jlimit(-maxCoord, maxCoord, readIntAttr(node, "x2", 0)),
+                          juce::jlimit(-maxCoord, maxCoord, readIntAttr(node, "y2", 0))};
 
                 if (wire.a == wire.b)
                     continue;
@@ -1229,6 +1468,12 @@ namespace SchematicModel
         nextElementId = healIds(elements);
         nextWireId = healIds(wires);
         ++wireRevision;
+
+        if (malformedNumericFields > 0)
+            loadWarnings.add("Ignored " + juce::String(malformedNumericFields)
+                             + (malformedNumericFields == 1 ? " malformed numeric field (" : " malformed numeric fields (")
+                             + malformedFieldNames.joinIntoString(", ")
+                             + ") and substituted default values.");
 
         if (skippedUnknownTypes > 0)
             loadWarnings.add("Skipped " + juce::String(skippedUnknownTypes)

@@ -315,7 +315,9 @@ namespace Celine
         else
             next.push_back(elementId);
 
-        setSelection(std::move(next));
+        // Preserve any already-selected wires when toggling a part in a mixed selection.
+        auto keepWires = selectedWireIds;
+        setSelection(std::move(next), std::move(keepWires));
     }
 
     juce::Rectangle<float> SchematicCanvas::getSelectionBox() const noexcept
@@ -2130,7 +2132,8 @@ namespace Celine
             {
                 auto remaining = selectedIds;
                 remaining.erase(std::remove(remaining.begin(), remaining.end(), hit), remaining.end());
-                setSelection(std::move(remaining));
+                auto keepWires = selectedWireIds;
+                setSelection(std::move(remaining), std::move(keepWires));
             }
 
             notifyChanged();

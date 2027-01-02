@@ -14,6 +14,11 @@
 #include <cmath>
 #include <limits>
 
+#if ! JUCE_WINDOWS
+ #include <cerrno>
+ #include <unistd.h>
+#endif
+
 namespace OfflineRender
 {
     namespace
@@ -437,6 +442,67 @@ namespace OfflineRender
             }
         }
 
+        /** Moves `tempFile` into `targetFile` without overwriting any pre-existing file.
+            If `targetFile` already exists (or appears concurrently during rendering), picks
+            the next unused numbered sibling (`stem (2).ext`, `stem (3).ext`, ...) and updates
+            `targetFile` to the actual written path. */
+        bool finalizeTempFileNoOverwrite(juce::TemporaryFile& tempFile,
+                                         juce::File& targetFile,
+                                         const juce::String& extension)
+        {
+            const auto dir = targetFile.getParentDirectory();
+            const auto baseStem = targetFile.getFileNameWithoutExtension();
+            const auto src = tempFile.getFile();
+
+            for (int attempt = 0; attempt < 10000; ++attempt)
+            {
+                const auto candidate = attempt == 0
+                                           ? targetFile
+                                           : dir.getChildFile(baseStem + " (" + juce::String(attempt + 1) + ")" + extension);
+
+                if (candidate.exists())
+                    continue;
+
+               #if ! JUCE_WINDOWS
+                const auto srcPath = src.getFullPathName().toStdString();
+                const auto dstPath = candidate.getFullPathName().toStdString();
+                if (::link(srcPath.c_str(), dstPath.c_str()) == 0)
+                {
+                    ::unlink(srcPath.c_str());
+                    targetFile = candidate;
+                    return true;
+                }
+
+                if (errno == EEXIST)
+                    continue;
+
+                // Filesystems without hardlink support (e.g. FAT32/exFAT): fall back to move.
+                if (errno == EXDEV || errno == ENOTSUP || errno == EPERM || errno == EACCES || errno == ENOSYS)
+                {
+                    if (! candidate.exists() && src.moveFileTo(candidate))
+                    {
+                        targetFile = candidate;
+                        return true;
+                    }
+                    if (candidate.exists())
+                        continue;
+                }
+                return false;
+               #else
+                if (src.moveFileTo(candidate))
+                {
+                    targetFile = candidate;
+                    return true;
+                }
+                if (candidate.exists())
+                    continue;
+                return false;
+               #endif
+            }
+
+            return false;
+        }
+
         Result renderInternal(const SchematicModel::Schematic& schematic,
                               const std::vector<float>& positions,
                               const juce::File& inputFile,
@@ -446,7 +512,8 @@ namespace OfflineRender
                               double preResampledRate,
                               std::atomic<float>* progress,
                               std::function<bool()> shouldStop,
-                              LiveOverview* liveOverview)
+                              LiveOverview* liveOverview,
+                              bool allowOverwrite)
         {
             juce::ScopedNoDenormals noDenormals;
             const auto startClock = std::chrono::steady_clock::now();
@@ -500,7 +567,12 @@ namespace OfflineRender
             }
 
             double outRate = sourceRate;
-            if (CircuitComponents::Finite::isFinite(settings.targetSampleRate) && settings.targetSampleRate > 0.0)
+            if (! CircuitComponents::Finite::isFinite(settings.targetSampleRate) || settings.targetSampleRate < 0.0)
+            {
+                result.error = "Target sample rate is out of supported range (1 kHz - 768 kHz).";
+                return result;
+            }
+            if (settings.targetSampleRate > 0.0)
             {
                 if (! isValidSampleRate(settings.targetSampleRate))
                 {
@@ -715,10 +787,23 @@ namespace OfflineRender
             writer.reset();
             reader.reset();
 
-            if (! tempFile.overwriteTargetFileWithTemporary())
+            if (allowOverwrite)
             {
-                result.error = "Could not save rendered file to " + outputFile.getFullPathName() + ".";
-                return result;
+                if (! tempFile.overwriteTargetFileWithTemporary())
+                {
+                    result.error = "Could not save rendered file to " + outputFile.getFullPathName() + ".";
+                    return result;
+                }
+            }
+            else
+            {
+                auto finalFile = outputFile;
+                if (! finalizeTempFileNoOverwrite(tempFile, finalFile, spec.extension))
+                {
+                    result.error = "Could not save rendered file to " + outputFile.getFullPathName() + ".";
+                    return result;
+                }
+                result.outputFile = finalFile;
             }
 
             const auto endClock = std::chrono::steady_clock::now();
@@ -858,7 +943,7 @@ namespace OfflineRender
                   LiveOverview* liveOverview)
     {
         return renderInternal(schematic, positions, inputFile, outputFile, settings,
-                              nullptr, 0.0, progress, std::move(shouldStop), liveOverview);
+                              nullptr, 0.0, progress, std::move(shouldStop), liveOverview, true);
     }
 
     BatchResult renderBatch(const SchematicModel::Schematic& baseSchematic,
@@ -913,8 +998,13 @@ namespace OfflineRender
         const juce::AudioBuffer<float>* preResampledPtr = nullptr;
         double preResampledRate = 0.0;
 
-        if (CircuitComponents::Finite::isFinite(baseSettings.targetSampleRate)
-            && baseSettings.targetSampleRate > 0.0)
+        if (! CircuitComponents::Finite::isFinite(baseSettings.targetSampleRate) || baseSettings.targetSampleRate < 0.0)
+        {
+            batch.error = "Target sample rate is out of supported range (1 kHz - 768 kHz).";
+            return batch;
+        }
+
+        if (baseSettings.targetSampleRate > 0.0)
         {
             if (! isValidSampleRate(baseSettings.targetSampleRate))
             {
@@ -943,9 +1033,11 @@ namespace OfflineRender
 
         const auto baseTree = baseSchematic.toValueTree();
         std::set<juce::String> usedNames;
-        // Never overwrite the source input file while subsequent batch items still need to read it.
+        // Never overwrite the source input file or any pre-existing files in the output folder.
         if (outputDirectory == inputFile.getParentDirectory())
             usedNames.insert(inputFile.getFileName().toLowerCase());
+        for (const auto& existing : outputDirectory.findChildFiles(juce::File::findFilesAndDirectories, false))
+            usedNames.insert(existing.getFileName().toLowerCase());
 
         batch.itemResults.reserve(entries.size());
 
@@ -981,7 +1073,10 @@ namespace OfflineRender
 
             auto res = renderInternal(copy, {}, inputFile, outFile, itemSettings,
                                       preResampledPtr, preResampledRate,
-                                      activeItemProgress, shouldStop, liveOverview);
+                                      activeItemProgress, shouldStop, liveOverview, false);
+
+            if (res.outputFile != juce::File{})
+                usedNames.insert(res.outputFile.getFileName().toLowerCase());
 
             if (res.cancelled)
             {

@@ -2023,6 +2023,135 @@ TEST_CASE ("A click away from a library field commits it, clears its selection a
     });
 }
 
+TEST_CASE ("Adjacent IEEE-754 double values remain distinct across contentHash, XML, update, and carry", "[models]")
+{
+    ScratchLibrary scratch;
+    auto& library = ModelLibrary::instance();
+
+    const double baseIs = 2.52e-9;
+    const double nextIs = std::nextafter (baseIs, 1.0);
+    REQUIRE_FALSE (juce::exactlyEqual (baseIs, nextIs));
+
+    auto m1 = cardOf (ElementType::Diode, "Precision", {}, { { "IS", baseIs }, { "RS", 0.568 } });
+    const auto id = library.add (m1);
+    REQUIRE (id.isNotEmpty());
+
+    auto m2 = m1;
+    m2.id = id;
+    m2.parameters["IS"] = nextIs;
+
+    // 1. Exact IEEE-754 contentHash separates 1-ULP neighbors.
+    CHECK (m1.contentHash() != m2.contentHash());
+    CHECK_FALSE (m1.sameSimulationAs (m2));
+
+    // 2. XML round-trip preserves exact bit patterns and hashes.
+    {
+        const auto xml = m2.toValueTree().createXml();
+        REQUIRE (xml != nullptr);
+        const auto parsedXml = juce::XmlDocument::parse (xml->toString());
+        REQUIRE (parsedXml != nullptr);
+        UserModel roundTripped;
+        REQUIRE (UserModel::fromValueTree (juce::ValueTree::fromXml (*parsedXml), roundTripped));
+        CHECK (juce::exactlyEqual (roundTripped.parameters.at ("IS"), nextIs));
+        CHECK (roundTripped.contentHash() == m2.contentHash());
+    }
+
+    // 3. carry() with a 1-ULP-different sheet copy must NOT alias onto the library copy.
+    const int libSlot = library.findLibrarySlot (ElementType::Diode, id);
+    REQUIRE (libSlot >= 0);
+    const int carriedSlot = library.carry (m2);
+    CHECK (carriedSlot >= 0);
+    CHECK (carriedSlot != libSlot);
+    CHECK (library.differsFromLibrary (ElementType::Diode, carriedSlot));
+
+    // 4. update() with a 1-ULP change persists the new double instead of treating it as unchanged.
+    REQUIRE (library.update (m2));
+    const auto stored = library.get (ElementType::Diode, libSlot);
+    REQUIRE (stored.has_value());
+    CHECK (juce::exactlyEqual (stored->parameters.at ("IS"), nextIs));
+
+    // 5. Legacy %.14e modelHash in an older saved sheet still resolves cleanly.
+    Schematic oldSheet;
+    Examples::load (oldSheet, 0);
+    setDiodes (oldSheet, indexOf (ElementType::Diode, id));
+    auto oldTree = oldSheet.toValueTree();
+    const auto legacyHash = stored->legacyContentHash();
+    for (int i = 0; i < oldTree.getNumChildren(); ++i)
+    {
+        auto child = oldTree.getChild (i);
+        if (child.hasType ("ELEMENT") && child.hasProperty ("modelHash"))
+            child.setProperty ("modelHash", legacyHash, nullptr);
+    }
+
+    Schematic reopened;
+    reopened.restoreFromValueTree (oldTree);
+    CHECK (reopened.getLoadWarnings().isEmpty());
+}
+
+TEST_CASE ("Loading a preset with an invalid carried model surfaces build failure in the editor console", "[models][plugin][ui]")
+{
+    ScratchLibrary scratch;
+
+    const auto tempFile = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                              .getChildFile ("celine-bad-carried-" + juce::Uuid().toString() + ".celsch");
+    {
+        PluginProcessor writer;
+        Examples::load (writer.getSchematic(), 0);
+        const auto id = ModelLibrary::instance().add (cardOf (ElementType::Diode, "Fine", {}, { { "N", 1.7 } }));
+        setDiodes (writer.getSchematic(), indexOf (ElementType::Diode, id));
+
+        auto doc = writer.createDocument();
+        auto drawing = doc.getChildWithName ("SCHEMATIC");
+        auto models = drawing.getChildWithName ("MODELS");
+        REQUIRE (models.getNumChildren() == 1);
+        auto spice = models.getChild (0).getChildWithName ("SPICE");
+        REQUIRE (spice.isValid());
+        spice.setProperty ("N", "0", nullptr);
+        // Keep modelHash aligned with the corrupted carried snapshot.
+        UserModel broken;
+        REQUIRE (UserModel::fromValueTree (models.getChild (0), broken));
+        for (int i = 0; i < drawing.getNumChildren(); ++i)
+            if (auto el = drawing.getChild (i); el.hasType ("ELEMENT") && el.hasProperty ("modelHash"))
+                el.setProperty ("modelHash", broken.contentHash(), nullptr);
+
+        const auto xml = doc.createXml();
+        REQUIRE (xml != nullptr);
+        REQUIRE (xml->writeTo (tempFile));
+    }
+
+    scratch.moveToAnotherMachine();
+
+    runWithinPluginEditor ([&] (PluginProcessor& plugin)
+    {
+        auto* editor = dynamic_cast<PluginEditor*> (plugin.getActiveEditor());
+        REQUIRE (editor != nullptr);
+        editor->setSize (1280, 840);
+
+        Celine::MessageConsole* console = nullptr;
+        Celine::RebuildButton* rebuildBtn = nullptr;
+        std::function<void (juce::Component&)> walk = [&] (juce::Component& c)
+        {
+            if (auto* cn = dynamic_cast<Celine::MessageConsole*> (&c)) console = cn;
+            if (auto* rb = dynamic_cast<Celine::RebuildButton*> (&c)) rebuildBtn = rb;
+            for (auto* child : c.getChildren()) walk (*child);
+        };
+        walk (*editor);
+        REQUIRE (console != nullptr);
+        REQUIRE (rebuildBtn != nullptr);
+
+        const bool loadReturned = editor->loadPresetFile (tempFile);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (60);
+
+        CHECK_FALSE (loadReturned);
+        CHECK (plugin.didLastBuildFail());
+        CHECK (console->hasProblems());
+        CHECK (console->isVisible());
+        CHECK (rebuildBtn->isFailed());
+    });
+
+    tempFile.deleteFile();
+}
+
 /*
     The library open over DESIGN, rendered to look at, with a model of the user's and one a
     sheet brought. Hidden; written to the folder LIBRARY_PICTURES names, else

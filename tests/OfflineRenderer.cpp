@@ -1053,12 +1053,148 @@ TEST_CASE ("OfflineRender regressions: post-control DC settle, batch input prote
         CHECK (decoded.getSample (0, 30) == Catch::Approx (0.25f).margin (0.01f));
     }
 
-    // 5. Parser caps: huge step count and repeated switch ALL fail cleanly without UB or OOM.
+    // 5. Parser caps: huge step count, tiny steps collapsing to duplicates, and repeated switch ALL fail cleanly.
     {
         CHECK_FALSE (OfflineRender::parseNumericRangeSpec ("0-10-0.00000001", 0.0, 10.0, 5.0).ok());
+        CHECK_FALSE (OfflineRender::parseNumericRangeSpec ("0-0.0000001-0.00000001", 0.0, 10.0, 5.0).ok());
         const juce::String spam = juce::String::repeatedString ("ALL,", 80);
         CHECK_FALSE (OfflineRender::parseSwitchSpec (spam, 2, 0).ok());
     }
+
+    // 6. Batch render never overwrites pre-existing unrelated files in the output folder.
+    {
+        const auto sheet = makeHalfDivider();
+        juce::AudioBuffer<float> buf (1, frames);
+        for (int i = 0; i < frames; ++i)
+            buf.setSample (0, i, 0.25f * std::sin (2.0f * std::numbers::pi_v<float> * 440.0f
+                                                   * static_cast<float> (i) / static_cast<float> (rate)));
+        const auto inFile = writeWav (tmp.dir.getChildFile ("source_input.wav"), buf, rate);
+        const auto outDir = tmp.dir.getChildFile ("existing-batch-dir");
+        REQUIRE (outDir.createDirectory());
+
+        const auto stem = juce::String ("Amp - IN0dBFS OUT0dBFS");
+        const auto existingSentinel = outDir.getChildFile (stem + ".wav");
+        REQUIRE (existingSentinel.replaceWithText ("PREEXISTING_SENTINEL_CONTENT"));
+
+        OfflineRender::Settings s;
+        s.format = OfflineRender::OutputFormat::wav32f;
+        s.channelLayout = OfflineRender::ChannelLayout::left;
+        s.oversamplingFactor = 1;
+        s.includeCabinet = false;
+
+        OfflineRender::BatchEntry entry;
+        entry.name = "Amp";
+        entry.fileStem = stem;
+
+        const auto batch = OfflineRender::renderBatch (sheet, inFile, outDir, s, { entry });
+        REQUIRE (batch.ok());
+        REQUIRE (batch.itemResults.size() == 1);
+        CHECK (existingSentinel.loadFileAsString() == "PREEXISTING_SENTINEL_CONTENT");
+        CHECK (batch.itemResults[0].outputFile != existingSentinel);
+        CHECK (batch.itemResults[0].outputFile.getFileName() == stem + " (2).wav");
+        CHECK (batch.itemResults[0].outputFile.existsAsFile());
+    }
+
+    // 7. Unit conversion preserves invalid gain input verbatim instead of substituting fallback.
+    {
+        CHECK (OfflineRender::convertGainSpecBetweenUnits (
+                   "not-a-number", true,
+                   OfflineRender::LevelUnit::dbfs, OfflineRender::LevelUnit::dbu, 0.0)
+               == "not-a-number");
+        CHECK (OfflineRender::convertGainSpecBetweenUnits (
+                   "not-a-number", false,
+                   OfflineRender::LevelUnit::dbu, OfflineRender::LevelUnit::dbfs, 0.0)
+               == "not-a-number");
+    }
+
+    // 8. Negative or non-finite targetSampleRate is rejected cleanly rather than treated as match-input.
+    {
+        const auto sheet = makeHalfDivider();
+        juce::AudioBuffer<float> buf (1, frames);
+        buf.clear();
+        const auto inFile = writeWav (tmp.dir.getChildFile ("neg_rate_in.wav"), buf, rate);
+
+        OfflineRender::Settings badSettings;
+        badSettings.targetSampleRate = -48000.0;
+        const auto singleRes = OfflineRender::render (sheet, {}, inFile, tmp.dir.getChildFile ("neg_out.wav"), badSettings);
+        CHECK_FALSE (singleRes.ok());
+        CHECK (singleRes.error.isNotEmpty());
+
+        OfflineRender::BatchEntry e;
+        e.name = "NegRate";
+        const auto batchRes = OfflineRender::renderBatch (sheet, inFile, tmp.dir.getChildFile ("neg-batch"), badSettings, { e });
+        CHECK_FALSE (batchRes.ok());
+        CHECK (batchRes.error.isNotEmpty());
+    }
+}
+
+TEST_CASE ("RenderPage preserves invalid gains on unit switch and hides preview for unrendered outputs", "[render][plugin][ui]")
+{
+    ScopedTempDir tmp;
+
+    runWithinPluginEditor ([&] (PluginProcessor& plugin)
+    {
+        auto* editor = plugin.getActiveEditor();
+        REQUIRE (editor != nullptr);
+        editor->setSize (1280, 840);
+
+        Celine::WorkflowTabs* tabs = nullptr;
+        Celine::RenderPage* renderPage = nullptr;
+        std::function<void (juce::Component&)> walk = [&] (juce::Component& c)
+        {
+            if (auto* t = dynamic_cast<Celine::WorkflowTabs*> (&c)) tabs = t;
+            if (auto* r = dynamic_cast<Celine::RenderPage*> (&c)) renderPage = r;
+            for (auto* child : c.getChildren()) walk (*child);
+        };
+        walk (*editor);
+        REQUIRE (tabs != nullptr);
+        REQUIRE (renderPage != nullptr);
+
+        tabs->setWorkflow (Celine::Workflow::render, juce::sendNotificationSync);
+        editor->resized();
+
+        // 1. Invalid gain input must stay invalid and unchanged across DBFS -> DBU switch.
+        const int inGainCol = static_cast<int> (plugin.getLiveControls().size());
+        renderPage->setCellText (0, inGainCol, "not-a-number");
+        REQUIRE (renderPage->hasInvalidRows());
+
+        renderPage->setLevelUnit (OfflineRender::LevelUnit::dbu);
+        CHECK (plugin.renderState.tableRows[0].inputGainSpec == "not-a-number");
+        CHECK (renderPage->hasInvalidRows());
+
+        renderPage->resetTableToLive();
+        renderPage->setLevelUnit (OfflineRender::LevelUnit::dbfs);
+        REQUIRE_FALSE (renderPage->hasInvalidRows());
+
+        // 2. Selecting an unrendered capture after a partial batch must NOT reveal or display
+        //    an earlier rendered capture.
+        renderPage->setCellText (0, 0, "2, 5, 8");
+        REQUIRE (renderPage->getOutputsCount() == 3);
+
+        const auto renderedFile = tmp.dir.getChildFile ("step0.wav");
+        REQUIRE (renderedFile.replaceWithText ("rendered"));
+        auto fakeDone = std::make_shared<OfflineRender::Result>();
+        fakeDone->outputFile = renderedFile;
+        fakeDone->framesWritten = 1024;
+        fakeDone->sampleRate = 48000.0;
+        fakeDone->outputChannels = 1;
+        plugin.renderState.lastResult = fakeDone;
+        plugin.renderState.tableRows[0].runResults = { fakeDone }; // only output 0 rendered
+        renderPage->refreshFromCircuit();
+
+        juce::TextButton* revealBtn = nullptr;
+        for (auto* child : renderPage->getChildren())
+            if (auto* btn = dynamic_cast<juce::TextButton*> (child); btn != nullptr && btn->getButtonText() == "REVEAL")
+                revealBtn = btn;
+        REQUIRE (revealBtn != nullptr);
+
+        renderPage->selectOutput (0, false);
+        CHECK (revealBtn->isVisible());
+
+        // Select unrendered output 1 -> REVEAL must hide instead of pointing to output 0.
+        renderPage->selectOutput (1, false);
+        CHECK_FALSE (revealBtn->isVisible());
+    });
 }
 
 //==============================================================================

@@ -173,6 +173,12 @@ PluginEditor::PluginEditor (PluginProcessor& p)
     // The page the last window showed.
     showWorkflow (Celine::WorkflowTabs::fromStored (processorRef.workflow));
 
+    // Surface any build failure from a headless state restore before the editor opened.
+    if (processorRef.didLastBuildFail())
+        applyLoadedDocumentStatus (processorRef.presetFile != juce::File{}
+                                       ? processorRef.presetFile.getFileName()
+                                       : juce::String());
+
     // The first-run question is asked from the timer (see offerPresetFolderOnFirstRun).
     startTimerHz (15);
 }
@@ -614,7 +620,7 @@ void PluginEditor::resetEditorAfterSheetChange (bool rebuild)
     updateActionButtons();
 
     if (rebuild)
-        rebuildCircuit();
+        rebuildCircuit (true);
     else
         refreshControls();
 
@@ -628,6 +634,49 @@ void PluginEditor::resetEditorAfterSheetChange (bool rebuild)
         libraryPanel.refresh();
 }
 
+void PluginEditor::applyLoadedDocumentStatus (const juce::String& fileName)
+{
+    const auto outcome = processorRef.getLastBuildOutcome();
+    const auto loadedHeadline = fileName.isNotEmpty()
+                                    ? "Loaded " + fileName
+                                    : juce::String ("Loaded.");
+
+    pendingRebuild = false;
+
+    if (outcome.failed)
+    {
+        lastBuildError = outcome.error.isNotEmpty() ? outcome.error : juce::String ("Build failed");
+        const auto failHeadline = fileName.isNotEmpty()
+                                      ? "Loaded " + fileName + ": build failed"
+                                      : juce::String ("Build failed");
+        console.setMessages (failHeadline, true, outcome.diagnostics);
+        applyConsoleWorkflowVisibility();
+        refreshRebuildButtonColour();
+        playPage.repaint();
+        return;
+    }
+
+    lastBuildError.clear();
+    refreshRebuildButtonColour();
+
+    if (! outcome.diagnostics.empty())
+    {
+        bool hasProblems = false;
+        for (const auto& d : outcome.diagnostics)
+            if (d.isError() || d.severity == SchematicModel::Diagnostic::Severity::Warning)
+            {
+                hasProblems = true;
+                break;
+            }
+
+        console.setMessages (loadedHeadline, hasProblems, outcome.diagnostics);
+        applyConsoleWorkflowVisibility();
+        return;
+    }
+
+    setStatus (loadedHeadline, false);
+}
+
 void PluginEditor::schematicChangedExternally()
 {
     // Mirror whatever preset metadata the processor now holds (set by loadPresetFile()
@@ -637,14 +686,10 @@ void PluginEditor::schematicChangedExternally()
 
     resetEditorAfterSheetChange (false);
 
-    lastBuildError.clear();
-    pendingRebuild = false;
-    refreshRebuildButtonColour();
     syncOversamplingControls();
-    setStatus (processorRef.presetFile != juce::File{}
-                   ? "Loaded " + processorRef.presetFile.getFileName()
-                   : juce::String ("Loaded."),
-               false);
+    applyLoadedDocumentStatus (processorRef.presetFile != juce::File{}
+                                   ? processorRef.presetFile.getFileName()
+                                   : juce::String());
 
     // Every load route passes through here, so this fires once per document.
     if (processorRef.wasDocumentFromNewerBuild())
@@ -870,7 +915,8 @@ void PluginEditor::applyConsoleWorkflowVisibility()
 }
 
 void PluginEditor::applyBuildResult (const SchematicModel::BuildResult& result,
-                                     const juce::String& successOverride)
+                                     const juce::String& successOverride,
+                                     bool forceAdoptFromSchematic)
 {
     if (! result.isValid())
     {
@@ -888,7 +934,7 @@ void PluginEditor::applyBuildResult (const SchematicModel::BuildResult& result,
     refreshRebuildButtonColour();
     syncOversamplingControls();
 
-    refreshControls();
+    refreshControls (forceAdoptFromSchematic);
 
     if (successOverride.isNotEmpty())
     {
@@ -912,9 +958,9 @@ void PluginEditor::applyBuildResult (const SchematicModel::BuildResult& result,
     repaint();
 }
 
-void PluginEditor::rebuildCircuit()
+void PluginEditor::rebuildCircuit (bool forceAdoptFromSchematic)
 {
-    applyBuildResult (processorRef.rebuild());
+    applyBuildResult (processorRef.rebuild(), {}, forceAdoptFromSchematic);
 }
 
 //==============================================================================
@@ -988,8 +1034,8 @@ void PluginEditor::timerCallback()
     refreshRebuildButtonColour();
 
     // First-run questions and update notices, only with the window on screen, one dialog
-    // at a time.
-    if (isShowing() && openPrompt == nullptr)
+    // at a time (checking both our own prompt and UpdatePrompts).
+    if (isShowing() && openPrompt == nullptr && ! updates.isPromptOpen())
     {
         if (! presetFolderChecked)
         {
@@ -1298,12 +1344,15 @@ void PluginEditor::applyCabinetChange()
     markPresetModified();
 
     const auto problem = processorRef.refreshCabinet();
-    playPage.refreshCabinet();
+    playPage.refreshCabinet (problem);
     renderPage.sheetChanged();
 
-    // Not an error: the setting is kept and the signal passes without it.
     if (problem.isNotEmpty())
-        setStatus (problem, false);
+    {
+        setStatus (problem, true);
+        if (workflow != Celine::Workflow::design)
+            consoleWasShowing = true;
+    }
 }
 
 void PluginEditor::browseForCircuit (bool saving)
@@ -1390,7 +1439,10 @@ void PluginEditor::writeCircuit (const juce::File& file)
     }
     else
     {
-        setStatus ("Couldn't write " + file.getFullPathName(), true);
+        const auto error = "Couldn't write " + file.getFullPathName();
+        setStatus (error, true);
+        if (workflow != Celine::Workflow::design && isShowing() && openPrompt == nullptr && ! updates.isPromptOpen())
+            openPrompt = Ui::showPrompt (this, PresetLibrary::getProductName(), "Save failed", error, { "OK" });
     }
 }
 
@@ -1398,10 +1450,14 @@ bool PluginEditor::loadPresetFile (const juce::File& file)
 {
     const auto xml = juce::XmlDocument::parse (file);
 
-    // A foreign file leaves the running circuit alone, whichever route it came by.
+    // A foreign file (or an unknown-type-only sheet) leaves the running circuit alone.
     if (xml == nullptr || ! processorRef.restoreDocument (juce::ValueTree::fromXml (*xml)))
     {
-        setStatus (file.getFileName() + " isn't a circuit file.", true);
+        const auto reason = xml != nullptr ? processorRef.getLastRestoreError() : juce::String();
+        setStatus (reason.isNotEmpty()
+                       ? file.getFileName() + ": " + reason
+                       : file.getFileName() + " isn't a circuit file.",
+                   true);
         return false;
     }
 
@@ -1409,9 +1465,9 @@ bool PluginEditor::loadPresetFile (const juce::File& file)
     // the queued schematicChangedExternally() mirrors this from the processor.
     setLoadedPreset (file);
 
-    // restoreDocument() has already updated the canvas and the strip.
-    setStatus ("Loaded " + file.getFileName(), false);
-    return true;
+    // Surface build failures or load warnings rather than hiding them behind "Loaded".
+    applyLoadedDocumentStatus (file.getFileName());
+    return ! processorRef.didLastBuildFail();
 }
 
 //==============================================================================
@@ -1607,7 +1663,8 @@ void PluginEditor::offerPresetFolderOnFirstRun()
     jassert (isShowing());
 
     // Marked when asked: closing the dialog counts as an answer.
-    presets.markOffered();
+    if (! presets.markOffered())
+        setStatus ("Could not save preset prompt setting.", true);
 
     const juce::Component::SafePointer<PluginEditor> safe (this);
 
@@ -1642,8 +1699,8 @@ void PluginEditor::showBenchDisclaimerOnFirstOpen()
         { "Understood", "Never show again" },
         [safe] (int choice)
         {
-            if (choice == 1 && safe != nullptr)
-                safe->presets.markBenchDisclaimerShown();
+            if (choice == 1 && safe != nullptr && ! safe->presets.markBenchDisclaimerShown())
+                safe->setStatus ("Could not save bench disclaimer setting.", true);
         });
 }
 
@@ -1658,18 +1715,16 @@ namespace
     const juce::String levelsInDbuKey { "levelsInDbu" };
     const juce::String inspectorShortcutsKey { "inspectorShortcuts" };
 
-    // Opened for each read and write, since every instance shares the file.
+    // Opened inside PresetLibrary's cross-process transaction lock so concurrent writes
+    // from another thread or plugin instance never clobber sibling keys.
     bool readMachineBool (const juce::String& key, bool defaultValue)
     {
-        const juce::PropertiesFile file (PresetLibrary().getSettingsFile(), PresetLibrary::getSettingsOptions());
-        return file.getBoolValue (key, defaultValue);
+        return PresetLibrary::readBoolSetting (PresetLibrary().getSettingsFile(), key, defaultValue);
     }
 
     void writeMachineBool (const juce::String& key, bool value)
     {
-        juce::PropertiesFile file (PresetLibrary().getSettingsFile(), PresetLibrary::getSettingsOptions());
-        file.setValue (key, value);
-        file.saveIfNeeded();
+        PresetLibrary::writeBoolSetting (PresetLibrary().getSettingsFile(), key, value);
     }
 }
 
@@ -1785,13 +1840,23 @@ void PluginEditor::showSaveMenu()
             if (file == juce::File{})
                 return;
 
+            const auto chosenName = file.hasFileExtension (".kicad_pro")
+                                        ? file.getFileNameWithoutExtension()
+                                        : file.getFileName();
+
             juce::StringArray warnings;
             const auto result = Interchange::writeKiCadProject (safe->processorRef.getSchematic(), file.getParentDirectory(),
-                                                                file.getFileNameWithoutExtension(), warnings);
+                                                                chosenName, warnings);
 
-            safe->setStatus (result.failed() ? result.getErrorMessage()
-                                             : "Exported " + file.getFileName() + ". " + warnings.joinIntoString (" "),
-                             result.failed());
+            const auto message = result.failed()
+                                     ? result.getErrorMessage()
+                                     : "Exported " + chosenName + ".kicad_pro."
+                                           + (warnings.isEmpty() ? juce::String() : " " + warnings.joinIntoString (" "));
+            safe->setStatus (message, result.failed());
+            if (result.failed() && safe->workflow != Celine::Workflow::design
+                && safe->isShowing() && safe->openPrompt == nullptr && ! safe->updates.isPromptOpen())
+                safe->openPrompt = Ui::showPrompt (safe.getComponent(), PresetLibrary::getProductName(),
+                                                   "Export failed", message, { "OK" });
         });
     });
 
@@ -2559,10 +2624,10 @@ void PluginEditor::resized()
 }
 
 //==============================================================================
-void PluginEditor::refreshControls()
+void PluginEditor::refreshControls (bool forceAdoptFromSchematic)
 {
-    controlStrip.refresh();
-    playPage.refreshControls();
+    controlStrip.refresh (forceAdoptFromSchematic);
+    playPage.refreshControls (forceAdoptFromSchematic);
 }
 
 void PluginEditor::refreshPlayName()
@@ -2686,7 +2751,8 @@ void PluginEditor::showWorkflow (Celine::Workflow w)
     if (w == Workflow::design && ! benchOpen.isMoving() && canvas.isShowing())
         canvas.grabKeyboardFocus();
 
-    if (w == Workflow::bench && isShowing() && openPrompt == nullptr && ! benchDisclaimerChecked)
+    if (w == Workflow::bench && isShowing() && openPrompt == nullptr && ! updates.isPromptOpen()
+        && presetFolderChecked && ! benchDisclaimerChecked)
     {
         benchDisclaimerChecked = true;
         showBenchDisclaimerOnFirstOpen();

@@ -94,6 +94,22 @@ public:
         that goes live clears it. */
     bool didLastBuildFail() const noexcept { return lastBuildFailed.load (std::memory_order_acquire); }
 
+    /** Summary of the most recent build (error text + diagnostics), preserved across
+        restoreDocument() so an open or newly created editor never hides a failed build
+        or load warning behind a clean "Loaded" status. */
+    struct LastBuildOutcome
+    {
+        bool failed = false;
+        juce::String error;
+        std::vector<SchematicModel::Diagnostic> diagnostics;
+    };
+
+    LastBuildOutcome getLastBuildOutcome() const;
+
+    /** Non-empty when the most recent restoreDocument() rejected a file for a specific
+        reason (such as containing only unknown parts from a newer version). */
+    juce::String getLastRestoreError() const;
+
     /** Enables or disables the real-time audio engine. When disabled, processBlock() outputs
         silence immediately with zero solver CPU and zero reported latency, and live circuits
         are released; validation and BENCH still work normally. Persisted in host session state
@@ -135,6 +151,10 @@ public:
         empty. Message thread. Also called by rebuild(). A missing file is a warning and
         the audio runs without the cabinet. */
     juce::String refreshCabinet();
+
+    /** Monotonic counter incremented whenever the loaded cabinet IR changes or is cleared,
+        so PLAY's response plot stays in step with same-path IR replacements. */
+    uint64_t getCabinetRevision() const noexcept { return cabinetRevision.load (std::memory_order_acquire); }
 
     /** Longest impulse response, in samples at 48 kHz; scaled with the session rate so the
         duration stays the same. Longer ones are truncated. */
@@ -439,6 +459,8 @@ private:
     // The drawing messageControls were built from, and how many builds went live. Under
     // documentLock.
     juce::ValueTree builtSchematic;
+    LastBuildOutcome lastBuildOutcome;
+    juce::String lastRestoreError;
     std::atomic<uint32_t> buildCount { 0 };
     std::atomic<bool> lastBuildFailed { false };
     std::atomic<bool> audioEngineEnabled { true };
@@ -475,12 +497,21 @@ private:
 
     /** Length of the loaded impulse response. Written by the message thread. */
     std::atomic<int> cabinetLength { 0 };
+    std::atomic<uint64_t> cabinetRevision { 0 };
 
     /** Whether to run the cabinet: switched on and a file loaded. */
     std::atomic<bool> cabinetActive { false };
 
     /** The file already loaded, to skip reloading an unchanged path. Message thread. */
     juce::File loadedCabinetFile;
+    juce::Time loadedCabinetModTime;
+    juce::int64 loadedCabinetFileSize = -1;
+    uint64_t loadedCabinetHash = 0;
+
+    /** Pre-allocated dry copy and wet/dry ramp for click-free cabinet on/off transitions. */
+    juce::AudioBuffer<float> cabinetDryScratch;
+    float cabinetMix = 0.0f;
+    int cabinetFadeSamples = 1;
 
     // ==========================================================================
     // Scopes: probes from the last build, and the traces the audio thread fills.

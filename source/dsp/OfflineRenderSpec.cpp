@@ -338,9 +338,19 @@ namespace OfflineRender
                 }
             }
 
-            if (! CircuitComponents::Finite::isFinite(step) || step <= 1.0e-9)
+            if (! CircuitComponents::Finite::isFinite(step) || step <= 0.0)
             {
                 out.error = "Step must be greater than 0";
+                out.values.clear();
+                return out;
+            }
+
+            // cleanFloat rounds to 6 decimal places (1e-6 quantum), so smaller steps
+            // would collapse distinct steps into duplicate captures.
+            constexpr double minRangeStep = 1.0e-6;
+            if (step < minRangeStep)
+            {
+                out.error = "Step is too small (minimum 0.000001)";
                 out.values.clear();
                 return out;
             }
@@ -373,13 +383,22 @@ namespace OfflineRender
                 return out;
             }
 
+            double prevCleaned = 0.0;
             for (long long k = 0; k < count; ++k)
             {
                 const double dist = static_cast<double>(k) * step;
                 const double v = (k == count - 1 && std::abs(span - dist) <= 1.0e-5 * step)
                                      ? second
                                      : (first + dir * dist);
-                out.values.push_back(cleanFloat(juce::jlimit(minVal, maxVal, v)));
+                const double cleaned = cleanFloat(juce::jlimit(minVal, maxVal, v));
+                if (k > 0 && std::abs(cleaned - prevCleaned) < 1.0e-9)
+                {
+                    out.error = "Step is too small to produce distinct values";
+                    out.values.clear();
+                    return out;
+                }
+                prevCleaned = cleaned;
+                out.values.push_back(cleaned);
             }
         }
 
@@ -581,7 +600,7 @@ namespace OfflineRender
         const double defaultInFrom = gainDbToUnit(fallbackGainDb, isInput, fromUnit);
         const auto parsed = parseNumericRangeSpec(spec, lo, hi, defaultInFrom, 3.0, false);
         if (! parsed.ok())
-            return formatGainInUnit(fallbackGainDb, isInput, toUnit, false);
+            return spec;
 
         juce::StringArray converted;
         for (const double val : parsed.values)

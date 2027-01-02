@@ -22,6 +22,9 @@ public:
     /** Longest file accepted, in seconds; longer files are truncated. */
     static constexpr double maximumSeconds = 300.0;
 
+    /** Short edge ramp applied on transport Play/Stop transitions to prevent clicks. */
+    static constexpr double transportFadeSeconds = 0.005;
+
     InputFilePlayer();
     ~InputFilePlayer();
 
@@ -121,11 +124,16 @@ private:
 
     /** Lets the message thread rewind without writing `position`. */
     std::atomic<bool> rewindPending { false };
+    std::atomic<bool> stopRewindPending { false };
 
     std::atomic<bool> playing { false };
     std::atomic<bool> looping { false };
     std::atomic<bool> fileMode { false };
     std::atomic<juce::int64> length { 0 };
+    std::atomic<double> audioSampleRate { 44100.0 };
+
+    /** Audio-thread-only gain envelope (0..1) for click-free transport starts and stops. */
+    float transportGain = 0.0f;
 
     // ==========================================================================
     // Everything else, guarded by `stateLock` (never taken by the audio thread).

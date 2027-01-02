@@ -542,6 +542,41 @@ TEST_CASE("A Darlington's two halves move together on a model swap", "[bjt][darl
     CHECK(std::abs(two.getSourceCurrent(b1) - two.getSourceCurrent(b2)) > 1.0e-9);
 }
 
+TEST_CASE("Darlington terminal currents obey KCL within DC solver tolerance", "[bjt][darlington]")
+{
+    for (const double vBase : { 1.10, 1.15, 1.25 })
+    {
+        Circuit circuit;
+        const auto q = circuit.addTransistor("b", "c", "e", BjtModel::npnMPSA13());
+        circuit.addVoltageSource("vcc", "gnd", 9.0);
+        circuit.addResistor("vcc", "c", 1000.0);
+        circuit.addResistor("e", "gnd", 100.0);
+        circuit.addVoltageSource("b", "gnd", vBase);
+        circuit.addResistor("in", "gnd", 1000.0);
+        circuit.setInputNode("in");
+        circuit.setOutputNode("c");
+        circuit.prepare(sampleRate);
+
+        const auto defCurrents = circuit.getTransistorCurrents(q);
+        REQUIRE(defCurrents.count == 3);
+        const double defResidual = std::abs(defCurrents.into[0] + defCurrents.into[1] + defCurrents.into[2]);
+        const double defIc = std::abs(defCurrents.into[1]);
+
+        circuit.setConvergenceTolerance(1.0e-12, 1.0e-12);
+        circuit.reset();
+        const auto tightCurrents = circuit.getTransistorCurrents(q);
+        const double tightResidual = std::abs(tightCurrents.into[0] + tightCurrents.into[1] + tightCurrents.into[2]);
+
+        INFO("vBase=" << vBase << " Ic=" << defIc
+             << " defaultResidual=" << defResidual
+             << " tightResidual=" << tightResidual);
+
+        // Both default and tight DC solves keep the internal-node residual at ~gmin * V (~pA).
+        CHECK(defResidual < 1.0e-10);
+        CHECK(tightResidual < 1.0e-10);
+    }
+}
+
 TEST_CASE("The high-injection knee turns the gain over and keeps its Jacobian exact", "[bjt][model]")
 {
     auto withKnee = BjtModel::npn2N5088();

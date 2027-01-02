@@ -26,6 +26,11 @@ public:
     /** How the settings file is opened. */
     static juce::PropertiesFile::Options getSettingsOptions();
 
+    /** Thread-safe and process-safe boolean setting accessors on a shared settings file,
+        holding the cross-process lock across the entire read-modify-save sequence. */
+    static bool readBoolSetting (const juce::File& file, const juce::String& key, bool defaultValue = false);
+    static bool writeBoolSetting (const juce::File& file, const juce::String& key, bool value);
+
     //==========================================================================
     /** True when a folder is set and still exists. */
     bool hasDirectory() const;
@@ -35,11 +40,11 @@ public:
 
     /** Whether the user has been asked to pick a folder yet. Asked only once. */
     bool hasBeenOffered() const;
-    void markOffered();
+    bool markOffered();
 
     /** Whether the Bench simulation disclaimer has been shown on this machine. Shown once. */
     bool hasSeenBenchDisclaimer() const;
-    void markBenchDisclaimerShown();
+    bool markBenchDisclaimerShown();
 
     //==========================================================================
     /** The presets in the folder, in natural order. Not recursive. Empty when no folder
